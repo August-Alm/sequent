@@ -674,7 +674,10 @@ let rec mono_arg_as_ground (arg: mono_arg): ground_arg option =
   match arg with
     MonoExt ext -> Some (GroundExt ext)
   | MonoVar _ -> None
-  | MonoDest t -> mono_arg_as_ground t
+  | MonoDest t -> 
+      (match mono_arg_as_ground t with
+        Some g -> Some (GroundDest g)
+      | None -> None)
   | MonoSgn (name, targs) ->
       let rec collect_grounds acc = function
           [] -> Some (List.rev acc)

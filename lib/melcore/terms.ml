@@ -58,6 +58,8 @@ type term =
   | Unfold of (var list) * term * (sym * sym * (typ list)) * term
   (* update t with { (d) => u } *)
   | Update of term * var * term
+  (* compose(t)(u) *)
+  | Compose of term * term
   (* finalize(t) *)
   | Finalize of term
 
@@ -92,6 +94,7 @@ type typed_term =
   | TypedFill of typed_term * typed_term * typ  (* d, t, unit *)
   | TypedUnfold of var list * typed_term * (sym * sym * typ list) * typed_term * typ
   | TypedUpdate of typed_term * var * typed_term * typ
+  | TypedCompose of typed_term * typed_term * typ
   | TypedFinalize of typed_term * typ
 
 and typed_clause =
@@ -121,6 +124,7 @@ let get_type (tm: typed_term) : typ =
   | TypedFill (_, _, ty) -> ty
   | TypedUnfold (_, _, _, _, ty) -> ty
   | TypedUpdate (_, _, _, ty) -> ty
+  | TypedCompose (_, _, ty) -> ty
   | TypedFinalize (_, ty) -> ty
 
 (** Substitute type variables (Unbound) in all type annotations of a typed term.
@@ -160,6 +164,7 @@ let rec subst_type_in_typed_term (sbs: subst) (tm: typed_term) : typed_term =
   | TypedUnfold (dvars, d, (data, ctor, ty_args), body, ty) ->
       TypedUnfold (dvars, go d, (data, ctor, List.map go_typ ty_args), go body, go_typ ty)
   | TypedUpdate (t, dvar, u, ty) -> TypedUpdate (go t, dvar, go u, go_typ ty)
+  | TypedCompose (t, u, ty) -> TypedCompose (go t, go u, go_typ ty)
   | TypedFinalize (t, ty) -> TypedFinalize (go t, go_typ ty)
 
 (** Substitute a term variable with a typed term in a typed term.
@@ -214,6 +219,7 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
   | TypedUpdate (t, dvar, u, ty) ->
       let u' = if Ident.equal x dvar then u else go u in
       TypedUpdate (go t, dvar, u', ty)
+  | TypedCompose (t, u, ty) -> TypedCompose (go t, go u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (go t, ty)
 
 (** Normalize a typed term:
@@ -307,6 +313,7 @@ let rec normalize (tm: typed_term) : typed_term =
   | TypedUnfold (dvars, d, ctor_info, body, ty) ->
       TypedUnfold (dvars, normalize d, ctor_info, normalize body, ty)
   | TypedUpdate (t, dvar, u, ty) -> TypedUpdate (normalize t, dvar, normalize u, ty)
+  | TypedCompose (t, u, ty) -> TypedCompose (normalize t, normalize u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (normalize t, ty)
 
 and normalize_clause (xtor_name, ty_vars, tm_vars, body) =
@@ -362,6 +369,8 @@ and normalize_types_only (tm: typed_term) : typed_term =
       TypedUnfold (dvars, normalize_types_only d, ctor_info, normalize_types_only body, ty)
   | TypedUpdate (t, dvar, u, ty) ->
       TypedUpdate (normalize_types_only t, dvar, normalize_types_only u, ty)
+  | TypedCompose (t, u, ty) ->
+      TypedCompose (normalize_types_only t, normalize_types_only u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (normalize_types_only t, ty)
 
 type term_def =
@@ -852,11 +861,28 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let b = fresh_meta () in
       let t_expected = lack_sgn a b in
       let* (t', _, sbs) = check ctx sbs t t_expected in
-      (* dvar has type b *)
-      let ctx' = extend_var ctx dvar (Lin, b) in
+      (* Apply substitution to get the resolved types *)
+      let a' = apply_subst sbs a in
+      let b' = apply_subst sbs b in
+      (* dvar has type b' *)
+      let ctx' = extend_var ctx dvar (Lin, b') in
       let* (u', u_ty, sbs) = infer ctx' sbs u in
-      let result_ty = lack_sgn a u_ty in
+      let result_ty = lack_sgn a' u_ty in
       Ok (TypedUpdate (t', dvar, u', result_ty), result_ty, sbs)
+
+  (* compose(t)(u) : lack(a)(c) where t: lack(a)(dest(b)), u: lack(b)(c) *)
+  | Compose (t, u) ->
+      let a = fresh_meta () in
+      let b = fresh_meta () in
+      let c = fresh_meta () in
+      let t_expected = lack_sgn a (Dest b) in
+      let u_expected = lack_sgn b c in
+      let* (t', _, sbs) = check ctx sbs t t_expected in
+      let* (u', _, sbs) = check ctx sbs u u_expected in
+      let a' = apply_subst sbs a in
+      let c' = apply_subst sbs c in
+      let result_ty = lack_sgn a' c' in
+      Ok (TypedCompose (t', u', result_ty), result_ty, sbs)
 
   (* finalize(t) : a  where t:[1] lack(a)(unit) *)
   | Finalize t ->
@@ -1020,6 +1046,12 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 (List.combine tm_vars inst_args')
               in
               let* (body', _, _branch_sbs) = check ctx' branch_sbs body refined_result_ty in
+              (* After type-checking, convert local GADT metas back to their original TVars.
+                This ensures the typed term doesn't leak branch-local metavariables. *)
+              let meta_to_tvar = List.fold_left (fun s (orig_var, meta_var) ->
+                Ident.add meta_var (TVar orig_var) s
+              ) Ident.emptytbl fresh_metas in
+              let body' = subst_type_in_typed_term meta_to_tvar body' in
               let clause = (xtor_name, ty_vars, tm_vars, body') in
               (* Use original sbs for next branch, not branch_sbs with GADT refinements *)
               go sbs (clause :: acc) rest)

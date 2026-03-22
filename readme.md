@@ -12,8 +12,8 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 - **Polymorphism**, including higher rank
 - **Higher-kinded types** for type-level abstraction
 - **Data kinds** similar to Haskell's DataKind extension
-- **Destinations** for functional style destination-passing
-- **Linear types**
+- **Destination** types for functional style destination-passing
+- **Linear types** in QTT style
 
 
 ### Compilation Pipeline
@@ -140,11 +140,13 @@ This compiler is based on:
 
 ## Future Work
 
+- [] Improved garbage collection
 - [] Primitive strings
 - [] Array support
 - [] I/O
-- [] Module system
 - [] Sweeter syntax and inference
+- [] Nicer error messages
+- [] Module system
 
 ## License
 

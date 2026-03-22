@@ -5,7 +5,7 @@
 (* Token declarations *)
 %token KW_FUN KW_LET KW_IN KW_MATCH KW_WITH KW_NEW KW_DATA KW_CODE KW_WHERE KW_END KW_TYPE
 %token KW_IFZ KW_THEN KW_ELSE
-%token KW_ALLOC KW_FILL KW_UPDATE KW_FINALIZE
+%token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW DBLARROW COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
 %token <string> IDENT
@@ -121,6 +121,8 @@ expr_app:
     { AST_Alloc ty }
   | KW_FILL LPAREN d = expr RPAREN LPAREN t = expr RPAREN
     { AST_Fill (d, t) }
+  | KW_COMPOSE LPAREN t = expr RPAREN LPAREN u = expr RPAREN
+    { AST_Compose (t, u) }
   | KW_FINALIZE LPAREN t = expr RPAREN
     { AST_Finalize t }
   (* Constructor/destructor with type args: Xtor{T1}{T2}(x)(y) *)
@@ -150,12 +152,18 @@ type_applications:
 (* Term arguments: (x)(y)... *)
 term_applications:
   | { [] }
+  | LPAREN RPAREN rest = term_applications { AST_Unit :: rest }
   | LPAREN e = expr RPAREN rest = term_applications { e :: rest }
 
 (* Type parameters for lambdas *)
 type_args:
   | { [] }
   | LBRACE param = type_param RBRACE rest = type_args { param :: rest }
+
+(* Type parameters for type aliases: (a: k) or (a) *)
+type_alias_args:
+  | { [] }
+  | LPAREN param = type_param RPAREN rest = type_alias_args { param :: rest }
 
 type_param:
   | x = IDENT { (x, None) }
@@ -199,9 +207,9 @@ definition:
 
 (* Type definitions *)
 type_def:
-  (* type t = ty *)
-  | KW_TYPE name = IDENT EQUAL ty = typ
-    { AST_TyAlias (name, ty) }
+  (* type t(a: k)(b: k') = ty *)
+  | KW_TYPE name = IDENT ty_args = type_alias_args EQUAL ty = typ
+    { AST_TyAlias (name, ty_args, ty) }
   (* data t: k where { xtor1; ...; xtorN } *)
   | KW_DATA name = IDENT COLON k = kind KW_WHERE LBRACE xtors = separated_list(SEMICOLON, xtor_decl) RBRACE
     { AST_TyData { name = name; kind = k; clauses = xtors } }

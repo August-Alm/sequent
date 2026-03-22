@@ -63,6 +63,8 @@ type ast =
   | AST_Unfold of (string list) * ast * (ast * (ast_typ list)) * ast
   (* update t with { (d) => u } *)
   | AST_Update of ast * string * ast
+  (* compose(t)(u) *)
+  | AST_Compose of ast * ast
   (* finalize(t) *)
   | AST_Finalize of ast
 
@@ -96,7 +98,7 @@ type ast_type_dec =
     code t: k where { xtor1; ...; xtorN }
 *)
 type ast_type_def =
-    AST_TyAlias of string * ast_typ
+    AST_TyAlias of string * type_args * ast_typ  (* type t(a: k, ...) = ty *)
   | AST_TyData of ast_type_dec
   | AST_TyCode of ast_type_dec
 
@@ -240,12 +242,14 @@ let rec ast_to_string (lvl: int) = function
   | AST_Update (t, d, u) ->
     "update " ^ ast_to_string lvl t ^ " with { (" ^ d ^ ") => " ^
     ast_to_string lvl u ^ " }"
+  | AST_Compose (t, u) ->
+    "compose(" ^ ast_to_string lvl t ^ ")(" ^ ast_to_string lvl u ^ ")"
   | AST_Finalize t ->
     "finalize(" ^ ast_to_string lvl t ^ ")"
 
 and ast_app_to_string (lvl: int) = function
     AST_Int _ | AST_Var _ | AST_Add _ | AST_Sub _ | AST_App _ | AST_Ins _ | AST_Xtor _
-  | AST_Alloc _ | AST_Fill _ | AST_Finalize _ as t ->
+  | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ as t ->
       ast_to_string lvl t
   | t -> "(" ^ ast_to_string lvl t ^ ")"
 
@@ -281,8 +285,9 @@ let xtor_to_string (xtor : ast_xtor) =
 
 (* Convert type definition to string *)
 let type_def_to_string = function
-    AST_TyAlias (name, ty) ->
-    "type " ^ name ^ " = " ^ typ_to_string ty
+    AST_TyAlias (name, ty_args, ty) ->
+    let ty_args_str = String.concat "" (List.map type_arg_to_string ty_args) in
+    "type " ^ name ^ ty_args_str ^ " = " ^ typ_to_string ty
   | AST_TyData dec ->
     let xtors_str =
       String.concat (ident 1 ^ "; ") (List.map xtor_to_string dec.clauses)

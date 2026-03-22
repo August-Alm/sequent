@@ -30,6 +30,7 @@ let keywords = [
   ("alloc", KW_ALLOC);
   ("fill", KW_FILL);
   ("update", KW_UPDATE);
+  ("compose", KW_COMPOSE);
   ("finalize", KW_FINALIZE);
 ]
 

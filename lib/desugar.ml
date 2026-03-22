@@ -28,7 +28,7 @@ type conv_ctx =
   { type_vars: Ident.t StringMap.t
   ; term_vars: Ident.t StringMap.t
   ; type_symbols: (Path.t * data_sort * MT.dec Lazy.t) StringMap.t
-  ; type_aliases: ast_typ StringMap.t  (* type aliases map to their definition *)
+  ; type_aliases: (type_args * ast_typ) StringMap.t  (* type aliases with parameters *)
   ; xtor_symbols: (Path.t * MT.xtor * data_sort) StringMap.t  (* dec_path, xtor, data_sort *)
   ; term_symbols: Path.t StringMap.t
   }
@@ -57,8 +57,8 @@ let add_xtor_symbol ctx name dec_path xtor pol =
 let add_term_symbol ctx name path =
   { ctx with term_symbols = StringMap.add name path ctx.term_symbols }
 
-let add_type_alias ctx name ty =
-  { ctx with type_aliases = StringMap.add name ty ctx.type_aliases }
+let add_type_alias ctx name params ty =
+  { ctx with type_aliases = StringMap.add name (params, ty) ctx.type_aliases }
 
 let lookup_type_var ctx name = StringMap.find_opt name ctx.type_vars
 let lookup_type_alias ctx name = StringMap.find_opt name ctx.type_aliases
@@ -115,6 +115,24 @@ let rec params_of_kind : ast_kind -> MT.typ list = function
   | AST_KArrow (k1, k2) -> kind_of_ast k1 :: params_of_kind k2
   | AST_KApp _ -> []
 
+(* ===== TYPE ALIAS SUBSTITUTION ===== *)
+
+(* Substitute type variable names in AST types (for expanding type aliases) *)
+let rec subst_ast_typ (subst: (string * ast_typ) list) (ty: ast_typ) : ast_typ =
+  match ty with
+    AST_TyVar x ->
+      (match List.assoc_opt x subst with
+        Some replacement -> replacement
+      | None -> ty)
+  | AST_TyApp (t, args) ->
+      AST_TyApp (subst_ast_typ subst t, List.map (subst_ast_typ subst) args)
+  | AST_TyFun (t1, t2) ->
+      AST_TyFun (subst_ast_typ subst t1, subst_ast_typ subst t2)
+  | AST_TyAll ((x, k), t) ->
+      (* Remove shadowed binding from substitution *)
+      let subst' = List.filter (fun (y, _) -> y <> x) subst in
+      AST_TyAll ((x, k), subst_ast_typ subst' t)
+
 (* ===== TYPE CONVERSION ===== *)
 
 let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
@@ -127,7 +145,9 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
       | _ ->
           (* Check if it's a type alias *)
           (match lookup_type_alias ctx x with
-            Some aliased_ty -> typ_of_ast ctx aliased_ty
+            Some ([], aliased_ty) -> typ_of_ast ctx aliased_ty
+          | Some (params, _) -> 
+              failwith ("Type alias " ^ x ^ " expects " ^ string_of_int (List.length params) ^ " arguments")
           | None ->
               (* Check if it's a type symbol (data/codata) *)
               (match lookup_type_symbol ctx x with
@@ -163,26 +183,40 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
       | AST_TyVar "unit", [] -> MT.unit_sgn
       | AST_TyVar "lack", [a; b] -> MT.lack_sgn (typ_of_ast ctx a) (typ_of_ast ctx b)
       | _ ->
-          let all_args' = List.map (typ_of_ast ctx) all_args in
           (match head with
             AST_TyVar name ->
-              (match lookup_type_symbol ctx name with
-                Some (path, _pol, _sgn) -> MT.Sgn (path, all_args')
+              (* Check if it's a type alias first *)
+              (match lookup_type_alias ctx name with
+                Some (params, body) ->
+                  if List.length params <> List.length all_args then
+                    failwith ("Type alias " ^ name ^ " expects " ^ 
+                              string_of_int (List.length params) ^ " arguments, got " ^
+                              string_of_int (List.length all_args))
+                  else
+                    (* Substitute parameters with arguments in the alias body *)
+                    let param_names = List.map fst params in
+                    let subst = List.combine param_names all_args in
+                    let expanded = subst_ast_typ subst body in
+                    typ_of_ast ctx expanded
               | None ->
-                  (* Check if it's a promoted constructor *)
-                  (match lookup_xtor_symbol ctx name with
-                    Some (data_path, xtor, _ds) ->
-                      MT.PromotedCtor (data_path, xtor.name, all_args')
+                  let all_args' = List.map (typ_of_ast ctx) all_args in
+                  (match lookup_type_symbol ctx name with
+                    Some (path, _pol, _sgn) -> MT.Sgn (path, all_args')
                   | None ->
-                      (* Check if it's a type variable (higher-kinded) *)
-                      (match lookup_type_var ctx name with
-                        Some id ->
-                          (* Higher-kinded type variable application *)
-                          (* For now, just return the variable - full HKT support TBD *)
-                          if all_args' = [] then MT.TVar id
-                          else failwith ("Higher-kinded type variable application not supported: " ^ name)
+                      (* Check if it's a promoted constructor *)
+                      (match lookup_xtor_symbol ctx name with
+                        Some (data_path, xtor, _ds) ->
+                          MT.PromotedCtor (data_path, xtor.name, all_args')
                       | None ->
-                          failwith ("Unknown type in application: " ^ name))))
+                          (* Check if it's a type variable (higher-kinded) *)
+                          (match lookup_type_var ctx name with
+                            Some id ->
+                              (* Higher-kinded type variable application *)
+                              (* For now, just return the variable - full HKT support TBD *)
+                              if all_args' = [] then MT.TVar id
+                              else failwith ("Higher-kinded type variable application not supported: " ^ name)
+                          | None ->
+                              failwith ("Unknown type in application: " ^ name)))))
           | _ ->
               (* Complex type in function position - not supported *)
               failwith "Complex type application not supported"))
@@ -212,8 +246,8 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
 let collect_type_symbols (defs: ast_defs) : conv_ctx =
   List.fold_left (fun ctx tdef ->
     match tdef with
-      AST_TyAlias (name, ty) ->
-        add_type_alias ctx name ty
+      AST_TyAlias (name, params, ty) ->
+        add_type_alias ctx name params ty
     | AST_TyData dec ->
         let path = Path.of_string dec.name in
         (* Create placeholder with empty params - will be replaced in build_signatures *)
@@ -560,6 +594,9 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       let d_id = Ident.mk d in
       let ctx' = add_term_var ctx d d_id in
       Trm.Update (term_of_ast ctx t, d_id, term_of_ast ctx' u)
+
+  | AST_Compose (t, u) ->
+      Trm.Compose (term_of_ast ctx t, term_of_ast ctx u)
 
   | AST_Finalize t ->
       Trm.Finalize (term_of_ast ctx t)

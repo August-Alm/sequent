@@ -283,13 +283,16 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
       "update " ^ pp_term ~cfg ~lvl t ^ " with { " ^
       parens (pp_ident d) ^ " => " ^ pp_term ~cfg ~lvl u ^ " }"
   
+  | Compose (t, u) ->
+      "compose" ^ parens (pp_term ~cfg ~lvl t) ^ parens (pp_term ~cfg ~lvl u)
+  
   | Finalize t ->
       "finalize" ^ parens (pp_term ~cfg ~lvl t)
 
 and pp_term_app ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
     Int _ | Var _ | Sym _ | Add _ | Sub _ | Mul _ | Div _ | Rem _ | App _ | Ins _ 
-  | Ctor _ | Dtor _ | Alloc _ | Fill _ | Finalize _ ->
+  | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _ ->
       pp_term ~cfg ~lvl tm
   | _ -> parens (pp_term ~cfg ~lvl tm)
 
@@ -412,6 +415,9 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
       "update " ^ pp_typed_term ~cfg ~lvl t ^ " with { " ^
       parens (pp_ident d) ^ " => " ^ pp_typed_term ~cfg ~lvl u ^ " }"
   
+  | TypedCompose (t, u, _) ->
+      "compose" ^ parens (pp_typed_term ~cfg ~lvl t) ^ parens (pp_typed_term ~cfg ~lvl u)
+  
   | TypedFinalize (t, _) ->
       "finalize" ^ parens (pp_typed_term ~cfg ~lvl t)
 
@@ -419,7 +425,7 @@ and pp_typed_term_app ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
     TypedInt _ | TypedVar _ | TypedSym _ | TypedAdd _ | TypedSub _ | TypedApp _ 
   | TypedIns _ | TypedCtor _ | TypedDtor _
-  | TypedAlloc _ | TypedFill _ | TypedFinalize _ -> pp_typed_term ~cfg ~lvl tm
+  | TypedAlloc _ | TypedFill _ | TypedCompose _ | TypedFinalize _ -> pp_typed_term ~cfg ~lvl tm
   | _ -> parens (pp_typed_term ~cfg ~lvl tm)
 
 and pp_typed_clause ?(cfg=default_config) ?(lvl=0) 

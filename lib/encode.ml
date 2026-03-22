@@ -746,6 +746,61 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       ) in
       encode_term_inner ctx desugared
 
+  (* compose(t)(u) : lack(a)(c) where t: lack(a)(dest(b)), u: lack(b)(c)
+     Desugar to:
+       match t with { lack.mk(tv)(td) =>
+       match u with { lack.mk(uv)(ud) =>
+       let _ = fill(td)(uv) in lack.mk(tv)(ud) }} *)
+  | MTm.TypedCompose (t_tm, u_tm, result_ty) ->
+      let t_ty = MTm.get_type t_tm in
+      let u_ty = MTm.get_type u_tm in
+      (* Extract types: t: lack(a)(dest(b)), u: lack(b)(c) *)
+      let (inner_a, dest_b) = match t_ty with
+          MTy.Sgn (_, [a; db]) -> (a, db)
+        | _ -> (MTy.TMeta (Ident.fresh ()), MTy.TMeta (Ident.fresh ()))
+      in
+      let inner_b = match dest_b with
+          MTy.Dest b -> b
+        | _ -> MTy.TMeta (Ident.fresh ())
+      in
+      let inner_c = match u_ty with
+          MTy.Sgn (_, [_; c]) -> c
+        | _ -> MTy.TMeta (Ident.fresh ())
+      in
+      (* Fresh variables *)
+      let tv = Ident.fresh () in  (* value part of t: a *)
+      let td = Ident.fresh () in  (* dest part of t: dest(b) *)
+      let uv = Ident.fresh () in  (* value part of u: b *)
+      let ud = Ident.fresh () in  (* dest part of u: c *)
+      let wild = Ident.fresh () in (* for let _ = fill(...) *)
+      (* Build innermost: lack.mk{a}{c}(tv)(ud) *)
+      let result_ctor = MTm.TypedCtor (
+        Prim.lack_sym, Prim.lack_ctor_sym,
+        [inner_a; inner_c],
+        [MTm.TypedVar (tv, inner_a); MTm.TypedVar (ud, inner_c)],
+        result_ty
+      ) in
+      (* Build: let _ = fill(td)(uv) in lack.mk(tv)(ud) *)
+      let fill_tm = MTm.TypedFill (
+        MTm.TypedVar (td, dest_b),
+        MTm.TypedVar (uv, inner_b),
+        MTy.unit_sgn
+      ) in
+      let inner_let = MTm.TypedLet (wild, fill_tm, result_ctor, result_ty) in
+      (* Build: match u with { lack.mk(uv)(ud) => inner_let } *)
+      let inner_match = MTm.TypedMatch (
+        u_tm,
+        [(Prim.lack_ctor_sym, [], [uv; ud], inner_let)],
+        result_ty
+      ) in
+      (* Build: match t with { lack.mk(tv)(td) => inner_match } *)
+      let desugared = MTm.TypedMatch (
+        t_tm,
+        [(Prim.lack_ctor_sym, [], [tv; td], inner_match)],
+        result_ty
+      ) in
+      encode_term_inner ctx desugared
+
   (* finalize(t) : a  where t: lack(a)(unit)
      Encoded by matching on lack.mk(v, u) where v:a and u:unit, returning v *)
   | MTm.TypedFinalize (t_tm, result_ty) ->

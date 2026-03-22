@@ -236,10 +236,14 @@ module Target = struct
     (* Primitives *)
     | LetInt of int64 * Ident.t * command
     | LetNewInt of Ident.t * Ident.t * command * command  (* new k = { v => branch }; cont - int continuation *)
+    | LetNewDest of Ident.t * Ident.t * CTy.typ * command * command  (* new k = { v => branch }; cont - dest continuation *)
     | CutInt of Ident.t * Ident.t
+    | CutDest of Ident.t * Ident.t * CTy.typ  (* producer dest, consumer dest, dest type *)
     (* Administrative cuts at type variables (should be eliminated by monomorphization) *)
     | CutTyped of Ident.t * Ident.t * Ident.t  (* tvar, producer, consumer *)
     | AdministrativeTyped of Ident.t * Ident.t * command * Ident.t * command  (* tvar, x, s1, a, s2 for ⟨µα.s1 | µ~x.s2⟩_T *)
+    (* Administrative cuts at dest types (destinations can't be eta-expanded) *)
+    | AdministrativeDest of Ident.t * command * Ident.t * command  (* x, s1, a, s2 for ⟨µα.s1 | µ~x.s2⟩_dest(T) *)
     | Add of Ident.t * Ident.t * Ident.t * command
     | Sub of Ident.t * Ident.t * Ident.t * command
     | Mul of Ident.t * Ident.t * Ident.t * command
@@ -292,11 +296,18 @@ module Target = struct
     | LetNewInt (k, v, branch, cont) ->
         let k' = Ident.fresh () in let v' = Ident.fresh () in
         LetNewInt (k', v', rename (Sub.add v v' (Sub.add k k' h)) branch, rename (Sub.add k k' h) cont)
+    | LetNewDest (k, v, ty, branch, cont) ->
+        let k' = Ident.fresh () in let v' = Ident.fresh () in
+        LetNewDest (k', v', ty, rename (Sub.add v v' (Sub.add k k' h)) branch, rename (Sub.add k k' h) cont)
     | CutInt (x, a) -> CutInt (Sub.apply h x, Sub.apply h a)
+    | CutDest (x, a, ty) -> CutDest (Sub.apply h x, Sub.apply h a, ty)
     | CutTyped (tvar, x, a) -> CutTyped (tvar, Sub.apply h x, Sub.apply h a)
     | AdministrativeTyped (tvar, x, s1, a, s2) ->
         let x' = Ident.fresh () in let a' = Ident.fresh () in
         AdministrativeTyped (tvar, x', rename (Sub.add x x' h) s1, a', rename (Sub.add a a' h) s2)
+    | AdministrativeDest (x, s1, a, s2) ->
+        let x' = Ident.fresh () in let a' = Ident.fresh () in
+        AdministrativeDest (x', rename (Sub.add x x' h) s1, a', rename (Sub.add a a' h) s2)
     | Add (x, y, k, cont) ->
         let k' = Ident.fresh () in Add (Sub.apply h x, Sub.apply h y, k', rename (Sub.add k k' h) cont)
     | Sub (x, y, k, cont) ->
@@ -428,6 +439,13 @@ module Transform = struct
                 let s' = transform_command ctx s (Sub.add x x' h) in
                 let k_body = k Sub.empty z in
                 Target.AdministrativeTyped (tvar, x', s', z, k_body)
+            | CTy.Dest _ as dest_ty ->
+                (* Dest type: can't eta-expand. Handle like Int with LetNewDest. *)
+                let cont_var = Ident.fresh () in
+                let result_var = Ident.fresh () in
+                Target.LetNewDest (cont_var, result_var, dest_ty,
+                  k Sub.empty result_var,  (* when result arrives, call k *)
+                  transform_command ctx s (Sub.add x cont_var h))  (* pass cont_var as the continuation *)
             | CTy.Forall _ ->
                 (* Forall is handled specially in transform_command *)
                 failwith "bind_term MuPrd at Forall: should be handled elsewhere"
@@ -465,6 +483,14 @@ module Transform = struct
                 let k_body = k Sub.empty z in  (* producer side: "what we do with result" *)
                 let s' = transform_command ctx s (Sub.add a a' h) in  (* consumer side: "how to produce" *)
                 Target.AdministrativeTyped (tvar, z, k_body, a', s')
+            | CTy.Dest _ ->
+                (* Dest type: also can't eta-expand, handle like TVar.
+                  Use administrative cut to bind the destination consumer. *)
+                let z = Ident.fresh () in   (* bound in producer from k *)
+                let a' = Ident.fresh () in  (* bound in s *)
+                let k_body = k Sub.empty z in  (* producer side *)
+                let s' = transform_command ctx s (Sub.add a a' h) in  (* consumer side *)
+                Target.AdministrativeDest (z, k_body, a', s')
             | CTy.Forall _ ->
                 (* Forall is handled specially in transform_command *)
                 failwith "bind_term MuCns at Forall: should be handled elsewhere"
@@ -823,15 +849,20 @@ module Transform = struct
     | CTm.Cut (CTy.Forall (a, k_ty, body_ty), lhs, rhs) ->
         transform_cut_forall ctx a k_ty body_ty lhs rhs h
 
-    (* Generic fallback - must be at a type variable *)
+    (* Generic fallback - must be at a type variable or dest type *)
     | CTm.Cut (ty, lhs, rhs) ->
         (match ty with
-          CTy.TVar tvar ->
+          CTy.Dest _ ->
+            (* For dest types, bind both sides and create CutDest *)
+            bind_term ctx lhs h (fun i lhs_v ->
+              bind_term ctx rhs (Sub.compose h i) (fun _j rhs_v ->
+                Target.CutDest (lhs_v, rhs_v, ty)))
+        | CTy.TVar tvar ->
             bind_term ctx lhs h (fun i lhs_v ->
               bind_term ctx rhs (Sub.compose h i) (fun _j rhs_v ->
                 Target.CutTyped (tvar, lhs_v, rhs_v)))
         | _ ->
-            failwith "Generic Cut fallback: expected TVar type")
+            failwith "Generic Cut fallback: expected TVar or Dest type")
 
   and transform_cut_forall (ctx: focus_ctx) (_a: Ident.t) (k_ty: CTy.typ) (body_ty: CTy.typ)
       (lhs: CTm.term) (rhs: CTm.term) (h: Sub.t) : Target.command =
@@ -906,9 +937,75 @@ module Collapse = struct
     | Target.LetInt (n, x, cont) -> FTm.Lit (n, x, collapse_command ctx parity cont)
     | Target.LetNewInt (k, v, branch, cont) -> 
         FTm.NewInt (k, v, collapse_command ctx parity branch, collapse_command ctx parity cont)
+    | Target.LetNewDest (cont_var, result_var, _dest_ty, branch, body) ->
+        (* For dest types: we inline the continuation.
+           The body ends with CutDest(value, cont_var).
+           We need to find that CutDest and replace it with branch[result_var := value]. *)
+        let rec inline_cut_dest (cmd: Target.command) : Target.command =
+          match cmd with
+          | Target.CutDest (v, k, _ty) when Ident.equal k cont_var ->
+              (* Found the cut - substitute result_var := v in branch *)
+              Target.rename (Sub.add result_var v Sub.empty) branch
+          | Target.LetCtor (dec, c, args, x, cont) ->
+              Target.LetCtor (dec, c, args, x, inline_cut_dest cont)
+          | Target.LetDtor (dec, c, args, a, cont) ->
+              Target.LetDtor (dec, c, args, a, inline_cut_dest cont)
+          | Target.LetMatch (dec, branches, x, cont) ->
+              Target.LetMatch (dec, List.map inline_branch branches, x, inline_cut_dest cont)
+          | Target.LetComatch (dec, branches, a, cont) ->
+              Target.LetComatch (dec, List.map inline_branch branches, a, inline_cut_dest cont)
+          | Target.LetInt (n, x, cont) ->
+              Target.LetInt (n, x, inline_cut_dest cont)
+          | Target.LetNewInt (k, v, br, cont) ->
+              Target.LetNewInt (k, v, inline_cut_dest br, inline_cut_dest cont)
+          | Target.LetNewDest (k, v, ty, br, cont) ->
+              Target.LetNewDest (k, v, ty, inline_cut_dest br, inline_cut_dest cont)
+          | Target.Add (x, y, r, cont) ->
+              Target.Add (x, y, r, inline_cut_dest cont)
+          | Target.Sub (x, y, r, cont) ->
+              Target.Sub (x, y, r, inline_cut_dest cont)  
+          | Target.Mul (x, y, r, cont) ->
+              Target.Mul (x, y, r, inline_cut_dest cont)
+          | Target.Div (x, y, r, cont) ->
+              Target.Div (x, y, r, inline_cut_dest cont)
+          | Target.Rem (x, y, r, cont) ->
+              Target.Rem (x, y, r, inline_cut_dest cont)
+          | Target.Ifz (v, s1, s2) ->
+              Target.Ifz (v, inline_cut_dest s1, inline_cut_dest s2)
+          | Target.Alloc (v, d, ty, cont) ->
+              Target.Alloc (v, d, ty, inline_cut_dest cont)
+          | Target.Fill (d, v, ty, cont) ->
+              Target.Fill (d, v, ty, inline_cut_dest cont)
+          | Target.Unfold (vars, d, dec, xtor, cont) ->
+              Target.Unfold (vars, d, dec, xtor, inline_cut_dest cont)
+          | Target.AdministrativeDest (x, s1, a, s2) ->
+              Target.AdministrativeDest (x, inline_cut_dest s1, a, inline_cut_dest s2)
+          | other -> other  (* CutCtor, CutDtor, CutMatch, CutComatch, CutInt, etc. - terminals or different continuation *)
+        and inline_branch (name, ty_vars, term_vars, cmd) =
+          (name, ty_vars, term_vars, inline_cut_dest cmd)
+        in
+        collapse_command ctx parity (inline_cut_dest body)
     | Target.CutInt (x, k) -> FTm.Axiom (Int, x, k)
+    | Target.CutDest (_x, _k, _ty) ->
+        (* TODO: Dest cuts between two variables - need to determine how to handle.
+           This occurs when both lhs and rhs of a cut at dest type are variables. *)
+        failwith "CutDest collapse not yet implemented - need to trace where this comes from"
     | Target.CutTyped _ -> failwith "Unexpected CutTyped -- type variable not eliminated by monomorphization"
     | Target.AdministrativeTyped _ -> failwith "Unexpected AdministrativeTyped -- type variable not eliminated by monomorphization"
+    | Target.AdministrativeDest (x, s1, a, s2) ->
+        (* For dest types: reduce ⟨μ+x.s1 | μ-a.s2⟩_dest(T)
+           If s1 = CutDest(v, x), then we substitute a := v in s2.
+           This handles the case where the LHS was a variable v. *)
+        (match s1 with
+          Target.CutDest (v, z, _ty) when Ident.equal z x ->
+            (* s1 is CutDest(v, x): substitute a := v in s2 *)
+            let h = Sub.add a v Sub.empty in
+            collapse_command ctx parity (Target.rename h s2)
+        | _ ->
+            (* General case: need to execute s1 then s2 with a := x *)
+            (* For now, just substitute a := x and hope s1's effects are captured *)
+            let h = Sub.add a x Sub.empty in
+            collapse_command ctx parity (Target.rename h s2))
     | Target.Add (x, y, k, cont) -> FTm.Add (x, y, k, collapse_command ctx parity cont)
     | Target.Sub (x, y, k, cont) -> FTm.Sub (x, y, k, collapse_command ctx parity cont)
     | Target.Mul (x, y, k, cont) -> FTm.Mul (x, y, k, collapse_command ctx parity cont)

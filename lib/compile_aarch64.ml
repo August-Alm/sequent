@@ -948,6 +948,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
            For nested slots, we need to copy the actual tag from v_loc1's data_tag. *)
         let* skip_tag_lab = fresh_label in
         let* nested_sentinel_lab = fresh_label in
+        let* skip_null_lab = fresh_label in
         return (
           (* Check if slot 0 *)
           CMPI (d_loc2, 0) ::
@@ -971,6 +972,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
           B ("lab" ^ string_of_int done_lab) ::
           (* DSP value: load tag from v_loc1's data_tag and store it *)
           LAB ("lab" ^ string_of_int nested_sentinel_lab) ::
+          (* Check if v_loc1 is null before dereferencing *)
+          CMPI (v_loc1, 0) ::
+          BEQ ("lab" ^ string_of_int done_lab) ::
           LDR (Register.temp, v_loc1, Offset.data_tag) ::
           STR (Register.temp, scratch, 0) ::
           B ("lab" ^ string_of_int done_lab) ::
@@ -981,7 +985,11 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
           (* Only store tag if not ALLOC_SENTINEL (DSP value already has tag set) *)
           CMPI (v_loc2, -1) ::
           BEQ ("lab" ^ string_of_int skip_tag_lab) ::
+          (* Also skip if v_loc1 is null (unit or empty value) *)
+          CMPI (v_loc1, 0) ::
+          BEQ ("lab" ^ string_of_int skip_null_lab) ::
           STR (v_loc2, v_loc1, Offset.data_tag) ::   (* tag in target block at offset 8 *)
+          LAB ("lab" ^ string_of_int skip_null_lab) ::
           LAB ("lab" ^ string_of_int skip_tag_lab) ::
           
           LAB ("lab" ^ string_of_int done_lab) ::

@@ -967,7 +967,6 @@ let main: int =
   |};
 
   (* Test 35: Tree lookup with DSP *)
-  (* Test: Tree DSP with recursive create *)
   run_test
     ~name: "Tree DSP recursive"
     ~expected: 5
@@ -999,6 +998,219 @@ let lookup(t: tree): int =
 let main: int =
   lookup(create(0)(5))
   |};
+
+  (* Test 36: Difference lists*)
+  run_test
+    ~name: "Difference lists"
+    ~expected: 3
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data dlist: type -> type where
+  { mk: {a} lack(list(a))(dest(list(a))) -> dlist(a)
+  }
+
+let mk_empty{a}(_: unit): dlist(a) =
+  mk{a}(alloc{list(a)}())
+
+let to_list{a}(xs: dlist(a)): list(a) =
+  match xs with
+  { mk{a}(z) => finalize(update z with { (d) => fill(d)(nil{a}) })
+  }
+
+let append{a}(x: a)(xs: dlist(a)): dlist(a) =
+  match xs with
+  { mk{a}(z) =>
+      let w = update z with
+        { (ds) =>
+            let (d, ds) = ds @ cons{a} in
+            let _ = fill(d)(x) in ds
+        }
+      in mk{a}(w)
+  }
+
+let concat{a}(xs: dlist(a))(ys: dlist(a)): dlist(a) =
+  match xs with
+  { mk{a}(z) =>
+      match ys with
+      { mk{a}(w) => mk{a}(compose(z)(w))
+      }
+  }
+
+let main: int =
+  let xs = append{int}(3)(mk_empty{int}()) in
+  let ys = append{int}(2)(mk_empty{int}()) in
+  let zs = to_list{int}(concat{int}(xs)(ys)) in
+  match zs with
+  { nil{_} => 0
+  ; cons{_}(z)(_) => z
+  }
+    |};
+
+  (* Test 37: Type synonyms *)
+  run_test
+    ~name: "Type synonyms"
+    ~expected: 3
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+type dlist(a: type) = lack(list(a))(dest(list(a)))
+
+let mk_empty{a}(_: unit): dlist(a) =
+  alloc{list(a)}()
+
+let append{a}(x: a)(xs: dlist(a)): dlist(a) =
+  update xs with { (ds) =>
+    let (d, ds) = ds @ cons{a} in
+    let _ = fill(d)(x) in ds
+  }
+
+let concat{a}(xs: dlist(a))(ys: dlist(a)): dlist(a) =
+  compose(xs)(ys)
+
+let to_list{a}(xs: dlist(a)): list(a) =
+  finalize(update xs with { (d) => fill(d)(nil{a}) })
+
+let main: int =
+  let xs = append{int}(3)(mk_empty{int}()) in
+  let ys = append{int}(2)(mk_empty{int}()) in
+  let zs = to_list{int}(concat{int}(xs)(ys)) in
+  match zs with
+  { nil{_} => 0
+  ; cons{_}(z)(_) => z
+  }
+    |};
+
+  (* Test 38: Tree lookup with queues *)
+  run_test
+    ~name: "Tree lookup with queues"
+    ~expected: 3
+    {|
+--- Option type
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+--- Tuple type
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+--- Lists and difference lists.
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+type dlist(a: type) = lack(list(a))(dest(list(a)))
+
+let mk_empty{a}(_: unit): dlist(a) =
+  alloc{list(a)}()
+
+let append{a}(x: a)(xs: dlist(a)): dlist(a) =
+  update xs with { (ds) =>
+    let (d, ds) = ds @ cons{a} in
+    let _ = fill(d)(x) in ds
+  }
+
+let concat{a}(xs: dlist(a))(ys: dlist(a)): dlist(a) =
+  compose(xs)(ys)
+
+let to_list{a}(xs: dlist(a)): list(a) =
+  finalize(update xs with { (d) => fill(d)(nil{a}) })
+
+--- Functional (Hood-Melville) queue type.
+data queue: type -> type where
+  { mk_queue: {a} list(a) -> dlist(a) -> queue(a)
+  }
+
+let singleton{a}(x: a): queue(a) =
+  mk_queue{a}(cons{a}(x)(nil{a}))(mk_empty{a}())
+
+let enqueue{a}(y: a)(q: queue(a)): queue(a) =
+  match q with
+  { mk_queue{_}(xs)(ys) =>
+      mk_queue{a}(xs)(append{a}(y)(ys))
+  }
+
+let dequeue{a}(q: queue(a)): option(tuple(a)(queue(a))) =
+  match q with
+  { mk_queue{_}(xs)(ys) =>
+      match xs with
+      { nil{_} =>
+          match to_list{a}(ys) with
+          { nil{_} => none{tuple(a)(queue(a))}
+          ; cons{_}(x)(xs) =>
+              let q = mk_queue{a}(xs)(mk_empty{a}()) in
+              let t = mk_tuple{a}{queue(a)}(x)(q) in
+              some{tuple(a)(queue(a))}(t)
+          }
+      ; cons{_}(x)(xs) =>
+          let q = mk_queue{a}(xs)(ys) in
+          let t = mk_tuple{a}{queue(a)}(x)(q) in
+          some{tuple(a)(queue(a))}(t)
+      }
+  }
+
+--- Binary tree type.
+data tree: type where
+  { leaf: int -> tree
+  ; node: tree -> tree -> tree
+  }
+
+--- Work item: (depth, destination to fill)
+type work_item = tuple(int)(dest(tree))
+
+let mk_work_item(i: int)(d: dest(tree)): work_item =
+  mk_tuple{int}{dest(tree)}(i)(d)
+
+--- Process a queue of work items, filling destinations breadth-first.
+--- This is tail-recursive: no call stack growth.
+let process(q: queue(tuple(int)(dest(tree))))(n: int): unit =
+  match dequeue{tuple(int)(dest(tree))}(q) with
+  { none{_} => ()
+  ; some{_}(result) =>
+      match result with
+      { mk_tuple{_}{_}(item)(q') =>
+          match item with
+          { mk_tuple{_}{_}(i)(d) =>
+              ifz(i / n) then
+                let (dl, dr) = d @ node in
+                let q1 = enqueue{tuple(int)(dest(tree))}(mk_work_item(i + 1)(dl))(q') in
+                let q2 = enqueue{tuple(int)(dest(tree))}(mk_work_item(i + 1)(dr))(q1) in
+                process(q2)(n)
+              else
+                let _ = fill(d)(leaf(n)) in
+                process(q')(n)
+          }
+      }
+  }
+
+let create_bfs(i: int)(n: int)(d: dest(tree)): unit =
+  let q = singleton{tuple(int)(dest(tree))}(mk_tuple{int}{dest(tree)}(i)(d)) in
+  process(q)(n)
+
+let create(i: int)(n: int): tree =
+  let init = alloc{tree}() in
+  let r = update init with { (d) => create_bfs(i)(n)(d) } in
+  finalize(r)  
+
+let lookup(t: tree): int =
+  match t with
+  { leaf(v) => v
+  ; node(l)(_) => lookup(l)
+  }
+
+let main: int =
+  lookup(create(0)(3))
+    |};
 
   (* Final Summary *)
   print_endline "════════════════════════════════════════════════════════════════";
