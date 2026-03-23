@@ -661,12 +661,20 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* New: create codata value 
      
+    IDRIS MOVE SEMANTICS (from Coder.idr):
+    New {t} {as} {bs}: as = remaining_ctx, bs = captured_ctx
+    
+    From Idris:
+      stores <- store bs as        -- store captured with remaining as tail
+      tab = symbolRegister2 (Con t :: as) Z  -- k in (k :: remaining)
+      codeMethods bs ...           -- methods run in captured_ctx
+    
     IMPORTANT: Tags are based on original_index (for consistent GADT handling).
     The jump table must be sparse - methods are at their original_index positions,
     not sequentially packed. This mirrors CSwitch's sparse table. *)
-  | CNew { ctx; k; k_typ; dec; branches; body; _ } ->
-      (* ctx is captured, new_ctx = (k,k_typ) :: ctx *)
-      let new_ctx = (k, k_typ) :: ctx in
+  | CNew { ctx; k; k_typ; dec; captured_ctx; remaining_ctx; branches; body } ->
+      (* Body runs in (k, k_typ) :: remaining_ctx (Idris: Con t :: as) *)
+      let new_ctx = (k, k_typ) :: remaining_ctx in
       let tab_reg = symbol_location2 new_ctx k in
       (* Look up original_index for each branch's xtor *)
       let get_original_index xtor_path =
@@ -678,15 +686,16 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let max_idx = List.fold_left (fun acc branch ->
         max acc (get_original_index branch.xtor)
       ) 0 branches in
-      (* Store ctx (the captured environment).
-        src_ctx = ctx (where values are now)
-        as_ctx = ctx (so block ends up at fresh_location1(ctx) = k's position) *)
-      let* stores = store ctx ctx ctx in
+      (* IDRIS: store bs as (store captured with remaining as tail)
+         - captured_ctx = bs (values to store)
+         - ctx = where values are now (src_ctx for register lookup)
+         - remaining_ctx = as (tail context - block pointer goes here) *)
+      let* stores = store captured_ctx ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* rest = code_command lmap switch_defs body in
-      (* Create sparse jump table: entries at original_index positions *)
+      (* IDRIS: codeMethods bs - methods run in captured_ctx @ args *)
       let* branch_codes =
-        code_methods_sparse lmap switch_defs ctx branches base_lab get_original_index
+        code_methods_sparse lmap switch_defs captured_ctx branches base_lab get_original_index
       in
       return (
         stores @

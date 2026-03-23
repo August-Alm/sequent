@@ -48,9 +48,17 @@ type command =
       --------------------------------------------- [LET]
       Γ, Γ0 ⊢ let v = m(x1, ...); s
       
-      Constructs a producer of T using constructor m. *)
-    (* v, instantiated dec, m, xi's, s *)
-    Let of var * dec * sym * (var list) * command
+      Constructs a producer of T using constructor m.
+      captured_ctx = Γ0 (args consumed by constructor)
+      remaining_ctx = Γ (continues to body with v prepended) *)
+  | Let of 
+      { v: var
+      ; dec: dec
+      ; xtor: sym
+      ; captured_ctx: var list    (* Γ0: consumed by constructor *)
+      ; remaining_ctx: var list   (* Γ: continues to body *)
+      ; body: command
+      }
 
     (* switch v {m1(y1, ...) ⇒ s1, ...}
        
@@ -68,9 +76,17 @@ type command =
       ---------------------------------------------------------------- [NEW]
       Γ, Γ0 ⊢ new v = (Γ0){m1(Γ1) ⇒ s1, ...}; s
       
-      Creates a consumer of T via copattern matching. *)
-    (* v, instantiated dec, branches, s *)
-  | New of var * dec * branch list * command
+      Creates a consumer of T via copattern matching.
+      captured_ctx = Γ0 (stored in closure, shared by all methods)
+      remaining_ctx = Γ (continues to body with v prepended) *)
+  | New of
+      { v: var
+      ; dec: dec
+      ; captured_ctx: var list    (* Γ0: stored in closure for methods *)
+      ; remaining_ctx: var list   (* Γ: continues to body *)
+      ; branches: branch list
+      ; body: command
+      }
 
     (* invoke v m(x1, ...)
        
@@ -343,6 +359,15 @@ let refine_context (subst: typ Ident.tbl) (ctx: context) : context =
   let refined = List.map (fun (v, ct) -> (v, refine_chiral ct)) vars_list in
   { ctx with term_vars = Ident.of_list refined }
 
+(** Filter context to include only specified vars, preserving their order from the var list *)
+let filter_ctx_by_vars (ctx: context) (vars: var list) : context =
+  let term_vars_list = List.filter_map (fun v ->
+    match Ident.find_opt v ctx.term_vars with
+      Some ct -> Some (v, ct)
+    | None -> None
+  ) vars in
+  { ctx with term_vars = Ident.of_list term_vars_list }
+
 (* ========================================================================= *)
 (* Xtor Instantiation                                                        *)
 (* ========================================================================= *)
@@ -525,31 +550,35 @@ let check_methods
 let rec check_command (ctx: context) (subs: subst) (cmd: command)
     : unit check_result =
   match cmd with
-  (* let v = m(xi's); s
+  (* let v = m(captured_ctx); s
     
     Γ, Γ0 ⊢ let v = m(Γ0); s  where Γ, v : prd T ⊢ s
     
-    ORDERED: Γ0 is the prefix (head) of context.
-    Consume Γ0 from prefix, check body with v prepended to remaining Γ. *)
-    Let (v, dec, xtor_name, term_vars, body) ->
+    SPLIT CONTEXT: 
+    - captured_ctx = Γ0 (consumed by constructor)
+    - remaining_ctx = Γ (continues to body with v prepended)
+    Check body with v prepended to remaining_ctx. *)
+  | Let { v; dec; xtor = xtor_name; captured_ctx; remaining_ctx; body } ->
       (match find_xtor dec xtor_name with
         None -> Error (UnboundXtor (dec.name, xtor_name))
       | Some xtor ->
           let _, inst_args, inst_main = freshen_xtor_type_params xtor in
-          if List.length term_vars <> List.length inst_args then
+          if List.length captured_ctx <> List.length inst_args then
             Error (XtorArityMismatch
               { xtor = xtor_name
               ; expected = List.length inst_args
-              ; got = List.length term_vars
+              ; got = List.length captured_ctx
               })
           else
-            (* ORDERED: Consume Γ0 from prefix (head) of context *)
-            let* (prefix_bindings, tail_ctx) = consume_prefix_vars ctx term_vars in
-            (* Verify types match *)
+            (* Build captured context bindings *)
+            let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
+            let prefix_bindings = Ident.to_list captured_typed_ctx.term_vars in
+            (* Verify types match xtor args *)
             let* subs' = check_bindings_against_types prefix_bindings inst_args subs in
             let v_typ = Prd (Lin, inst_main) in
-            (* ORDERED: Prepend v at head of tail Γ *)
-            check_command (prepend tail_ctx v v_typ) subs' body)
+            (* Check body with v prepended to remaining_ctx *)
+            let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
+            check_command (prepend remaining_typed_ctx v v_typ) subs' body)
 
   (* switch v {...}
      
@@ -575,21 +604,27 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (* ORDERED: Clauses get Γi prepended to Γ (args @ tail) *)
           check_clauses tail_ctx unified_dec branches check_command subs')
 
-  (* new v = (Γ0){...}; s
+  (* new v = (captured_ctx){...}; s
      
     Γ, Γ0 ⊢ new v = (Γ0){m1(Γ1) ⇒ s1, ...}; s
     where each branch: Γ0, Γ1 ⊢ si  (captured @ args)
     and continuation: Γ, v : cns T ⊢ s
     
-    ORDERED: Methods get Γ0 (captured) at head, Γi (args) at tail. *)
-  | New (v, dec, branches, body) ->
+    SPLIT CONTEXT:
+    - captured_ctx = Γ0 (stored in closure, used by methods)
+    - remaining_ctx = Γ (continues to body with v prepended)
+    Methods get captured_ctx at head, args Γi at tail. *)
+  | New { v; dec; captured_ctx; remaining_ctx; branches; body } ->
+      (* Build typed captured context from var list *)
+      let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
       (* Check methods with captured context at head, args at tail *)
       let* _ =
-        check_methods ctx dec branches check_command subs
+        check_methods captured_typed_ctx dec branches check_command subs
       in
       let v_typ = Cns (Lin, Sgn (dec.name, dec.type_args)) in
-      (* ORDERED: Prepend v at head *)
-      check_command (prepend ctx v v_typ) subs body
+      (* Check body with v prepended to remaining_ctx only (not full ctx!) *)
+      let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
+      check_command (prepend remaining_typed_ctx v v_typ) subs body
 
   (* invoke v m(xi's)
     

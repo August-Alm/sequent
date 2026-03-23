@@ -117,11 +117,11 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
   let ind = indent n in
   match cmd with
   
-  (* let v = m(args); body *)
-    Let (v, dec, x, args, body) ->
+  (* let v = m(captured_ctx); body *)
+    Let { v; dec; xtor; captured_ctx; remaining_ctx = _; body } ->
       let dec_str = if cfg.show_types then " : " ^ pp_sym dec.name else "" in
-      let args_str = if args = [] then "()" else "(" ^ pp_vars args ^ ")" in
-      ind ^ "let " ^ pp_var v ^ " = " ^ pp_sym x ^ args_str ^ dec_str ^ ";\n" ^
+      let args_str = if captured_ctx = [] then "()" else "(" ^ pp_vars captured_ctx ^ ")" in
+      ind ^ "let " ^ pp_var v ^ " = " ^ pp_sym xtor ^ args_str ^ dec_str ^ ";\n" ^
       pp_cmd ~cfg n body
 
   (* switch v { branches } *)
@@ -132,7 +132,7 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       ind ^ "}"
 
   (* new v = { branches }; body *)
-  | New (v, dec, branches, body) ->
+  | New { v; dec; captured_ctx = _; remaining_ctx = _; branches; body } ->
       let ty_ann = if cfg.show_types then " : " ^ pp_sym dec.name else "" in
       ind ^ "new " ^ pp_var v ^ ty_ann ^ " = {\n" ^
       pp_branches ~cfg (n + cfg.indent_size) branches ^ "\n" ^

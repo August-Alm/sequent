@@ -345,8 +345,12 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
   ) fv_ftm VarMap.empty in
   match cmd with
   (* let v = m(args); s
-    Consumes: args (in order as prefix)
-    Continues with: v prepended to remaining context
+    Consumes: args (captured_ctx)
+    Continues with: remaining_ctx (plus v prepended)
+    
+    SPLIT CONTEXT (Idris semantics):
+    - captured_ctx = actual_args (move to data value, not copied)
+    - remaining_ctx = ctx minus captured_ctx (continues to body)
     
     Important: args may be used multiple times if they have unrestricted types.
     If an arg is also free in body, we need contraction to make a copy.
@@ -368,11 +372,19 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let body_rename_map = VarMap.fold (fun orig copy acc ->
         VarMap.add orig copy acc
       ) copy_map rename_map in
-      (* After consuming args, filter them out *)
+      (* SPLIT CONTEXT: captured = args, remaining = what's left *)
       let args_set = VarSet.of_list actual_args in
-      let body_ctx = v :: (List.filter (fun x -> not (VarSet.mem x args_set)) new_ctx) in
+      let remaining_ctx = List.filter (fun x -> not (VarSet.mem x args_set)) new_ctx in
+      let body_ctx = v :: remaining_ctx in
       let body' = linearize_cmd st body_ctx body_rename_map body in
-      wrap_with_reordering ctx subst (ATm.Let (v, convert_dec dec, xtor, actual_args, body'))
+      wrap_with_reordering ctx subst (ATm.Let 
+        { v
+        ; dec = convert_dec dec
+        ; xtor
+        ; captured_ctx = actual_args
+        ; remaining_ctx
+        ; body = body'
+        })
 
   (* switch v { branches }
     Consumes: v (at head)
@@ -388,13 +400,78 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       wrap_with_reordering ctx subst (ATm.Switch (actual_v, convert_dec dec, branches'))
 
   (* new v = { branches }; s
-    Doesn't consume from head; v prepended for continuation 
-    Methods run in captured_ctx @ args *)
+    
+    IDRIS MOVE SEMANTICS (from Coder.idr):
+    - captured_ctx (bs) = vars needed by methods (stored in closure)
+    - remaining_ctx (as) = vars needed by body continuation
+    
+    From Idris: store bs as
+    - Stores captured (bs) values with remaining (as) as tail context
+    - Block pointer ends up at fresh_location1(as) = position len(remaining)
+    - Body runs in (Con t :: as) = v :: remaining_ctx
+    - Methods run in bs = captured_ctx (with method args appended)
+    
+    CONTRACTION: If a var is needed by BOTH methods AND body (e.g., integers),
+    we must duplicate it via contraction. The original goes to captured_ctx,
+    a copy goes to remaining_ctx for the body.
+    
+    Methods run in captured_ctx @ args. *)
   | FTm.New (v, dec, branches, body) ->
-      let (subst, new_ctx) = build_reordering st ctx [] fv in
-      let branches' = List.map (linearize_method st new_ctx rename_map) branches in
-      let body' = linearize_cmd st (v :: new_ctx) rename_map body in
-      wrap_with_reordering ctx subst (ATm.New (v, convert_dec dec, branches', body'))
+      (* Compute FVs of method bodies (in FTm name space) *)
+      let method_fvs_ftm = List.fold_left (fun acc br -> 
+        merge_counts acc (free_vars_branch br)
+      ) VarMap.empty branches in
+      (* Convert method FVs to actual ctx names *)
+      let method_fvs_renamed = VarMap.fold (fun k count acc ->
+        VarMap.add (apply_rename rename_map k) count acc
+      ) method_fvs_ftm VarMap.empty in
+      
+      (* Compute FVs of body (in FTm name space, excluding v) *)
+      let body_fvs_ftm = VarMap.remove v (free_vars_cmd body) in
+      (* Convert body FVs to actual ctx names *)
+      let body_fvs_renamed = VarMap.fold (fun k count acc ->
+        VarMap.add (apply_rename rename_map k) count acc
+      ) body_fvs_ftm VarMap.empty in
+      
+      (* IDRIS: captured_ctx (bs) = vars free in methods *)
+      let captured_ctx = List.filter (fun x ->
+        VarMap.mem x method_fvs_renamed
+      ) ctx in
+      
+      (* Use contraction for vars needed by BOTH methods and body.
+         - captured_ctx goes to head (for methods)
+         - body_fvs_renamed tells us what body needs (for contraction) *)
+      let (subst, new_ctx, copy_map) = 
+        build_reordering_with_contraction st ctx captured_ctx body_fvs_renamed in
+      
+      (* Extend rename_map with copy_map for body (maps FTm orig -> actual copy) *)
+      let body_rename_map = VarMap.fold (fun orig copy acc ->
+        VarMap.add orig copy acc
+      ) copy_map rename_map in
+      
+      (* remaining_ctx = vars free in body (after applying copy_map) *)
+      let remaining_ctx = List.filter (fun x ->
+        VarMap.mem x body_fvs_renamed || VarMap.exists (fun _ c -> 
+          Common.Identifiers.Ident.equal c x) copy_map
+      ) new_ctx in
+      (* Filter out the captured vars from remaining *)
+      let captured_set = VarSet.of_list captured_ctx in
+      let remaining_ctx = List.filter (fun x -> 
+        not (VarSet.mem x captured_set)
+      ) remaining_ctx in
+      
+      (* Methods run in captured_ctx (Idris: codeMethods bs) *)
+      let branches' = List.map (linearize_method st captured_ctx rename_map) branches in
+      (* Body runs in v :: remaining_ctx (Idris: Con t :: as) *)
+      let body' = linearize_cmd st (v :: remaining_ctx) body_rename_map body in
+      wrap_with_reordering ctx subst (ATm.New 
+        { v
+        ; dec = convert_dec dec
+        ; captured_ctx
+        ; remaining_ctx
+        ; branches = branches'
+        ; body = body'
+        })
 
   (* invoke v m(args)
     Consumes: v at head, then args

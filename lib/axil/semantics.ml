@@ -130,9 +130,9 @@ let rec pp_config ((cmd, e): config) : string =
   "⟨" ^ cmd_str ^ " ∥ [" ^ pp_linear_env e.values ^ "]⟩"
 
 and cmd_name = function
-    Let (v, _, x, _, _) -> "let " ^ Ident.name v ^ " = " ^ pp_sym x ^ "(...)"
+    Let { v; xtor; _ } -> "let " ^ Ident.name v ^ " = " ^ pp_sym xtor ^ "(...)"
   | Switch (v, _, _) -> "switch " ^ Ident.name v
-  | New (v, _, _, _) -> "new " ^ Ident.name v
+  | New { v; _ } -> "new " ^ Ident.name v
   | NewInt (k, _, _, _) -> "new " ^ Ident.name k ^ " {int...}"
   | Invoke (v, _, x, _) -> Ident.name v ^ "." ^ pp_sym x
   | Axiom (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩"
@@ -166,21 +166,24 @@ let step ((cmd, e): config) : config option =
       let new_values = List.map (fun (v', v) -> (v', lookup e.values v)) subst in
       Some (body, { e with values = new_values })
 
-  (* (let) ⟨let v = m(args); s ∥ E, E0⟩ → ⟨s ∥ E, v → {m; E0}⟩
-     The first |args| bindings are E0 (consumed/captured), rest is E.
-     Result: v bound at head, then tail E *)
-  | Let (v, _, m, args, body) ->
-      let n_args = List.length args in
+  (* (let) ⟨let v = m(captured_ctx); s ∥ E, E0⟩ → ⟨s ∥ E, v → {m; E0}⟩
+     SPLIT CONTEXT: E0 = captured_ctx values, E = remaining_ctx values.
+     Result: v bound at head, then remaining E (move semantics - no copy) *)
+  | Let { v; xtor; captured_ctx; remaining_ctx = _; body; _ } ->
+      let n_args = List.length captured_ctx in
       let (e0, e_tail) = pop n_args e.values in
-      let data_val = DataVal (m, e0) in
+      let data_val = DataVal (xtor, e0) in
       Some (body, { e with values = push e_tail v data_val })
 
   (* (new) ⟨new v = {bs}; s ∥ E, E0⟩ → ⟨s ∥ E, v → {E0; bs}⟩
-     For codata, the branches capture the current environment.
-     NOTE: Unlike data, codata doesn't consume a prefix - it captures all visible vars *)
-  | New (v, _, branches, body) ->
-      let codata_val = CodataVal (e.values, branches) in
-      Some (body, { e with values = push e.values v codata_val })
+     SPLIT CONTEXT: E0 = captured_ctx values (stored in closure)
+     E = remaining_ctx continues to body with v prepended *)
+  | New { v; captured_ctx; remaining_ctx = _; branches; body; _ } ->
+      (* Take captured_ctx values at head of environment *)
+      let n_captured = List.length captured_ctx in
+      let (captured_values, remaining_values) = pop n_captured e.values in
+      let codata_val = CodataVal (captured_values, branches) in
+      Some (body, { e with values = push remaining_values v codata_val })
 
   (* (switch) ⟨switch v b ∥ E, v → {m; E0}⟩ → ⟨b(m) ∥ E, E0⟩
      v must be at head. Pop it, select branch, push captured E0 then branch params *)

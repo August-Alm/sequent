@@ -41,15 +41,16 @@ type checked_branch =
     - CLit, CNewInt, CAdd, CSub, CIfz: primitive operations
     - CRet, CEnd: terminals *)
 and checked_command =
-  (* let v = xtor(args); body *)
+  (* let v = xtor(args); body 
+     Split context: captured = args consumed by constructor, remaining continues to body *)
   | CLet of
       { ctx: ctx                        (* input context *)
       ; v: var                          (* bound variable *)
       ; v_typ: chiral_typ               (* type of v *)
       ; dec: dec
       ; xtor: Path.t
-      ; args: (var * chiral_typ) list   (* consumed prefix with types *)
-      ; tail_ctx: ctx                   (* ctx after removing args prefix *)
+      ; args: (var * chiral_typ) list   (* consumed prefix with types = captured *)
+      ; tail_ctx: ctx                   (* ctx after removing args = remaining *)
       ; body: checked_command           (* body in (v,v_typ)::tail_ctx *)
       } 
   (* switch v { branches } *)
@@ -61,14 +62,19 @@ and checked_command =
       ; tail_ctx: ctx                  (* ctx without v *)
       ; branches: checked_branch list
       }
-  (* new k = (captured){ branches }; body *)
+  (* new k = (captured_ctx){ branches }; body 
+     Split context (Idris semantics):
+     - captured_ctx: vars stored in closure, used by methods
+     - remaining_ctx: vars continuing to body with k prepended *)
   | CNew of
-      { ctx: ctx                        (* captured context for branches *)
+      { ctx: ctx                        (* full input context *)
       ; k: var                          (* continuation variable *)
       ; k_typ: chiral_typ               (* type of k *)
       ; dec: dec
+      ; captured_ctx: ctx               (* vars captured by closure *)
+      ; remaining_ctx: ctx              (* vars continuing to body *)
       ; branches: checked_branch list
-      ; body: checked_command           (* body in (k,k_typ)::ctx *)
+      ; body: checked_command           (* body in (k,k_typ)::remaining_ctx *)
       }
   (* invoke v.xtor(args) *)
   | CInvoke of
@@ -256,28 +262,31 @@ let remove_var (ctx: ctx) (v: var) : ctx =
 let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command) 
     : checked_command =
   match cmd with
-    Let (v, dec, xtor_name, args, body) ->
+    Let { v; dec; xtor; captured_ctx; remaining_ctx; body } ->
       (* Find xtor to get argument types - must match what Switch uses *)
-      let xtor = match List.find_opt (fun (x: xtor) -> 
-          Path.equal x.name xtor_name
+      let xtor_info = match List.find_opt (fun (x: xtor) -> 
+          Path.equal x.name xtor
         ) dec.xtors
         with
           Some x -> x
-        | None -> failwith ("xtor not found in Let: " ^ Path.name xtor_name)
+        | None -> failwith ("xtor not found in Let: " ^ Path.name xtor)
       in
       (* Use xtor.argument_types for consistency with Switch loading *)
-      let args_bindings = List.map2 (fun v ct -> (v, ct)) args xtor.argument_types in
-      let tail_ctx = drop_ctx (List.length args) ctx in
+      let args_bindings = List.map2 (fun v ct -> (v, ct)) captured_ctx xtor_info.argument_types in
       let v_typ = Prd (Lin, Sgn (dec.name, dec.type_args)) in
-      let new_ctx = (v, v_typ) :: tail_ctx in
+      (* Compute remaining context for body *)
+      let remaining_typed_ctx = List.filter (fun (x, _) ->
+        List.exists (fun r -> Common.Identifiers.Ident.equal x r) remaining_ctx
+      ) ctx in
+      let new_ctx = (v, v_typ) :: remaining_typed_ctx in
       CLet
         { ctx
         ; v
         ; v_typ
         ; dec
-        ; xtor = xtor_name
+        ; xtor = xtor
         ; args = args_bindings
-        ; tail_ctx
+        ; tail_ctx = remaining_typed_ctx
         ; body = check_cmd defs new_ctx body
         }
 
@@ -296,24 +305,37 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
         ; branches = checked_branches
         }
 
-  | New (k, dec, branches, body) ->
+  | New { v; dec; captured_ctx; remaining_ctx; branches; body } ->
       let k_typ = Cns (Lin, Sgn (dec.name, dec.type_args)) in
-      let new_ctx = (k, k_typ) :: ctx in
+      (* IDRIS MOVE SEMANTICS:
+         - captured_typed_ctx (bs): goes to closure, used by methods
+         - remaining_typed_ctx (as): continues to body with k prepended *)
+      let captured_typed_ctx = List.filter (fun (x, _) ->
+        List.exists (fun c -> Common.Identifiers.Ident.equal x c) captured_ctx
+      ) ctx in
+      let remaining_typed_ctx = List.filter (fun (x, _) ->
+        List.exists (fun r -> Common.Identifiers.Ident.equal x r) remaining_ctx
+      ) ctx in
+      (* Methods run in captured_ctx (Idris: codeMethods bs) *)
       let checked_branches = List.map (fun (xtor_name, type_vars, term_vars, inner_body) ->
-        check_method defs dec ctx xtor_name type_vars term_vars inner_body
+        check_method defs dec captured_typed_ctx xtor_name type_vars term_vars inner_body
       ) branches in
+      (* Body runs in (k, k_typ) :: remaining_ctx (Idris: Con t :: as) *)
+      let new_ctx = (v, k_typ) :: remaining_typed_ctx in
       CNew
         { ctx
-        ; k
+        ; k = v
         ; k_typ
         ; dec
+        ; captured_ctx = captured_typed_ctx
+        ; remaining_ctx = remaining_typed_ctx
         ; branches = checked_branches
         ; body = check_cmd defs new_ctx body
         }
 
   | Invoke (v, dec, xtor_name, args) ->
       (* Find xtor to get argument types - must match what the method expects *)
-      let xtor = match List.find_opt (fun (x: xtor) -> 
+      let xtor_info = match List.find_opt (fun (x: xtor) -> 
           Path.equal x.name xtor_name
         ) dec.xtors
         with
@@ -321,7 +343,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
         | None -> failwith ("xtor not found in Invoke: " ^ Path.name xtor_name)
       in
       (* Use xtor.argument_types for consistency with method loading *)
-      let args_bindings = List.map2 (fun v ct -> (v, ct)) args xtor.argument_types in
+      let args_bindings = List.map2 (fun v ct -> (v, ct)) args xtor_info.argument_types in
       let v_typ = lookup_ctx_exn ctx v in
       CInvoke
         { ctx
