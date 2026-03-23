@@ -112,13 +112,18 @@ and checked_command =
       ; v: var
       ; body: checked_command         (* body in (v, Prd Int)::ctx *)
       }
-  (* new_int k = { param => branch }; cont *)
+  (* new_int k = { param => branch }; cont 
+     Split context (Idris semantics):
+     - captured_ctx: vars stored in closure, used by branch
+     - remaining_ctx: vars continuing to cont with k prepended *)
   | CNewInt of
       { ctx: ctx
       ; k: var
       ; param: var
-      ; branch_body: checked_command   (* in ctx @ [(param, Prd Int)] *)
-      ; cont_body: checked_command     (* in (k, Cns Int)::ctx *)
+      ; captured_ctx: ctx              (* vars captured by closure *)
+      ; remaining_ctx: ctx             (* vars continuing to cont *)
+      ; branch_body: checked_command   (* in param :: captured_ctx *)
+      ; cont_body: checked_command     (* in k :: remaining_ctx *)
       }
   (* add(x, y) { v => body } *)
   | CAdd of
@@ -307,20 +312,23 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
 
   | New { v; dec; captured_ctx; remaining_ctx; branches; body } ->
       let k_typ = Cns (Lin, Sgn (dec.name, dec.type_args)) in
-      (* IDRIS MOVE SEMANTICS:
-         - captured_typed_ctx (bs): goes to closure, used by methods
-         - remaining_typed_ctx (as): continues to body with k prepended *)
-      let captured_typed_ctx = List.filter (fun (x, _) ->
-        List.exists (fun c -> Common.Identifiers.Ident.equal x c) captured_ctx
-      ) ctx in
-      let remaining_typed_ctx = List.filter (fun (x, _) ->
-        List.exists (fun r -> Common.Identifiers.Ident.equal x r) remaining_ctx
-      ) ctx in
+      (* MOVE SEMANTICS:
+        - captured_typed_ctx (bs): goes to closure, used by methods
+        - remaining_typed_ctx (as): continues to body with k prepended
+        
+        IMPORTANT: Preserve ORDER from captured_ctx/remaining_ctx, not from ctx!
+        The methods/body were linearized with those specific orderings. *)
+      let captured_typed_ctx = List.map (fun c ->
+        (c, lookup_ctx_exn ctx c)
+      ) captured_ctx in
+      let remaining_typed_ctx = List.map (fun r ->
+        (r, lookup_ctx_exn ctx r)
+      ) remaining_ctx in
       (* Methods run in captured_ctx (Idris: codeMethods bs) *)
       let checked_branches = List.map (fun (xtor_name, type_vars, term_vars, inner_body) ->
         check_method defs dec captured_typed_ctx xtor_name type_vars term_vars inner_body
       ) branches in
-      (* Body runs in (k, k_typ) :: remaining_ctx (Idris: Con t :: as) *)
+      (* Body runs in (k, k_typ) :: remaining_ctx *)
       let new_ctx = (v, k_typ) :: remaining_typed_ctx in
       CNew
         { ctx
@@ -381,16 +389,30 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
       CLit { ctx; n; v; body = check_cmd defs new_ctx body }
 
-  | NewInt (k, param, branch_body, cont_body) ->
-      let k_ctx = (k, Cns (Lin, Ext Int)) :: ctx in
-      (* Captured at HEAD (high registers), args at TAIL (low registers). *)
-      let param_ctx = ctx @ [(param, Prd (Unr, Ext Int))] in
+  | NewInt { k; v = param; captured_ctx; remaining_ctx; branch; cont } ->
+      (* IDRIS MOVE SEMANTICS:
+         - captured_ctx: vars stored in closure, used by branch
+         - remaining_ctx: vars continuing to cont with k prepended
+         
+         IMPORTANT: Preserve ORDER from captured_ctx/remaining_ctx, not from ctx!
+         The branch/cont were linearized with those specific orderings. *)
+      let captured_typed_ctx = List.map (fun c ->
+        (c, lookup_ctx_exn ctx c)
+      ) captured_ctx in
+      let remaining_typed_ctx = List.map (fun r ->
+        (r, lookup_ctx_exn ctx r)
+      ) remaining_ctx in
+      let k_ctx = (k, Cns (Lin, Ext Int)) :: remaining_typed_ctx in
+      (* Branch: param at TAIL (like args in CNew methods), captured at HEAD *)
+      let param_ctx = captured_typed_ctx @ [(param, Prd (Unr, Ext Int))] in
       CNewInt
         { ctx
         ; k
         ; param
-        ; branch_body = check_cmd defs param_ctx branch_body
-        ; cont_body = check_cmd defs k_ctx cont_body
+        ; captured_ctx = captured_typed_ctx
+        ; remaining_ctx = remaining_typed_ctx
+        ; branch_body = check_cmd defs param_ctx branch
+        ; cont_body = check_cmd defs k_ctx cont
         }
 
   | Add (x, y, v, body) ->

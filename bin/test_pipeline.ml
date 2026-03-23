@@ -288,6 +288,7 @@ let main: int = countdown(5)
 
   (* Test 11: Recursive sum *)
   run_test
+    ~print_asm:true
     ~name:"Recursive sum"
     ~expected:15
     {|
@@ -1089,6 +1090,7 @@ let main: int =
 
   (* Test 38: Tree lookup with queues *)
   run_test
+    ~print_asm:true
     ~name: "Tree lookup with queues"
     ~expected: 3
     {|

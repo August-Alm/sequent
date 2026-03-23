@@ -546,11 +546,61 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let body' = linearize_cmd st (r :: new_ctx) rename_map body in
       wrap_with_reordering ctx subst (ATm.Rem (actual_x, actual_y, r, body'))
 
+  (* NewInt(k, v, branch, cont) - integer continuation
+     Similar to New, we need contraction for vars used in both branch and cont
+     with move semantics.
+     - branch captures vars free in branch body (stored in closure)
+     - cont continues with remaining vars + k
+     - If a var is free in both, we duplicate via contraction *)
   | FTm.NewInt (k, v, branch, cont) ->
-      let (subst, new_ctx) = build_reordering st ctx [] fv in
-      let branch' = linearize_cmd st (v :: new_ctx) rename_map branch in
-      let cont' = linearize_cmd st (k :: new_ctx) rename_map cont in
-      wrap_with_reordering ctx subst (ATm.NewInt (k, v, branch', cont'))
+      (* Compute FVs of branch (excluding v which is bound) *)
+      let branch_fvs_ftm = VarMap.remove v (free_vars_cmd branch) in
+      let branch_fvs_renamed = VarMap.fold (fun x count acc ->
+        VarMap.add (apply_rename rename_map x) count acc
+      ) branch_fvs_ftm VarMap.empty in
+      
+      (* Compute FVs of cont (excluding k which is bound) *)
+      let cont_fvs_ftm = VarMap.remove k (free_vars_cmd cont) in
+      let cont_fvs_renamed = VarMap.fold (fun x count acc ->
+        VarMap.add (apply_rename rename_map x) count acc
+      ) cont_fvs_ftm VarMap.empty in
+      
+      (* Captured = vars free in branch *)
+      let captured_ctx = List.filter (fun x ->
+        VarMap.mem x branch_fvs_renamed
+      ) ctx in
+      
+      (* Use contraction for vars needed by BOTH branch and cont *)
+      let (subst, new_ctx, copy_map) = 
+        build_reordering_with_contraction st ctx captured_ctx cont_fvs_renamed in
+      
+      (* Extend rename_map with copy_map for cont *)
+      let cont_rename_map = VarMap.fold (fun orig copy acc ->
+        VarMap.add orig copy acc
+      ) copy_map rename_map in
+      
+      (* Remaining = vars free in cont (including copies) *)
+      let remaining_ctx = List.filter (fun x ->
+        VarMap.mem x cont_fvs_renamed || VarMap.exists (fun _ c -> 
+          Common.Identifiers.Ident.equal c x) copy_map
+      ) new_ctx in
+      let captured_set = VarSet.of_list captured_ctx in
+      let remaining_ctx = List.filter (fun x -> 
+        not (VarSet.mem x captured_set)
+      ) remaining_ctx in
+      
+      (* Branch runs in captured_ctx @ [v] - v at TAIL like method args *)
+      let branch' = linearize_cmd st (captured_ctx @ [v]) rename_map branch in
+      (* Cont runs in k :: remaining_ctx *)
+      let cont' = linearize_cmd st (k :: remaining_ctx) cont_rename_map cont in
+      wrap_with_reordering ctx subst (ATm.NewInt 
+        { k
+        ; v
+        ; captured_ctx
+        ; remaining_ctx
+        ; branch = branch'
+        ; cont = cont'
+        })
 
   | FTm.Ifz (v, then_cmd, else_cmd) ->
       let actual_v = apply_rename rename_map v in

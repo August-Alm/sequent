@@ -133,7 +133,7 @@ and cmd_name = function
     Let { v; xtor; _ } -> "let " ^ Ident.name v ^ " = " ^ pp_sym xtor ^ "(...)"
   | Switch (v, _, _) -> "switch " ^ Ident.name v
   | New { v; _ } -> "new " ^ Ident.name v
-  | NewInt (k, _, _, _) -> "new " ^ Ident.name k ^ " {int...}"
+  | NewInt { k; _ } -> "new " ^ Ident.name k ^ " {int...}"
   | Invoke (v, _, x, _) -> Ident.name v ^ "." ^ pp_sym x
   | Axiom (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩"
   | Lit (n, v, _) -> "lit " ^ Int64.to_string n ^ " → " ^ Ident.name v
@@ -327,8 +327,8 @@ let step ((cmd, e): config) : config option =
       | (_, None) -> failwith ("rem: unbound " ^ Ident.name v2))
 
   (* (newint) ⟨new k = { v ⇒ s1 }; s2 ∥ E⟩ → ⟨s2 ∥ E, k → intcns(E, v, s1)⟩ *)
-  | NewInt (k, v, branch_body, cont) ->
-      let codata_val = CodataVal (e.values, [(Path.of_primitive 0 "int", [], [v], branch_body)]) in
+  | NewInt { k; v; branch; cont; _ } ->
+      let codata_val = CodataVal (e.values, [(Path.of_primitive 0 "int", [], [v], branch)]) in
       let new_values = push e.values k codata_val in
       Some (cont, { e with values = new_values })
 

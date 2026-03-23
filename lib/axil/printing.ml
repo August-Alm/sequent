@@ -194,7 +194,7 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " % " ^ pp_var y ^ ";\n" ^
       pp_cmd ~cfg n body
   (* new k = { v ⇒ branch }; cont *)
-  | NewInt (k, v, branch, cont) ->
+  | NewInt { k; v; branch; cont; _ } ->
       let ind2 = String.make (n + cfg.indent_size) ' ' in
       ind ^ "new " ^ pp_var k ^ " = {\n" ^
       ind2 ^ pp_var v ^ " ⇒\n" ^

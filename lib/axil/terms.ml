@@ -130,7 +130,17 @@ type command =
   | Axiom of ext_type * var * var
 
   | Lit of int64 * var * command       (* lit n { v ⇒ s } *)
-  | NewInt of var * var * command * command  (* new k = { v ⇒ s1 }; s2 - Int consumer binding, k : Cns Int *)
+  (* new k = { v ⇒ s1 }; s2 - Int consumer binding, k : Cns Int
+     captured_ctx = vars stored in closure for branch
+     remaining_ctx = vars continuing to cont *)
+  | NewInt of
+      { k: var
+      ; v: var
+      ; captured_ctx: var list
+      ; remaining_ctx: var list
+      ; branch: command
+      ; cont: command
+      }
   | Add of var * var * var * command (* add(x, y) { v ⇒ s } *)
   | Sub of var * var * var * command (* sub(x, y) { v ⇒ s } *)
   | Mul of var * var * var * command (* mul(x, y) { v ⇒ s } *)
@@ -787,13 +797,23 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
               let v_typ = Prd (Unr, int_ty) in
               check_command (prepend ctx v v_typ) subs'' body))
 
-  (* new k = { v => s1 }; s2 - Int consumer binding *)
-  | NewInt (k, v, branch_body, cont) ->
+  (* new k = { v => s1 }; s2 - Int consumer binding
+     
+    MOVE SEMANTICS (matches New):
+    - captured_ctx = vars stored in closure, used by branch
+    - remaining_ctx = vars continuing to cont with k prepended
+    
+    Branch runs in captured_ctx @ [v] (v at TAIL, like method args) *)
+  | NewInt { k; v; captured_ctx; remaining_ctx; branch; cont } ->
       let int_ty = Ext Int in
-      (* Branch: v prepended at head *)
-      let* _ = check_command (prepend ctx v (Prd (Unr, int_ty))) subs branch_body in
-      (* Continuation: k prepended at head *)
-      check_command (prepend ctx k (Cns (Lin, int_ty))) subs cont
+      (* Build typed contexts from var lists - preserves captured_ctx order *)
+      let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
+      (* Branch: captured_ctx at head, v at tail (like New methods) *)
+      let branch_ctx = append_many captured_typed_ctx [(v, Prd (Unr, int_ty))] in
+      let* _ = check_command branch_ctx subs branch in
+      (* Continuation: k prepended to remaining_ctx *)
+      let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
+      check_command (prepend remaining_typed_ctx k (Cns (Lin, int_ty))) subs cont
 
   (* ifz(v) { then; else } - doesn't consume v *)
   | Ifz (v, then_cmd, else_cmd) ->

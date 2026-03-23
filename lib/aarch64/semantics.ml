@@ -78,20 +78,53 @@ let store (mem: int array ref) (addr: int) (value: int) : unit =
   (!mem).(addr) <- value
 
 
+(* Trace mode - disabled *)
+let trace_enabled = ref false
+let trace_target = 6625
+let trace_x6_value = 3
+let trace_x2_value = 3
+let trace_x8_value = 3
+
 (** Execute one instruction, return new state *)
-let step (st: state) (mem_ref: int array ref) (_step_count: int) : state =
+let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
   let instr = fetch_at_debug st.code st.counter in
+  (* Trace when the target value appears *)
+  let trace_check () =
+    if !trace_enabled then begin
+      for i = 0 to 15 do
+        if st.registers.(i) = trace_target then
+          Printf.eprintf "TRACE[%d]: X%d = %d at PC %d\n" step_count i trace_target st.counter
+      done
+    end
+  in
+  trace_check ();
   match instr with
   | ADD (rd, rs1, rs2) ->
-      set st.registers rd (get st.registers rs1 + get st.registers rs2);
+      let r1 = get st.registers rs1 in
+      let r2 = get st.registers rs2 in
+      let result = r1 + r2 in
+      if !trace_enabled && result = trace_target then
+        Printf.eprintf "TRACE: ADD %s = %d + %d = %d at PC %d\n"
+          (Register.to_string rd) r1 r2 result st.counter;
+      set st.registers rd result;
       { st with counter = st.counter + 4 }
   
   | ADDI (rd, rs1, imm) ->
-      set st.registers rd (get st.registers rs1 + imm);
+      let r1 = get st.registers rs1 in
+      let result = r1 + imm in
+      if !trace_enabled && result = trace_target then
+        Printf.eprintf "TRACE: ADDI %s = %d + %d = %d at PC %d\n"
+          (Register.to_string rd) r1 imm result st.counter;
+      set st.registers rd result;
       { st with counter = st.counter + 4 }
   
   | SUBI (rd, rs1, imm) ->
-      set st.registers rd (get st.registers rs1 - imm);
+      let r1 = get st.registers rs1 in
+      let result = r1 - imm in
+      if !trace_enabled && result = trace_target then
+        Printf.eprintf "TRACE: SUBI %s = %d - %d = %d at PC %d\n"
+          (Register.to_string rd) r1 imm result st.counter;
+      set st.registers rd result;
       { st with counter = st.counter + 4 }
   
   | MUL (rd, rs1, rs2) ->
@@ -112,31 +145,116 @@ let step (st: state) (mem_ref: int array ref) (_step_count: int) : state =
   
   | BR r ->
       let target = get st.registers r in
-      if target mod 4 <> 0 then
+      if target mod 4 <> 0 then begin
+        Printf.eprintf "\nDEBUG BR failure:\n";
+        Printf.eprintf "  PC=%d, target=%d from %s\n" st.counter target (Register.to_string r);
+        Printf.eprintf "  Registers:\n";
+        for i = 0 to 15 do
+          Printf.eprintf "    X%d=%d" i st.registers.(i);
+          if i mod 4 = 3 then Printf.eprintf "\n"
+        done;
+        (* Check memory around the bad target value *)
+        let target_block = (target / 64) * 64 in
+        Printf.eprintf "  Memory around target %d (block %d):\n" target target_block;
+        for b = max 0 (target_block - 128) to min (Array.length st.memory - 64) (target_block + 128) do
+          if b mod 64 = 0 && b + 64 <= Array.length st.memory then begin
+            Printf.eprintf "    [%d]: " b;
+            for i = 0 to 7 do
+              Printf.eprintf "%d " st.memory.(b + i * 8)
+            done;
+            Printf.eprintf "\n"
+          end
+        done;
+        (* Check memory around X3, X4 *)
+        Printf.eprintf "  Memory around X3=%d X4=%d:\n" st.registers.(3) st.registers.(4);
+        List.iter (fun addr ->
+          let base = (addr / 64) * 64 in
+          if base >= 0 && base + 64 <= Array.length st.memory then begin
+            Printf.eprintf "    [%d]: " base;
+            for i = 0 to 7 do
+              Printf.eprintf "%d " st.memory.(base + i * 8)
+            done;
+            Printf.eprintf "\n"
+          end
+        ) [st.registers.(3); st.registers.(4)];
         failwith (Printf.sprintf "BR %s: unaligned jump to %d (from PC %d)" 
-          (Register.to_string r) target st.counter);
+          (Register.to_string r) target st.counter)
+      end;
       { st with counter = target }
 
   | ADR (rd, label) ->
-      set st.registers rd (get_counter st.code label);
+      let addr = get_counter st.code label in
+      if !trace_enabled && addr = trace_target then
+        Printf.eprintf "TRACE: ADR %s = %s -> %d at PC %d\n"
+          (Register.to_string rd) label addr st.counter;
+      set st.registers rd addr;
       { st with counter = st.counter + 4 }
 
   | MOVR (rd, rs) ->
-      set st.registers rd (get st.registers rs);
+      let value = get st.registers rs in
+      if !trace_enabled && value = trace_target then
+        Printf.eprintf "TRACE: MOVR %s = %s (%d) at PC %d\n"
+          (Register.to_string rd) (Register.to_string rs) value st.counter;
+      if !trace_enabled && Register.to_int rd = 6 && value = trace_x6_value then
+        Printf.eprintf "TRACE X6: MOVR X6 = %s (%d) at PC %d\n"
+          (Register.to_string rs) value st.counter;
+      if !trace_enabled && Register.to_int rd = 2 && value = trace_x2_value then
+        Printf.eprintf "TRACE X2: MOVR X2 = %s (%d) at PC %d\n"
+          (Register.to_string rs) value st.counter;
+      if !trace_enabled && Register.to_int rd = 8 && value = trace_x8_value then
+        Printf.eprintf "TRACE X8: MOVR X8 = %s (%d) at PC %d\n"
+          (Register.to_string rs) value st.counter;
+      (* Trace X10 and X12 specifically for exchange debugging *)
+      if !trace_enabled && (Register.to_int rd = 10 || Register.to_int rd = 12) then
+        Printf.eprintf "TRACE EXCHANGE: MOVR X%d = X%d (%d) at PC %d\n"
+          (Register.to_int rd) (Register.to_int rs) value st.counter;
+      set st.registers rd value;
       { st with counter = st.counter + 4 }
 
   | MOVI (rd, imm) ->
-      set st.registers rd (Int64.to_int imm);
+      let value = Int64.to_int imm in
+      if !trace_enabled && value = trace_target then
+        Printf.eprintf "TRACE: MOVI %s = %d at PC %d\n"
+          (Register.to_string rd) value st.counter;
+      (* Trace X10 and X12 specifically for exchange debugging *)
+      if !trace_enabled && (Register.to_int rd = 10 || Register.to_int rd = 12) then
+        Printf.eprintf "TRACE EXCHANGE: MOVI X%d = %d at PC %d\n"
+          (Register.to_int rd) value st.counter;
+      set st.registers rd value;
       { st with counter = st.counter + 4 }
 
   | LDR (rt, rn, offset) ->
       let addr = get st.registers rn + offset in
-      set st.registers rt (load !mem_ref addr);
+      let value = load !mem_ref addr in
+      if !trace_enabled && value = trace_target then
+        Printf.eprintf "TRACE: LDR %s, [%s + %d] = %d from addr %d at PC %d\n"
+          (Register.to_string rt) (Register.to_string rn) offset value addr st.counter;
+      if !trace_enabled && Register.to_int rt = 6 && value = trace_x6_value then
+        Printf.eprintf "TRACE X6: LDR X6, [%s + %d] = %d from addr %d at PC %d\n"
+          (Register.to_string rn) offset value addr st.counter;
+      if !trace_enabled && Register.to_int rt = 2 && value = trace_x2_value then
+        Printf.eprintf "TRACE X2: LDR X2, [%s + %d] = %d from addr %d at PC %d\n"
+          (Register.to_string rn) offset value addr st.counter;
+      if !trace_enabled && Register.to_int rt = 8 && value = trace_x8_value then
+        Printf.eprintf "TRACE X8: LDR X8, [%s + %d] = %d from addr %d at PC %d\n"
+          (Register.to_string rn) offset value addr st.counter;
+      (* Trace X10 and X12 specifically for exchange debugging *)
+      if !trace_enabled && (Register.to_int rt = 10 || Register.to_int rt = 12) then
+        Printf.eprintf "TRACE EXCHANGE: LDR X%d, [X%d + %d] = %d from addr %d at PC %d\n"
+          (Register.to_int rt) (Register.to_int rn) offset value addr st.counter;
+      set st.registers rt value;
       { st with counter = st.counter + 4 }
 
   | STR (rs, rn, offset) ->
       let addr = get st.registers rn + offset in
-      store mem_ref addr (get st.registers rs);
+      let value = get st.registers rs in
+      if !trace_enabled && value = trace_target then
+        Printf.eprintf "TRACE: STR %s = %d to addr %d at PC %d\n"
+          (Register.to_string rs) value addr st.counter;
+      if !trace_enabled && offset = 8 && value <> 0 && value <> 4 && value <> -1 then
+        Printf.eprintf "TRACE data_tag: STR offset 8, addr %d gets value %d at PC %d\n"
+          addr value st.counter;
+      store mem_ref addr value;
       { st with counter = st.counter + 4; memory = !mem_ref }
   
   | CMPR (rs1, rs2) ->

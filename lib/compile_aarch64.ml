@@ -170,11 +170,14 @@ let acquire_block (accu: Register.t) (this: Register.t) : code state =
     LDR (Register.heap, Register.heap, Offset.next_element) ::
     adapt_heap)
 
+(* Lazy GC: children get erased at acquire time when block is recycled. *)
 let release_block (accu: Register.t) (this: Register.t) : code state =
   let* share_code = share_fields accu this Offset.fields_per_block in
   let* adapt_heap = if_zero_then_else Register.temp
+    (* refcount == 0 → just free to heap, don't touch children *)
     (STR (Register.heap, this, Offset.next_element) ::
      MOVR (Register.heap, this) :: [])
+    (* refcount > 0 → decrement and share children *)
     (SUBI (Register.temp, Register.temp, 1) ::
      STR (Register.temp, this, Offset.reference_count) ::
      share_code) in
@@ -188,8 +191,11 @@ let release_block (accu: Register.t) (this: Register.t) : code state =
 
 (** Store a single value into a block.
     src_ctx is the context where v's registers can be looked up.
-    For non-ext types, we must call share_block on the block pointer before storing,
-    because storing creates an additional reference to that block. *)
+    
+    MOVE SEMANTICS: No share before storing.
+    Ownership MOVES from register to block field.
+    If a value needs to survive in both places, linearization must
+    contract it first (create a copy via Substitute). *)
 let store_value (v: var) (ct: chiral_typ) (src_ctx: ctx) (into: Register.t) (k: int) 
     : code state =
   if is_ext_type ct then
@@ -198,13 +204,10 @@ let store_value (v: var) (ct: chiral_typ) (src_ctx: ctx) (into: Register.t) (k: 
       MOVI (Register.temp, 0L) ::
       STR (Register.temp, into, Offset.field1 k) :: [])
   else
-    (* Non-ext types have a block pointer - share it before storing *)
-    let loc1 = symbol_location1 src_ctx v in
-    let* share_code = share_block loc1 in
+    (* Move semantics: just store, no share *)
     return (
-      share_code @
       STR (symbol_location2 src_ctx v, into, Offset.field2 k) ::
-      STR (loc1, into, Offset.field1 k) :: [])
+      STR (symbol_location1 src_ctx v, into, Offset.field1 k) :: [])
 
 (** Load a binder from a block.
     x_ctx is the context where x is at the head (x :: as). *)
@@ -233,15 +236,18 @@ let rec store_zeroes (into: Register.t) (k: int) : code =
 
 (** Store multiple values into a block.
     vs: values to store (in order)
-    src_ctx: context for looking up source registers *)
-let rec store_values (vs: ctx) (src_ctx: ctx) (into: Register.t) (k: int) 
+    as_ctx: tail context (after vs)
+    Context for register lookup is vs @ as_ctx (shrinking), matching Idris *)
+let rec store_values (vs: ctx) (as_ctx: ctx) (into: Register.t) (k: int) 
     : code state =
   match vs with
     [] -> return (store_zeroes into k)
   | _ when k = 0 -> return []
   | (v, ct) :: rest_vs ->
-      let* this_store = store_value v ct src_ctx into (k - 1) in
-      let* rest_store = store_values rest_vs src_ctx into (k - 1) in
+      (* Context is vs @ as_ctx, with v at head - matches Idris pattern *)
+      let v_ctx = vs @ as_ctx in
+      let* this_store = store_value v ct v_ctx into (k - 1) in
+      let* rest_store = store_values rest_vs as_ctx into (k - 1) in
       return (this_store @ rest_store)
 
 (** Load multiple binders from a block.
@@ -254,8 +260,6 @@ let rec load_binders (xs: ctx) (as_ctx: ctx) (from: Register.t) (k: int)
     [] -> []
   | _ when k = 0 -> []
   | (x, ct) :: rest_xs ->
-      (* Full context after this load: xs @ as_ctx
-        x is at position 0 in xs, so register depends on xs @ as_ctx *)
       let x_ctx = xs @ as_ctx in
       load_binder x ct x_ctx from (k - 1) @
       load_binders rest_xs as_ctx from (k - 1)
@@ -277,8 +281,9 @@ let drop n lst =
       | _ :: xs -> aux (n - 1) xs
   in aux n lst
 
-(** Store remaining values in linked blocks. *)
-let rec store_rest (vs: ctx) (src_ctx: ctx) (as_ctx: ctx) : code state =
+(** Store remaining values in linked blocks.
+    Context is vs @ as_ctx (shrinking), matching Idris *)
+let rec store_rest (vs: ctx) (as_ctx: ctx) : code state =
   match vs with
   | [] -> return []
   | _ ->
@@ -288,8 +293,9 @@ let rec store_rest (vs: ctx) (src_ctx: ctx) (as_ctx: ctx) : code state =
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* acquire = acquire_block accu this in
-      let* store_rest_code = store_rest rest src_ctx as_ctx in
-      let* stores = store_values vars src_ctx Register.heap (Offset.fields_per_block - 1) in
+      let* store_rest_code = store_rest rest as_ctx in
+      (* Context for vars is vars @ rest_ctx *)
+      let* stores = store_values vars rest_ctx Register.heap (Offset.fields_per_block - 1) in
       return (
         store_block (vars @ rest_ctx) Register.heap (Offset.fields_per_block - 1) @
         stores @
@@ -298,9 +304,9 @@ let rec store_rest (vs: ctx) (src_ctx: ctx) (as_ctx: ctx) : code state =
 
 (** Store environment: creates linked blocks for all values.
     vs: values to store
-    src_ctx: context for source register lookups
-    as_ctx: tail context (context after vs) *)
-let store (vs: ctx) (src_ctx: ctx) (as_ctx: ctx) : code state =
+    as_ctx: tail context (context after vs)
+    Context for register lookup is vs @ as_ctx (shrinking), matching Idris *)
+let store (vs: ctx) (as_ctx: ctx) : code state =
   match vs with
   | [] ->
       return (MOVI (fresh_location1 as_ctx, 0L) :: [])
@@ -311,14 +317,16 @@ let store (vs: ctx) (src_ctx: ctx) (as_ctx: ctx) : code state =
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* acquire = acquire_block accu this in
-      let* store_rest_code = store_rest rest src_ctx as_ctx in
-      let* stores = store_values vars src_ctx Register.heap Offset.fields_per_block in
+      let* store_rest_code = store_rest rest as_ctx in
+      (* Context for vars is vars @ rest_ctx = vs @ as_ctx *)
+      let* stores = store_values vars rest_ctx Register.heap Offset.fields_per_block in
       return (
         stores @
         acquire @
         store_rest_code)
 
-(** Load remaining values from linked blocks. *)
+(** Load remaining values from linked blocks.
+    Order matches Idris: loadRest -> releaseBlock -> loadBlock -> loadBinders *)
 let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
   match xs with
   | [] -> return []
@@ -340,7 +348,9 @@ let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
     xs: binders to load (become new prefix of context)
     as_ctx: tail context
     After load, context is xs @ as_ctx (xs at HEAD, as_ctx at TAIL).
-    Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are. *)
+    Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are.
+    
+    Order matches Idris: loadRest -> releaseBlock -> loadBinders *)
 let load (xs: ctx) (as_ctx: ctx) : code state =
   match xs with
     [] -> return []
@@ -489,10 +499,71 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
   match cmd with
   (* Substitute: explicit structural rules *)
     CSubstitute { src_ctx; mapping; tgt_ctx; body } ->
+      (* DEBUG: Show substitute when body is CFill *)
+      (match body with
+        CFill { d; v; _ } ->
+          Printf.eprintf "DEBUG CSubstitute before CFill (d=%s, v=%s):\n" (Ident.name d) (Ident.name v);
+          Printf.eprintf "  src_ctx=[%s]\n" 
+            (String.concat "; " (List.map (fun (x, ct) -> 
+              Printf.sprintf "%s:%s" (Ident.name x) (if is_ext_type ct then "ext" else "cmp")) src_ctx));
+          Printf.eprintf "  mapping=[%s]\n"
+            (String.concat "; " (List.map (fun (tgt, src) -> 
+              Printf.sprintf "%s←%s" (Ident.name tgt) (Ident.name src)) mapping));
+          Printf.eprintf "  tgt_ctx=[%s]\n"
+            (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tgt_ctx))
+      | _ -> ());
       let usage = transpose src_ctx mapping in
       let* weaken_contract = code_weakening_contraction src_ctx usage in
       let graph = connections src_ctx tgt_ctx usage in
+      (* DEBUG: Print ALL graphs that have suspicious edges *)
+      let has_x4_to_x10 = List.nth_opt graph 4 |> Option.map (List.exists (fun r -> Register.to_int r = 10)) |> Option.value ~default:false in
+      let has_x6_to_x12 = List.nth_opt graph 6 |> Option.map (List.exists (fun r -> Register.to_int r = 12)) |> Option.value ~default:false in
+      if has_x4_to_x10 || has_x6_to_x12 then begin
+        Printf.eprintf "DEBUG CSubstitute (suspicious exchange):\n";
+        Printf.eprintf "  src_ctx=[%s]\n" 
+          (String.concat "; " (List.map (fun (x, ct) -> 
+            Printf.sprintf "%s:%s" (Ident.name x) (if is_ext_type ct then "ext" else "cmp")) src_ctx));
+        Printf.eprintf "  mapping=[%s]\n"
+          (String.concat "; " (List.map (fun (tgt, src) -> 
+            Printf.sprintf "%s←%s" (Ident.name tgt) (Ident.name src)) mapping));
+        Printf.eprintf "  tgt_ctx=[%s]\n"
+          (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tgt_ctx));
+        Printf.eprintf "  graph edges:\n";
+        List.iteri (fun i targets ->
+          if targets <> [] then
+            Printf.eprintf "    X%d -> [%s]\n" i
+              (String.concat ", " (List.map (fun r -> "X" ^ string_of_int (Register.to_int r)) targets))
+        ) graph
+      end;
+      (* DEBUG: Print graph for CFill cases *)
+      (match body with
+        CFill { d=_; v=_; _ } ->
+          Printf.eprintf "  graph edges:\n";
+          List.iteri (fun i targets ->
+            if targets <> [] then
+              Printf.eprintf "    X%d -> [%s]\n" i
+                (String.concat ", " (List.map (fun r -> "X" ^ string_of_int (Register.to_int r)) targets))
+          ) graph
+      | _ -> ());
       let exchange = code_exhange graph in
+      (* DEBUG: Print generated exchange code *)
+      (match body with
+        CFill { d=_; v=_; _ } ->
+          Printf.eprintf "  exchange code:\n";
+          List.iter (fun instr ->
+            match instr with
+              MOVR (rd, rs) -> Printf.eprintf "    MOV X%d, X%d\n" (Register.to_int rd) (Register.to_int rs)
+            | _ -> Printf.eprintf "    (other)\n"
+          ) exchange;
+          Printf.eprintf "  weaken_contract code:\n";
+          List.iter (fun instr ->
+            match instr with
+              MOVR (rd, rs) -> Printf.eprintf "    MOV X%d, X%d\n" (Register.to_int rd) (Register.to_int rs)
+            | LDR (rt, rn, off) -> Printf.eprintf "    LDR X%d, [X%d, %d]\n" (Register.to_int rt) (Register.to_int rn) off
+            | STR (rt, rn, off) -> Printf.eprintf "    STR X%d, [X%d, %d]\n" (Register.to_int rt) (Register.to_int rn) off
+            | _ -> Printf.eprintf "    (other)\n"
+          ) weaken_contract
+      | _ -> ());
       let* rest = code_command lmap switch_defs body in
       return (weaken_contract @ exchange @ rest)
 
@@ -529,10 +600,12 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     - Setting tag
     - Loading args from block in target's branch *)
   | CLet { ctx; v; v_typ; dec; xtor; args; tail_ctx; body } ->
-      (* Check for direct-branch optimization pattern:
+      (* TEMPORARILY DISABLED: direct-branch optimization
+        Check for direct-branch optimization pattern:
         body = CJump { label = target; args = [(v, _)] }
         where target is in switch_defs and handles xtor *)
-      let try_direct_branch () =
+      let try_direct_branch () = None in
+      (* DISABLED: Direct branch optimization causes issues
         match body with
           CJump { label = target; args = jump_args; _ } ->
             (match jump_args with
@@ -554,28 +627,16 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
                 | _ -> None)
             | _ -> None)
         | _ -> None
-      in
+      in *)
       (match try_direct_branch () with
-        Some (target_idx, branch_idx) ->
+        Some (_target_idx, _branch_idx) ->
           (* OPTIMIZATION: Jump directly to target's branch.
             Move args to branch parameter positions and branch. *)
-          let num_args = List.length args in
-          let graph = Array.make 32 [] in
-          List.iteri (fun i ((arg, ct): var * chiral_typ) ->
-            let src_r2 = symbol_location2 ctx arg in
-            let tgt_pos = num_args - 1 - i in
-            let tgt_r2 = Register.mk (Register.reserved + 2 * tgt_pos + 1) in
-            if is_ext_type ct then
-              graph.(Register.to_int src_r2) <- [tgt_r2]
-            else begin
-              let src_r1 = symbol_location1 ctx arg in
-              let tgt_r1 = Register.mk (Register.reserved + 2 * tgt_pos) in
-              graph.(Register.to_int src_r1) <- [tgt_r1];
-              graph.(Register.to_int src_r2) <- [tgt_r2]
-            end
+          let _num_args = List.length args in
+          let _graph = Array.make 32 [] in
+          List.iteri (fun _i ((_arg, _ct): var * chiral_typ) -> ()
           ) args;
-          let exchange = code_exhange (Array.to_list graph) in
-          return (exchange @ [B (direct_entry_label target_idx branch_idx)])
+          failwith "direct branch disabled"
       | None ->
           (* Normal path: construct the value *)
           let new_ctx = (v, v_typ) :: tail_ctx in
@@ -589,13 +650,72 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
               | _ :: rest -> find_xtor rest
             in find_xtor dec.xtors
           in
-          (* Store args with ctx as source context, tail_ctx as the "as" context *)
-          let* stores = store args ctx tail_ctx in
+          (* DEBUG: Print CLet details *)
+          if Path.name xtor = "leaf" || Path.name xtor = "node" then begin
+            Printf.eprintf "DEBUG CLet: v=%s xtor=%s xtor_idx=%d\n" 
+              (Ident.name v) (Path.name xtor) xtor_idx;
+            Printf.eprintf "  CLet.ctx=[%s]\n"
+              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) ctx));
+            Printf.eprintf "  args=[%s]\n"
+              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) args));
+            Printf.eprintf "  tail_ctx=[%s]\n"
+              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tail_ctx));
+            Printf.eprintf "  args@tail_ctx=[%s]\n"
+              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) (args @ tail_ctx)));
+            let ctx_matches = List.length ctx = List.length (args @ tail_ctx) &&
+              List.for_all2 (fun (x, _) (y, _) -> Ident.equal x y) ctx (args @ tail_ctx) in
+            Printf.eprintf "  ctx == args@tail_ctx: %b\n" ctx_matches;
+            Printf.eprintf "  new_ctx=[%s]\n"
+              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) new_ctx));
+            Printf.eprintf "  v: tag_reg=X%d (pos=%d) -> tag=%d\n"
+              (Register.to_int tag_reg) (position_from_end new_ctx v) (Offset.jump_length xtor_idx);
+            (* Verify store context *)
+            let store_ctx = args @ tail_ctx in
+            Printf.eprintf "  store context for args: [%s]\n"
+              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) store_ctx));
+            List.iter (fun (arg, _ct) ->
+              let pos = position_from_end store_ctx arg in
+              Printf.eprintf "    arg %s: pos_from_end=%d -> to be stored from X%d\n"
+                (Ident.name arg) pos (Register.reserved + 2 * pos + 1)
+            ) args;
+            (* Also check if arg is in ctx with same position *)
+            List.iter (fun (arg, _ct) ->
+              try
+                let pos_in_ctx = position_from_end ctx arg in
+                let pos_in_store = position_from_end store_ctx arg in
+                if pos_in_ctx <> pos_in_store then
+                  Printf.eprintf "    WARNING: %s has different positions: ctx=%d, store_ctx=%d\n"
+                    (Ident.name arg) pos_in_ctx pos_in_store
+              with _ -> 
+                Printf.eprintf "    WARNING: %s not found in ctx!\n" (Ident.name arg)
+            ) args
+          end;
+          (* Store args - context is args @ tail_ctx (Idris pattern) *)
+          let* stores = store args tail_ctx in
           let* rest = code_command lmap switch_defs body in
-          return (
-            stores @
-            MOVI (tag_reg, Int64.of_int (Offset.jump_length xtor_idx)) ::
-            rest))
+          (* The block pointer is at fresh_location1 tail_ctx after store completes.
+             This is the same as symbol_location1 new_ctx v. *)
+          let block_reg = fresh_location1 tail_ctx in
+          (* FIX: Store tag to block's data_tag IMMEDIATELY to avoid exchange corruption.
+             This ensures CFill (and CSwitch) can load the correct tag from memory
+             even if register exchanges corrupt tag_reg before they access it.
+             
+             BUT: For zero-argument constructors, block_reg will be 0 (no block
+             allocated). In that case, just set the tag and don't try to store
+             to memory - the value is just a tag with no associated data. *)
+          if List.length args = 0 then
+            (* Zero-arg constructor: no block, just set tag *)
+            return (
+              stores @
+              MOVI (tag_reg, Int64.of_int (Offset.jump_length xtor_idx)) ::
+              rest)
+          else
+            (* Non-zero args: store tag to block's data_tag *)
+            return (
+              stores @
+              MOVI (tag_reg, Int64.of_int (Offset.jump_length xtor_idx)) ::
+              STR (tag_reg, block_reg, Offset.data_tag) ::
+              rest))
 
   (* Switch: pattern match on data 
      
@@ -605,9 +725,17 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     
     For destination-passed values (from alloc), the tag is in memory, not in
     the register. We detect this via ALLOC_SENTINEL in loc2. *)
-  | CSwitch { ctx; v; dec; tail_ctx; branches; _ } ->
+  | CSwitch { ctx; v; v_typ=_; dec; tail_ctx; branches; _ } ->
       let tag_reg = symbol_location2 ctx v in
       let block_reg = symbol_location1 ctx v in
+      (* DEBUG: Print CSwitch info *)
+      let xtors_str = String.concat ", " (List.map (fun (x: xtor) -> Path.name x.name) dec.xtors) in
+      Printf.eprintf "DEBUG CSwitch: v=%s xtors=[%s] tag_reg=X%d block_reg=X%d\n"
+        (Ident.name v) xtors_str (Register.to_int tag_reg) (Register.to_int block_reg);
+      Printf.eprintf "  ctx=[%s]\n" 
+        (String.concat "; " (List.map (fun (x, _) -> Ident.name x) ctx));
+      Printf.eprintf "  tail_ctx=[%s]\n"
+        (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tail_ctx));
       let* base_lab = fresh_label in
       let* load_lab = fresh_label in
       (* Look up original_index for each branch's xtor *)
@@ -624,14 +752,21 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let* branch_codes =
         code_clauses_sparse lmap switch_defs tail_ctx branches base_lab get_original_index
       in
-      (* Check if tag is ALLOC_SENTINEL - if so, load from memory *)
-      let sentinel_check =
-        CMPI (tag_reg, -1) ::
-        BEQ ("lab" ^ string_of_int load_lab) ::
-        []
-      in
-      let load_from_memory =
-        LAB ("lab" ^ string_of_int load_lab) ::
+      (* Load tag and dispatch.
+         
+         For values with arguments: block_reg points to a block, tag is at data_tag.
+         For zero-arg constructors: block_reg is 0, tag is already in tag_reg.
+         For DSP values (after fill): field1(0) holds pointer to actual block.
+         
+         So the flow is:
+         1. If block_reg == 0: tag is already in tag_reg, use it directly
+         2. Else if field1(0) != 0: follow indirection, load tag from data_tag
+         3. Else: load tag directly from block_reg's data_tag *)
+      let* skip_load_lab = fresh_label in
+      let load_and_dispatch =
+        (* Check if block_reg is 0 (zero-arg constructor) *)
+        CMPI (block_reg, 0) ::
+        BEQ ("lab" ^ string_of_int skip_load_lab) ::
         (* Check if field1(0) is non-zero - indicates fill at slot 0, need indirection *)
         LDR (Register.temp, block_reg, Offset.field1 0) ::
         CMPI (Register.temp, 0) ::
@@ -641,19 +776,16 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         LAB ("lab" ^ string_of_int load_lab ^ "direct") ::
         (* Load tag from the data block's data_tag *)
         LDR (tag_reg, block_reg, Offset.data_tag) ::
+        LAB ("lab" ^ string_of_int skip_load_lab) ::
+        (* Now dispatch using the tag (either loaded or already in register) *)
+        ADR (Register.temp, "lab" ^ string_of_int base_lab) ::
+        (if max_idx = 0 then []
+         else ADD (Register.temp, Register.temp, tag_reg) :: []) @
+        BR Register.temp ::
         []
       in
       return (
-        sentinel_check @
-        ADR (Register.temp, "lab" ^ string_of_int base_lab) ::
-        (if max_idx = 0 then []
-         else ADD (Register.temp, Register.temp, tag_reg) :: []) @
-        BR Register.temp ::
-        load_from_memory @
-        ADR (Register.temp, "lab" ^ string_of_int base_lab) ::
-        (if max_idx = 0 then []
-         else ADD (Register.temp, Register.temp, tag_reg) :: []) @
-        BR Register.temp ::
+        load_and_dispatch @
         LAB ("lab" ^ string_of_int base_lab) ::
         (if max_idx = 0 then []
          else code_table (max_idx + 1) base_lab 0) @
@@ -661,19 +793,21 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* New: create codata value 
      
-    IDRIS MOVE SEMANTICS (from Coder.idr):
-    New {t} {as} {bs}: as = remaining_ctx, bs = captured_ctx
-    
-    From Idris:
-      stores <- store bs as        -- store captured with remaining as tail
-      tab = symbolRegister2 (Con t :: as) Z  -- k in (k :: remaining)
-      codeMethods bs ...           -- methods run in captured_ctx
-    
     IMPORTANT: Tags are based on original_index (for consistent GADT handling).
     The jump table must be sparse - methods are at their original_index positions,
-    not sequentially packed. This mirrors CSwitch's sparse table. *)
-  | CNew { ctx; k; k_typ; dec; captured_ctx; remaining_ctx; branches; body } ->
-      (* Body runs in (k, k_typ) :: remaining_ctx (Idris: Con t :: as) *)
+    not sequentially packed. This mirrors CSwitch's sparse table.
+    
+    REGISTER COLLISION FIX: When captured_ctx has exactly 1 element, captured_ctx[0]
+    in ctx and k in new_ctx end up at the same position from end, causing their loc2
+    registers to collide. The ADR would then contaminate data registers during
+    CSubstitute exchanges in the body.
+    
+    Fix: Store captured_ctx BEFORE computing the code address. The stores read from
+    ctx registers and write to memory. Then ADR can safely overwrite any register
+    since the original values are already in memory. This ensures the code address
+    never contaminates data that gets stored. *)
+  | CNew { ctx=_; k; k_typ; dec; captured_ctx; remaining_ctx; branches; body } ->
+      (* Body runs in (k, k_typ) :: remaining_ctx *)
       let new_ctx = (k, k_typ) :: remaining_ctx in
       let tab_reg = symbol_location2 new_ctx k in
       (* Look up original_index for each branch's xtor *)
@@ -686,14 +820,11 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let max_idx = List.fold_left (fun acc branch ->
         max acc (get_original_index branch.xtor)
       ) 0 branches in
-      (* IDRIS: store bs as (store captured with remaining as tail)
-         - captured_ctx = bs (values to store)
-         - ctx = where values are now (src_ctx for register lookup)
-         - remaining_ctx = as (tail context - block pointer goes here) *)
-      let* stores = store captured_ctx ctx remaining_ctx in
+      (* store captured_ctx with remaining_ctx as tail - Idris pattern:
+         context for register lookup is captured_ctx @ remaining_ctx *)
+      let* stores = store captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* rest = code_command lmap switch_defs body in
-      (* IDRIS: codeMethods bs - methods run in captured_ctx @ args *)
       let* branch_codes =
         code_methods_sparse lmap switch_defs captured_ctx branches base_lab get_original_index
       in
@@ -780,29 +911,28 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     k uses two registers just like CNew codata:
     - symbol_location1(k_ctx, k) = block pointer (captured environment)
     - symbol_location2(k_ctx, k) = code address *)
-  | CNewInt { ctx; k; param; branch_body; cont_body } ->
-      let k_ctx = (k, Cns (Lin, Ext Int)) :: ctx in
-      let k_block_reg = symbol_location1 k_ctx k in  (* r1 = block pointer *)
-      let k_code_reg = symbol_location2 k_ctx k in   (* r2 = code address *)
+  | CNewInt { ctx=_; k; param; captured_ctx; remaining_ctx; branch_body; cont_body } ->
+      (* Body runs in k :: remaining_ctx (like CNew) *)
+      let new_ctx = (k, Cns (Lin, Ext Int)) :: remaining_ctx in
+      let k_block_reg = symbol_location1 new_ctx k in  (* r1 = block pointer *)
+      let k_code_reg = symbol_location2 new_ctx k in   (* r2 = code address *)
       (* Arg incoming at X4, matching CAxiom's convention *)
       let arg_incoming_reg = Register.mk (Register.reserved + 1) in (* X4 *)
-      (* The arg register where method expects it.
-        Method context after load = ctx @ tail_ctx = captured @ [param].
-        param_ctx must match this order: ctx @ [param]. *)
-      let param_ctx = ctx @ [(param, Prd (Unr, Ext Int))] in
+      (* Method context after load = captured_ctx @ [param] *)
+      let param_ctx = captured_ctx @ [(param, Prd (Unr, Ext Int))] in
       let arg_expected_reg = symbol_location2 param_ctx param in
-      (* tail_ctx for block pointer calculation = [param] *)
+      (* tail_ctx for load/release = [param] *)
       let tail_ctx = [(param, Prd (Unr, Ext Int))] in
-      (* Store ctx as captured environment *)
-      let* stores = store ctx ctx ctx in
+      (* IDRIS: store captured_ctx with remaining_ctx as tail *)
+      let* stores = store captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
-      (* Method: load captured vars from block. After load, context is ctx @ tail_ctx. *)
-      let* loads = load ctx tail_ctx in
+      (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx. *)
+      let* loads = load captured_ctx tail_ctx in
       let* method_body = code_command lmap switch_defs branch_body in
-      (* After stores, block pointer is at fresh_location1 ctx.
+      (* After stores, block pointer is at fresh_location1 remaining_ctx.
         Set k's two registers: r1 = block, r2 = code address *)
-      let this_reg = fresh_location1 ctx in
+      let this_reg = fresh_location1 remaining_ctx in
       return (
         stores @
         (* k_block_reg = block pointer *)
@@ -930,6 +1060,16 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let d_loc2 = symbol_location2 ctx d in
       let v_loc1 = symbol_location1 ctx v in
       let v_loc2 = symbol_location2 ctx v in
+      (* DEBUG: Print context and register assignments *)
+      Printf.eprintf "DEBUG CFill: d=%s v=%s ty=%s\n" 
+        (Ident.name d) (Ident.name v) 
+        (match ty with Ext Int -> "int" | _ -> "compound");
+      Printf.eprintf "  ctx=[%s]\n" 
+        (String.concat "; " (List.map (fun (x, _) -> Ident.name x) ctx));
+      Printf.eprintf "  d: pos_from_end=%d -> loc1=X%d, loc2=X%d\n"
+        (position_from_end ctx d) (Register.to_int d_loc1) (Register.to_int d_loc2);
+      Printf.eprintf "  v: pos_from_end=%d -> loc1=X%d, loc2=X%d\n"
+        (position_from_end ctx v) (Register.to_int v_loc1) (Register.to_int v_loc2);
       (* Use scratch register for address computation *)
       let scratch = fresh_location1 ctx in
       let is_ext = match ty with Ext _ -> true | _ -> false in
@@ -952,12 +1092,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
            so that CSwitch can find it when checking ALLOC_SENTINEL.
            For other slots (nested destinations), store at field1/field2 offsets.
            
-           IMPORTANT: If v_loc2 is ALLOC_SENTINEL, the value was DSP-constructed
-           and already has its tag at data_tag. For slot 0, don't overwrite it.
-           For nested slots, we need to copy the actual tag from v_loc1's data_tag. *)
+           IMPORTANT: CLet now stores tag to data_tag immediately, so we can always
+           load it from there instead of trusting v_loc2 which may be corrupted. *)
         let* skip_tag_lab = fresh_label in
-        let* nested_sentinel_lab = fresh_label in
-        let* skip_null_lab = fresh_label in
         return (
           (* Check if slot 0 *)
           CMPI (d_loc2, 0) ::
@@ -973,32 +1110,35 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
           (* Prepare to store tag at field2 offset *)
           ADDI (scratch, Register.temp, Offset.field2 0) ::
           ADD (scratch, d_loc1, scratch) ::
-          (* Check if v_loc2 is ALLOC_SENTINEL (DSP value) *)
-          CMPI (v_loc2, -1) ::
-          BEQ ("lab" ^ string_of_int nested_sentinel_lab) ::
-          (* Regular value: store v_loc2 directly *)
-          STR (v_loc2, scratch, 0) ::
-          B ("lab" ^ string_of_int done_lab) ::
-          (* DSP value: load tag from v_loc1's data_tag and store it *)
-          LAB ("lab" ^ string_of_int nested_sentinel_lab) ::
-          (* Check if v_loc1 is null before dereferencing *)
+          (* For values with a block (v_loc1 != 0), load tag from memory.
+             For zero-arg constructors (v_loc1 == 0), use v_loc2 directly.
+             This handles both cases correctly. *)
           CMPI (v_loc1, 0) ::
-          BEQ ("lab" ^ string_of_int done_lab) ::
+          BEQ ("lab" ^ string_of_int done_lab ^ "_zeroarg") ::
+          (* Has block: load tag from v_loc1's data_tag *)
           LDR (Register.temp, v_loc1, Offset.data_tag) ::
           STR (Register.temp, scratch, 0) ::
+          B ("lab" ^ string_of_int done_lab) ::
+          (* Zero-arg: use v_loc2 directly as tag *)
+          LAB ("lab" ^ string_of_int done_lab ^ "_zeroarg") ::
+          STR (v_loc2, scratch, 0) ::
           B ("lab" ^ string_of_int done_lab) ::
           
           (* Slot 0: store block ptr at field1(0), tag at target block's data_tag *)
           LAB ("lab" ^ string_of_int slot0_lab) ::
           STR (v_loc1, d_loc1, Offset.field1 0) ::   (* block ptr at offset 16 *)
-          (* Only store tag if not ALLOC_SENTINEL (DSP value already has tag set) *)
-          CMPI (v_loc2, -1) ::
-          BEQ ("lab" ^ string_of_int skip_tag_lab) ::
-          (* Also skip if v_loc1 is null (unit or empty value) *)
+          (* For values with a block, load tag from memory.
+             For zero-arg constructors, use v_loc2 directly. *)
           CMPI (v_loc1, 0) ::
-          BEQ ("lab" ^ string_of_int skip_null_lab) ::
-          STR (v_loc2, v_loc1, Offset.data_tag) ::   (* tag in target block at offset 8 *)
-          LAB ("lab" ^ string_of_int skip_null_lab) ::
+          BEQ ("lab" ^ string_of_int skip_tag_lab ^ "_zeroarg") ::
+          (* Has block: load tag from source block's data_tag *)
+          LDR (Register.temp, v_loc1, Offset.data_tag) ::
+          (* Store tag to destination block's data_tag *)
+          STR (Register.temp, d_loc1, Offset.data_tag) ::
+          B ("lab" ^ string_of_int skip_tag_lab) ::
+          (* Zero-arg: store v_loc2 as tag *)
+          LAB ("lab" ^ string_of_int skip_tag_lab ^ "_zeroarg") ::
+          STR (v_loc2, d_loc1, Offset.data_tag) ::
           LAB ("lab" ^ string_of_int skip_tag_lab) ::
           
           LAB ("lab" ^ string_of_int done_lab) ::
