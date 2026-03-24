@@ -134,8 +134,10 @@ and cmd_name = function
   | Switch (v, _, _) -> "switch " ^ Ident.name v
   | New { v; _ } -> "new " ^ Ident.name v
   | NewInt { k; _ } -> "new " ^ Ident.name k ^ " {int...}"
+  | NewDest { k; _ } -> "new " ^ Ident.name k ^ " {dest...}"
   | Invoke (v, _, x, _) -> Ident.name v ^ "." ^ pp_sym x
   | Axiom (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩"
+  | AxiomDest (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩_dest"
   | Lit (n, v, _) -> "lit " ^ Int64.to_string n ^ " → " ^ Ident.name v
   | Add (a, b, v, _) -> Ident.name a ^ " + " ^ Ident.name b ^ " → " ^ Ident.name v
   | Sub (a, b, v, _) -> Ident.name a ^ " - " ^ Ident.name b ^ " → " ^ Ident.name v
@@ -259,6 +261,21 @@ let step ((cmd, e): config) : config option =
           | _ -> failwith "axiom: expected data on the left for return")
       | Some _ -> failwith "axiom: expected codata value on the right")
 
+  (* (axiom_dest) ⟨⟨v | k⟩ at dest(T) ∥ E⟩ - interaction between dest value and dest consumer *)
+  | AxiomDest (_, v, k) ->
+      (match lookup_opt e.values k with
+        None -> None  (* Open term - stuck *)
+      | Some (CodataVal (e0, branches)) ->
+          (match lookup e.values v with
+            DataVal (_, e1) ->
+              (* Dest value should have a single field containing the actual destination *)
+              let (_, _, params, branch_body) = List.hd branches in
+              let param_bindings = List.combine params (List.map snd e1) in
+              let new_values = prepend param_bindings e0 in
+              Some (branch_body, { e with values = new_values })
+          | _ -> failwith "axiom_dest: expected dest value on the left")
+      | Some _ -> failwith "axiom_dest: expected codata (dest consumer) on the right")
+
   (* =========== Primitives (unrestricted - don't consume from head) =========== *)
 
   (* (lit) ⟨lit n { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → n⟩ *)
@@ -329,6 +346,12 @@ let step ((cmd, e): config) : config option =
   (* (newint) ⟨new k = { v ⇒ s1 }; s2 ∥ E⟩ → ⟨s2 ∥ E, k → intcns(E, v, s1)⟩ *)
   | NewInt { k; v; branch; cont; _ } ->
       let codata_val = CodataVal (e.values, [(Path.of_primitive 0 "int", [], [v], branch)]) in
+      let new_values = push e.values k codata_val in
+      Some (cont, { e with values = new_values })
+
+  (* (newdest) ⟨new k = { d ⇒ s1 }; s2 ∥ E⟩ → ⟨s2 ∥ E, k → destcns(E, d, s1)⟩ *)
+  | NewDest { k; d; branch; cont; _ } ->
+      let codata_val = CodataVal (e.values, [(Path.of_primitive 0 "dest", [], [d], branch)]) in
       let new_values = push e.values k codata_val in
       Some (cont, { e with values = new_values })
 

@@ -1090,7 +1090,6 @@ let main: int =
 
   (* Test 38: Tree lookup with queues *)
   run_test
-    ~print_asm:true
     ~name: "Tree lookup with queues"
     ~expected: 3
     {|
@@ -1203,6 +1202,65 @@ let create(i: int)(n: int): tree =
   let init = alloc{tree}() in
   let r = update init with { (d) => create_bfs(i)(n)(d) } in
   finalize(r)  
+
+let lookup(t: tree): int =
+  match t with
+  { leaf(v) => v
+  ; node(l)(_) => lookup(l)
+  }
+
+let main: int =
+  lookup(create(0)(3))
+    |};
+
+  (* Test 39: Tree lookup with stream *)
+  run_test
+    ~name: "Tree lookup with stream" 
+    ~expected: 3
+    {|
+data tree: type where
+  { leaf: int -> tree
+  ; node: tree -> tree -> tree
+  }
+
+data option: type -> type where
+  { some: {a} a -> option(a)
+  ; none: {a} option(a)
+  }
+
+code stream: type where
+  { head: stream -> dest(tree)
+  ; next: stream -> option(stream)
+  }
+
+let singleton(d: dest(tree)): stream =
+  new stream { head => d; next => none{stream} }
+
+let append(d: dest(tree))(ds: stream): stream =
+  new stream { head => d; next => some{stream}(ds) }
+
+let iter(f: dest(tree) -> unit)(ds: stream): unit =
+  let _ = f(head(ds)) in
+  match next(ds) with
+  { some{_}(ds) => iter(f)(ds)
+  ; none{_} => ()
+  }
+
+let create_dps(i: int)(n: int)(ds: stream): unit =
+  ifz(i / n) then
+    let (dl, dr) = head(ds) @ node in
+    let ds = append(dl)(append(dr)(ds)) in
+    create_dps(i + 1)(n)(ds)
+  else
+    let v = leaf(n) in
+    iter(fun d => fill(d)(v))(ds)
+
+let create(i: int)(n: int): tree =
+  let r =
+    update alloc{tree}() with
+    { (d) => create_dps(i)(n)(singleton(d))
+    }
+  in finalize(r)
 
 let lookup(t: tree): int =
   match t with

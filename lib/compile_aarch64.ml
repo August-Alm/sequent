@@ -236,15 +236,13 @@ let rec store_zeroes (into: Register.t) (k: int) : code =
 
 (** Store multiple values into a block.
     vs: values to store (in order)
-    as_ctx: tail context (after vs)
-    Context for register lookup is vs @ as_ctx (shrinking), matching Idris *)
+    as_ctx: tail context (after vs) *)
 let rec store_values (vs: ctx) (as_ctx: ctx) (into: Register.t) (k: int) 
     : code state =
   match vs with
     [] -> return (store_zeroes into k)
   | _ when k = 0 -> return []
   | (v, ct) :: rest_vs ->
-      (* Context is vs @ as_ctx, with v at head - matches Idris pattern *)
       let v_ctx = vs @ as_ctx in
       let* this_store = store_value v ct v_ctx into (k - 1) in
       let* rest_store = store_values rest_vs as_ctx into (k - 1) in
@@ -281,8 +279,7 @@ let drop n lst =
       | _ :: xs -> aux (n - 1) xs
   in aux n lst
 
-(** Store remaining values in linked blocks.
-    Context is vs @ as_ctx (shrinking), matching Idris *)
+(** Store remaining values in linked blocks. *)
 let rec store_rest (vs: ctx) (as_ctx: ctx) : code state =
   match vs with
   | [] -> return []
@@ -304,8 +301,7 @@ let rec store_rest (vs: ctx) (as_ctx: ctx) : code state =
 
 (** Store environment: creates linked blocks for all values.
     vs: values to store
-    as_ctx: tail context (context after vs)
-    Context for register lookup is vs @ as_ctx (shrinking), matching Idris *)
+    as_ctx: tail context (context after vs) *)
 let store (vs: ctx) (as_ctx: ctx) : code state =
   match vs with
   | [] ->
@@ -325,8 +321,7 @@ let store (vs: ctx) (as_ctx: ctx) : code state =
         acquire @
         store_rest_code)
 
-(** Load remaining values from linked blocks.
-    Order matches Idris: loadRest -> releaseBlock -> loadBlock -> loadBinders *)
+(** Load remaining values from linked blocks. *)
 let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
   match xs with
   | [] -> return []
@@ -348,9 +343,7 @@ let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
     xs: binders to load (become new prefix of context)
     as_ctx: tail context
     After load, context is xs @ as_ctx (xs at HEAD, as_ctx at TAIL).
-    Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are.
-    
-    Order matches Idris: loadRest -> releaseBlock -> loadBinders *)
+    Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are.  *)
 let load (xs: ctx) (as_ctx: ctx) : code state =
   match xs with
     [] -> return []
@@ -499,71 +492,10 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
   match cmd with
   (* Substitute: explicit structural rules *)
     CSubstitute { src_ctx; mapping; tgt_ctx; body } ->
-      (* DEBUG: Show substitute when body is CFill *)
-      (match body with
-        CFill { d; v; _ } ->
-          Printf.eprintf "DEBUG CSubstitute before CFill (d=%s, v=%s):\n" (Ident.name d) (Ident.name v);
-          Printf.eprintf "  src_ctx=[%s]\n" 
-            (String.concat "; " (List.map (fun (x, ct) -> 
-              Printf.sprintf "%s:%s" (Ident.name x) (if is_ext_type ct then "ext" else "cmp")) src_ctx));
-          Printf.eprintf "  mapping=[%s]\n"
-            (String.concat "; " (List.map (fun (tgt, src) -> 
-              Printf.sprintf "%s←%s" (Ident.name tgt) (Ident.name src)) mapping));
-          Printf.eprintf "  tgt_ctx=[%s]\n"
-            (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tgt_ctx))
-      | _ -> ());
       let usage = transpose src_ctx mapping in
       let* weaken_contract = code_weakening_contraction src_ctx usage in
       let graph = connections src_ctx tgt_ctx usage in
-      (* DEBUG: Print ALL graphs that have suspicious edges *)
-      let has_x4_to_x10 = List.nth_opt graph 4 |> Option.map (List.exists (fun r -> Register.to_int r = 10)) |> Option.value ~default:false in
-      let has_x6_to_x12 = List.nth_opt graph 6 |> Option.map (List.exists (fun r -> Register.to_int r = 12)) |> Option.value ~default:false in
-      if has_x4_to_x10 || has_x6_to_x12 then begin
-        Printf.eprintf "DEBUG CSubstitute (suspicious exchange):\n";
-        Printf.eprintf "  src_ctx=[%s]\n" 
-          (String.concat "; " (List.map (fun (x, ct) -> 
-            Printf.sprintf "%s:%s" (Ident.name x) (if is_ext_type ct then "ext" else "cmp")) src_ctx));
-        Printf.eprintf "  mapping=[%s]\n"
-          (String.concat "; " (List.map (fun (tgt, src) -> 
-            Printf.sprintf "%s←%s" (Ident.name tgt) (Ident.name src)) mapping));
-        Printf.eprintf "  tgt_ctx=[%s]\n"
-          (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tgt_ctx));
-        Printf.eprintf "  graph edges:\n";
-        List.iteri (fun i targets ->
-          if targets <> [] then
-            Printf.eprintf "    X%d -> [%s]\n" i
-              (String.concat ", " (List.map (fun r -> "X" ^ string_of_int (Register.to_int r)) targets))
-        ) graph
-      end;
-      (* DEBUG: Print graph for CFill cases *)
-      (match body with
-        CFill { d=_; v=_; _ } ->
-          Printf.eprintf "  graph edges:\n";
-          List.iteri (fun i targets ->
-            if targets <> [] then
-              Printf.eprintf "    X%d -> [%s]\n" i
-                (String.concat ", " (List.map (fun r -> "X" ^ string_of_int (Register.to_int r)) targets))
-          ) graph
-      | _ -> ());
       let exchange = code_exhange graph in
-      (* DEBUG: Print generated exchange code *)
-      (match body with
-        CFill { d=_; v=_; _ } ->
-          Printf.eprintf "  exchange code:\n";
-          List.iter (fun instr ->
-            match instr with
-              MOVR (rd, rs) -> Printf.eprintf "    MOV X%d, X%d\n" (Register.to_int rd) (Register.to_int rs)
-            | _ -> Printf.eprintf "    (other)\n"
-          ) exchange;
-          Printf.eprintf "  weaken_contract code:\n";
-          List.iter (fun instr ->
-            match instr with
-              MOVR (rd, rs) -> Printf.eprintf "    MOV X%d, X%d\n" (Register.to_int rd) (Register.to_int rs)
-            | LDR (rt, rn, off) -> Printf.eprintf "    LDR X%d, [X%d, %d]\n" (Register.to_int rt) (Register.to_int rn) off
-            | STR (rt, rn, off) -> Printf.eprintf "    STR X%d, [X%d, %d]\n" (Register.to_int rt) (Register.to_int rn) off
-            | _ -> Printf.eprintf "    (other)\n"
-          ) weaken_contract
-      | _ -> ());
       let* rest = code_command lmap switch_defs body in
       return (weaken_contract @ exchange @ rest)
 
@@ -599,7 +531,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     - Storing args to block
     - Setting tag
     - Loading args from block in target's branch *)
-  | CLet { ctx; v; v_typ; dec; xtor; args; tail_ctx; body } ->
+  | CLet { ctx=_; v; v_typ; dec; xtor; args; tail_ctx; body } ->
       (* TEMPORARILY DISABLED: direct-branch optimization
         Check for direct-branch optimization pattern:
         body = CJump { label = target; args = [(v, _)] }
@@ -650,47 +582,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
               | _ :: rest -> find_xtor rest
             in find_xtor dec.xtors
           in
-          (* DEBUG: Print CLet details *)
-          if Path.name xtor = "leaf" || Path.name xtor = "node" then begin
-            Printf.eprintf "DEBUG CLet: v=%s xtor=%s xtor_idx=%d\n" 
-              (Ident.name v) (Path.name xtor) xtor_idx;
-            Printf.eprintf "  CLet.ctx=[%s]\n"
-              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) ctx));
-            Printf.eprintf "  args=[%s]\n"
-              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) args));
-            Printf.eprintf "  tail_ctx=[%s]\n"
-              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tail_ctx));
-            Printf.eprintf "  args@tail_ctx=[%s]\n"
-              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) (args @ tail_ctx)));
-            let ctx_matches = List.length ctx = List.length (args @ tail_ctx) &&
-              List.for_all2 (fun (x, _) (y, _) -> Ident.equal x y) ctx (args @ tail_ctx) in
-            Printf.eprintf "  ctx == args@tail_ctx: %b\n" ctx_matches;
-            Printf.eprintf "  new_ctx=[%s]\n"
-              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) new_ctx));
-            Printf.eprintf "  v: tag_reg=X%d (pos=%d) -> tag=%d\n"
-              (Register.to_int tag_reg) (position_from_end new_ctx v) (Offset.jump_length xtor_idx);
-            (* Verify store context *)
-            let store_ctx = args @ tail_ctx in
-            Printf.eprintf "  store context for args: [%s]\n"
-              (String.concat "; " (List.map (fun (x, _) -> Ident.name x) store_ctx));
-            List.iter (fun (arg, _ct) ->
-              let pos = position_from_end store_ctx arg in
-              Printf.eprintf "    arg %s: pos_from_end=%d -> to be stored from X%d\n"
-                (Ident.name arg) pos (Register.reserved + 2 * pos + 1)
-            ) args;
-            (* Also check if arg is in ctx with same position *)
-            List.iter (fun (arg, _ct) ->
-              try
-                let pos_in_ctx = position_from_end ctx arg in
-                let pos_in_store = position_from_end store_ctx arg in
-                if pos_in_ctx <> pos_in_store then
-                  Printf.eprintf "    WARNING: %s has different positions: ctx=%d, store_ctx=%d\n"
-                    (Ident.name arg) pos_in_ctx pos_in_store
-              with _ -> 
-                Printf.eprintf "    WARNING: %s not found in ctx!\n" (Ident.name arg)
-            ) args
-          end;
-          (* Store args - context is args @ tail_ctx (Idris pattern) *)
+          (* Store args - context is args @ tail_ctx *)
           let* stores = store args tail_ctx in
           let* rest = code_command lmap switch_defs body in
           (* The block pointer is at fresh_location1 tail_ctx after store completes.
@@ -728,14 +620,6 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
   | CSwitch { ctx; v; v_typ=_; dec; tail_ctx; branches; _ } ->
       let tag_reg = symbol_location2 ctx v in
       let block_reg = symbol_location1 ctx v in
-      (* DEBUG: Print CSwitch info *)
-      let xtors_str = String.concat ", " (List.map (fun (x: xtor) -> Path.name x.name) dec.xtors) in
-      Printf.eprintf "DEBUG CSwitch: v=%s xtors=[%s] tag_reg=X%d block_reg=X%d\n"
-        (Ident.name v) xtors_str (Register.to_int tag_reg) (Register.to_int block_reg);
-      Printf.eprintf "  ctx=[%s]\n" 
-        (String.concat "; " (List.map (fun (x, _) -> Ident.name x) ctx));
-      Printf.eprintf "  tail_ctx=[%s]\n"
-        (String.concat "; " (List.map (fun (x, _) -> Ident.name x) tail_ctx));
       let* base_lab = fresh_label in
       let* load_lab = fresh_label in
       (* Look up original_index for each branch's xtor *)
@@ -820,7 +704,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let max_idx = List.fold_left (fun acc branch ->
         max acc (get_original_index branch.xtor)
       ) 0 branches in
-      (* store captured_ctx with remaining_ctx as tail - Idris pattern:
+      (* store captured_ctx with remaining_ctx as tail:
          context for register lookup is captured_ctx @ remaining_ctx *)
       let* stores = store captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
@@ -895,6 +779,14 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         MOVR (Register.temp, k_code_reg) ::   (* Save code ptr to X2 *)
         BR Register.temp :: [])               (* Branch via X2 *)
 
+  (* AxiomDest: cut between dest producer and dest consumer
+     Like CAxiom but for dest(T) type. Same calling convention. *)
+  | CAxiomDest { ctx; k; _ } ->
+      let k_code_reg = symbol_location2 ctx k in
+      return (
+        MOVR (Register.temp, k_code_reg) ::   (* Save code ptr to X2 *)
+        BR Register.temp :: [])               (* Branch via X2 *)
+
   (* Literal: create integer value *)
   | CLit { ctx; n; v; body } ->
       let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
@@ -923,7 +815,42 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let arg_expected_reg = symbol_location2 param_ctx param in
       (* tail_ctx for load/release = [param] *)
       let tail_ctx = [(param, Prd (Unr, Ext Int))] in
-      (* IDRIS: store captured_ctx with remaining_ctx as tail *)
+      let* stores = store captured_ctx remaining_ctx in
+      let* base_lab = fresh_label in
+      let* cont = code_command lmap switch_defs cont_body in
+      (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx. *)
+      let* loads = load captured_ctx tail_ctx in
+      let* method_body = code_command lmap switch_defs branch_body in
+      (* After stores, block pointer is at fresh_location1 remaining_ctx.
+        Set k's two registers: r1 = block, r2 = code address *)
+      let this_reg = fresh_location1 remaining_ctx in
+      return (
+        stores @
+        (* k_block_reg = block pointer *)
+        MOVR (k_block_reg, this_reg) ::
+        (* k_code_reg = code address (direct, not stored in block) *)
+        ADR (k_code_reg, "lab" ^ string_of_int base_lab) ::
+        cont @
+        LAB ("lab" ^ string_of_int base_lab) ::
+        (* Move incoming arg directly to expected position (above load range) *)
+        MOVR (arg_expected_reg, arg_incoming_reg) ::
+        loads @
+        method_body)
+
+  (* NewDest: create dest consumer (continuation)
+     Like CNewInt but for dest(ty) type. *)
+  | CNewDest { ctx=_; k; d; ty; captured_ctx; remaining_ctx; branch_body; cont_body } ->
+      (* Body runs in k :: remaining_ctx (like CNew) *)
+      let new_ctx = (k, Cns (Lin, Dest ty)) :: remaining_ctx in
+      let k_block_reg = symbol_location1 new_ctx k in  (* r1 = block pointer *)
+      let k_code_reg = symbol_location2 new_ctx k in   (* r2 = code address *)
+      (* Arg incoming at X4, matching CAxiomDest's convention *)
+      let arg_incoming_reg = Register.mk (Register.reserved + 1) in (* X4 *)
+      (* Method context after load = captured_ctx @ [d] *)
+      let d_ctx = captured_ctx @ [(d, Prd (Lin, Dest ty))] in
+      let arg_expected_reg = symbol_location2 d_ctx d in
+      (* tail_ctx for load/release = [d] *)
+      let tail_ctx = [(d, Prd (Lin, Dest ty))] in
       let* stores = store captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
@@ -1060,16 +987,6 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let d_loc2 = symbol_location2 ctx d in
       let v_loc1 = symbol_location1 ctx v in
       let v_loc2 = symbol_location2 ctx v in
-      (* DEBUG: Print context and register assignments *)
-      Printf.eprintf "DEBUG CFill: d=%s v=%s ty=%s\n" 
-        (Ident.name d) (Ident.name v) 
-        (match ty with Ext Int -> "int" | _ -> "compound");
-      Printf.eprintf "  ctx=[%s]\n" 
-        (String.concat "; " (List.map (fun (x, _) -> Ident.name x) ctx));
-      Printf.eprintf "  d: pos_from_end=%d -> loc1=X%d, loc2=X%d\n"
-        (position_from_end ctx d) (Register.to_int d_loc1) (Register.to_int d_loc2);
-      Printf.eprintf "  v: pos_from_end=%d -> loc1=X%d, loc2=X%d\n"
-        (position_from_end ctx v) (Register.to_int v_loc1) (Register.to_int v_loc2);
       (* Use scratch register for address computation *)
       let scratch = fresh_location1 ctx in
       let is_ext = match ty with Ext _ -> true | _ -> false in

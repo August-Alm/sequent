@@ -129,12 +129,20 @@ let rec free_vars_cmd (cmd: FTm.command) : int VarMap.t =
       add_vars args VarMap.empty
   | FTm.Axiom (_ty, v, k) ->
       add_vars [v; k] VarMap.empty
+  | FTm.AxiomDest (_ty, v, k) ->
+      add_vars [v; k] VarMap.empty
   | FTm.Lit (_n, v, body) ->
       let body_fv = free_vars_cmd body in
       VarMap.remove v body_fv
   | FTm.NewInt (k, v, branch, cont) ->
       let branch_fv = free_vars_cmd branch in
       let branch_fv' = VarMap.remove v branch_fv in
+      let cont_fv = free_vars_cmd cont in
+      let cont_fv' = VarMap.remove k cont_fv in
+      merge_counts branch_fv' cont_fv'
+  | FTm.NewDest (k, d, _ty, branch, cont) ->
+      let branch_fv = free_vars_cmd branch in
+      let branch_fv' = VarMap.remove d branch_fv in
       let cont_fv = free_vars_cmd cont in
       let cont_fv' = VarMap.remove k cont_fv in
       merge_counts branch_fv' cont_fv'
@@ -348,7 +356,7 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
     Consumes: args (captured_ctx)
     Continues with: remaining_ctx (plus v prepended)
     
-    SPLIT CONTEXT (Idris semantics):
+    SPLIT CONTEXT:
     - captured_ctx = actual_args (move to data value, not copied)
     - remaining_ctx = ctx minus captured_ctx (continues to body)
     
@@ -401,11 +409,11 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
 
   (* new v = { branches }; s
     
-    IDRIS MOVE SEMANTICS (from Coder.idr):
+    MOVE SEMANTICS (from Coder.idr):
     - captured_ctx (bs) = vars needed by methods (stored in closure)
     - remaining_ctx (as) = vars needed by body continuation
     
-    From Idris: store bs as
+    store bs as
     - Stores captured (bs) values with remaining (as) as tail context
     - Block pointer ends up at fresh_location1(as) = position len(remaining)
     - Body runs in (Con t :: as) = v :: remaining_ctx
@@ -433,14 +441,14 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
         VarMap.add (apply_rename rename_map k) count acc
       ) body_fvs_ftm VarMap.empty in
       
-      (* IDRIS: captured_ctx (bs) = vars free in methods *)
+      (* captured_ctx (bs) = vars free in methods *)
       let captured_ctx = List.filter (fun x ->
         VarMap.mem x method_fvs_renamed
       ) ctx in
       
       (* Use contraction for vars needed by BOTH methods and body.
-         - captured_ctx goes to head (for methods)
-         - body_fvs_renamed tells us what body needs (for contraction) *)
+        - captured_ctx goes to head (for methods)
+        - body_fvs_renamed tells us what body needs (for contraction) *)
       let (subst, new_ctx, copy_map) = 
         build_reordering_with_contraction st ctx captured_ctx body_fvs_renamed in
       
@@ -460,9 +468,9 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
         not (VarSet.mem x captured_set)
       ) remaining_ctx in
       
-      (* Methods run in captured_ctx (Idris: codeMethods bs) *)
+      (* Methods run in captured_ctx *)
       let branches' = List.map (linearize_method st captured_ctx rename_map) branches in
-      (* Body runs in v :: remaining_ctx (Idris: Con t :: as) *)
+      (* Body runs in v :: remaining_ctx *)
       let body' = linearize_cmd st (v :: remaining_ctx) body_rename_map body in
       wrap_with_reordering ctx subst (ATm.New 
         { v
@@ -499,6 +507,13 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
         so CAxiom only needs to save code ptr and branch. *)
       let (subst, _) = build_reordering st ctx [actual_k; actual_v] fv in
       wrap_with_reordering ctx subst (ATm.Axiom (ty, actual_v, actual_k))
+
+  | FTm.AxiomDest (ty, v, k) ->
+      let actual_v = apply_rename rename_map v in
+      let actual_k = apply_rename rename_map k in
+      (* Same ordering as Axiom for consistency with single-arg calling convention *)
+      let (subst, _) = build_reordering st ctx [actual_k; actual_v] fv in
+      wrap_with_reordering ctx subst (ATm.AxiomDest (convert_typ ty, actual_v, actual_k))
 
   | FTm.Lit (n, v, body) ->
       let (subst, new_ctx) = build_reordering st ctx [] fv in
@@ -610,6 +625,59 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let then' = linearize_cmd st new_ctx rename_map then_cmd in
       let else' = linearize_cmd st new_ctx rename_map else_cmd in
       wrap_with_reordering ctx subst (ATm.Ifz (actual_v, then', else'))
+
+  (* NewDest(k, d, ty, branch, cont) - destination continuation
+     Like NewInt but for dest(ty) type. *)
+  | FTm.NewDest (k, d, ty, branch, cont) ->
+      (* Compute FVs of branch (excluding d which is bound) *)
+      let branch_fvs_ftm = VarMap.remove d (free_vars_cmd branch) in
+      let branch_fvs_renamed = VarMap.fold (fun x count acc ->
+        VarMap.add (apply_rename rename_map x) count acc
+      ) branch_fvs_ftm VarMap.empty in
+      
+      (* Compute FVs of cont (excluding k which is bound) *)
+      let cont_fvs_ftm = VarMap.remove k (free_vars_cmd cont) in
+      let cont_fvs_renamed = VarMap.fold (fun x count acc ->
+        VarMap.add (apply_rename rename_map x) count acc
+      ) cont_fvs_ftm VarMap.empty in
+      
+      (* Captured = vars free in branch *)
+      let captured_ctx = List.filter (fun x ->
+        VarMap.mem x branch_fvs_renamed
+      ) ctx in
+      
+      (* Use contraction for vars needed by BOTH branch and cont *)
+      let (subst, new_ctx, copy_map) = 
+        build_reordering_with_contraction st ctx captured_ctx cont_fvs_renamed in
+      
+      (* Extend rename_map with copy_map for cont *)
+      let cont_rename_map = VarMap.fold (fun orig copy acc ->
+        VarMap.add orig copy acc
+      ) copy_map rename_map in
+      
+      (* Remaining = vars free in cont (including copies) *)
+      let remaining_ctx = List.filter (fun x ->
+        VarMap.mem x cont_fvs_renamed || VarMap.exists (fun _ c -> 
+          Common.Identifiers.Ident.equal c x) copy_map
+      ) new_ctx in
+      let captured_set = VarSet.of_list captured_ctx in
+      let remaining_ctx = List.filter (fun x -> 
+        not (VarSet.mem x captured_set)
+      ) remaining_ctx in
+      
+      (* Branch runs in captured_ctx @ [d] - d at TAIL like method args *)
+      let branch' = linearize_cmd st (captured_ctx @ [d]) rename_map branch in
+      (* Cont runs in k :: remaining_ctx *)
+      let cont' = linearize_cmd st (k :: remaining_ctx) cont_rename_map cont in
+      wrap_with_reordering ctx subst (ATm.NewDest 
+        { k
+        ; d
+        ; ty = convert_typ ty
+        ; captured_ctx
+        ; remaining_ctx
+        ; branch = branch'
+        ; cont = cont'
+        })
 
   (* Destination primitives *)
   | FTm.Alloc (v, d, ty, body) ->

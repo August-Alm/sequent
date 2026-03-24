@@ -1,112 +1,46 @@
---- Option type
-data option: type -> type where
-  { none: {a} option(a)
-  ; some: {a} a -> option(a)
-  }
-
---- Tuple type
-data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
-  }
-
---- Lists and difference lists.
-data list: type -> type where
-  { nil: {a} list(a)
-  ; cons: {a} a -> list(a) -> list(a)
-  }
-
-type dlist(a: type) = lack(list(a))(dest(list(a)))
-
-let mk_empty{a}(_: unit): dlist(a) =
-  alloc{list(a)}()
-
-let append{a}(x: a)(xs: dlist(a)): dlist(a) =
-  update xs with { (ds) =>
-    let (d, ds) = ds @ cons{a} in
-    let _ = fill(d)(x) in ds
-  }
-
-let concat{a}(xs: dlist(a))(ys: dlist(a)): dlist(a) =
-  compose(xs)(ys)
-
-let to_list{a}(xs: dlist(a)): list(a) =
-  finalize(update xs with { (d) => fill(d)(nil{a}) })
-
---- Functional (Hood-Melville) queue type.
-data queue: type -> type where
-  { mk_queue: {a} list(a) -> dlist(a) -> queue(a)
-  }
-
-let singleton{a}(x: a): queue(a) =
-  mk_queue{a}(cons{a}(x)(nil{a}))(mk_empty{a}())
-
-let enqueue{a}(y: a)(q: queue(a)): queue(a) =
-  match q with
-  { mk_queue{_}(xs)(ys) =>
-      mk_queue{a}(xs)(append{a}(y)(ys))
-  }
-
-let dequeue{a}(q: queue(a)): option(tuple(a)(queue(a))) =
-  match q with
-  { mk_queue{_}(xs)(ys) =>
-      match xs with
-      { nil{_} =>
-          match to_list{a}(ys) with
-          { nil{_} => none{tuple(a)(queue(a))}
-          ; cons{_}(x)(xs) =>
-              let q = mk_queue{a}(xs)(mk_empty{a}()) in
-              let t = mk_tuple{a}{queue(a)}(x)(q) in
-              some{tuple(a)(queue(a))}(t)
-          }
-      ; cons{_}(x)(xs) =>
-          let q = mk_queue{a}(xs)(ys) in
-          let t = mk_tuple{a}{queue(a)}(x)(q) in
-          some{tuple(a)(queue(a))}(t)
-      }
-  }
-
---- Binary tree type.
 data tree: type where
   { leaf: int -> tree
   ; node: tree -> tree -> tree
   }
 
---- Work item: (depth, destination to fill)
-type work_item = tuple(int)(dest(tree))
-
-let mk_work_item(i: int)(d: dest(tree)): work_item =
-  mk_tuple{int}{dest(tree)}(i)(d)
-
---- Process a queue of work items, filling destinations breadth-first.
---- This is tail-recursive: no call stack growth.
-let process(q: queue(tuple(int)(dest(tree))))(n: int): unit =
-  match dequeue{tuple(int)(dest(tree))}(q) with
-  { none{_} => ()
-  ; some{_}(result) =>
-      match result with
-      { mk_tuple{_}{_}(item)(q') =>
-          match item with
-          { mk_tuple{_}{_}(i)(d) =>
-              ifz(i / n) then
-                let (dl, dr) = d @ node in
-                let q1 = enqueue{tuple(int)(dest(tree))}(mk_work_item(i + 1)(dl))(q') in
-                let q2 = enqueue{tuple(int)(dest(tree))}(mk_work_item(i + 1)(dr))(q1) in
-                process(q2)(n)
-              else
-                let _ = fill(d)(leaf(n)) in
-                process(q')(n)
-          }
-      }
+data option: type -> type where
+  { some: {a} a -> option(a)
+  ; none: {a} option(a)
   }
 
-let create_bfs(i: int)(n: int)(d: dest(tree)): unit =
-  let q = singleton{tuple(int)(dest(tree))}(mk_tuple{int}{dest(tree)}(i)(d)) in
-  process(q)(n)
+code stream: type where
+  { head: stream -> dest(tree)
+  ; next: stream -> option(stream)
+  }
+
+let singleton(d: dest(tree)): stream =
+  new stream { head => d; next => none{stream} }
+
+let append(d: dest(tree))(ds: stream): stream =
+  new stream { head => d; next => some{stream}(ds) }
+
+let iter(f: dest(tree) -> unit)(ds: stream): unit =
+  let _ = f(head(ds)) in
+  match next(ds) with
+  { some{_}(ds) => iter(f)(ds)
+  ; none{_} => ()
+  }
+
+let create_dps(i: int)(n: int)(ds: stream): unit =
+  ifz(i / n) then
+    let (dl, dr) = head(ds) @ node in
+    let ds = append(dl)(append(dr)(ds)) in
+    create_dps(i + 1)(n)(ds)
+  else
+    let v = leaf(n) in
+    iter(fun d => fill(d)(v))(ds)
 
 let create(i: int)(n: int): tree =
-  let init = alloc{tree}() in
-  let r = update init with { (d) => create_bfs(i)(n)(d) } in
-  finalize(r)  
+  let r =
+    update alloc{tree}() with
+    { (d) => create_dps(i)(n)(singleton(d))
+    }
+  in finalize(r)
 
 let lookup(t: tree): int =
   match t with

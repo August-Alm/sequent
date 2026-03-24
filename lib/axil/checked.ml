@@ -63,9 +63,8 @@ and checked_command =
       ; branches: checked_branch list
       }
   (* new k = (captured_ctx){ branches }; body 
-     Split context (Idris semantics):
-     - captured_ctx: vars stored in closure, used by methods
-     - remaining_ctx: vars continuing to body with k prepended *)
+    - captured_ctx: vars stored in closure, used by methods
+    - remaining_ctx: vars continuing to body with k prepended *)
   | CNew of
       { ctx: ctx                        (* full input context *)
       ; k: var                          (* continuation variable *)
@@ -105,17 +104,24 @@ and checked_command =
       ; v: var
       ; k: var
       }
+  (* <v | k> at dest(T) *)
+  | CAxiomDest of
+      { ctx: ctx
+      ; typ: typ                       (* inner type T of dest(T) *)
+      ; v: var
+      ; k: var
+      }
   (* lit n { v => body } *)
   | CLit of
       { ctx: ctx
       ; n: int64
       ; v: var
-      ; body: checked_command         (* body in (v, Prd Int)::ctx *)
+      ; body: checked_command         (* body in (v, prd Int) :: ctx *)
       }
   (* new_int k = { param => branch }; cont 
-     Split context (Idris semantics):
-     - captured_ctx: vars stored in closure, used by branch
-     - remaining_ctx: vars continuing to cont with k prepended *)
+    Split context:
+    - captured_ctx: vars stored in closure, used by branch
+    - remaining_ctx: vars continuing to cont with k prepended *)
   | CNewInt of
       { ctx: ctx
       ; k: var
@@ -123,6 +129,20 @@ and checked_command =
       ; captured_ctx: ctx              (* vars captured by closure *)
       ; remaining_ctx: ctx             (* vars continuing to cont *)
       ; branch_body: checked_command   (* in param :: captured_ctx *)
+      ; cont_body: checked_command     (* in k :: remaining_ctx *)
+      }
+  (* new_dest k = { d => branch }; cont 
+     Like CNewInt but for dest(ty) type.
+     - captured_ctx: vars stored in closure, used by branch
+     - remaining_ctx: vars continuing to cont with k prepended *)
+  | CNewDest of
+      { ctx: ctx
+      ; k: var
+      ; d: var                         (* destination parameter *)
+      ; ty: typ                        (* inner type T of dest(T) *)
+      ; captured_ctx: ctx              (* vars captured by closure *)
+      ; remaining_ctx: ctx             (* vars continuing to cont *)
+      ; branch_body: checked_command   (* in d :: captured_ctx *)
       ; cont_body: checked_command     (* in k :: remaining_ctx *)
       }
   (* add(x, y) { v => body } *)
@@ -324,7 +344,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let remaining_typed_ctx = List.map (fun r ->
         (r, lookup_ctx_exn ctx r)
       ) remaining_ctx in
-      (* Methods run in captured_ctx (Idris: codeMethods bs) *)
+      (* Methods run in captured_ctx *)
       let checked_branches = List.map (fun (xtor_name, type_vars, term_vars, inner_body) ->
         check_method defs dec captured_typed_ctx xtor_name type_vars term_vars inner_body
       ) branches in
@@ -385,17 +405,20 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
   | Axiom (typ, v, k) ->
       CAxiom { ctx; typ; v; k }
 
+  | AxiomDest (typ, v, k) ->
+      CAxiomDest { ctx; typ; v; k }
+
   | Lit (n, v, body) ->
       let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
       CLit { ctx; n; v; body = check_cmd defs new_ctx body }
 
   | NewInt { k; v = param; captured_ctx; remaining_ctx; branch; cont } ->
-      (* IDRIS MOVE SEMANTICS:
-         - captured_ctx: vars stored in closure, used by branch
-         - remaining_ctx: vars continuing to cont with k prepended
-         
-         IMPORTANT: Preserve ORDER from captured_ctx/remaining_ctx, not from ctx!
-         The branch/cont were linearized with those specific orderings. *)
+      (* MOVE SEMANTICS:
+        - captured_ctx: vars stored in closure, used by branch
+        - remaining_ctx: vars continuing to cont with k prepended
+        
+        IMPORTANT: Preserve ORDER from captured_ctx/remaining_ctx, not from ctx!
+        The branch/cont were linearized with those specific orderings. *)
       let captured_typed_ctx = List.map (fun c ->
         (c, lookup_ctx_exn ctx c)
       ) captured_ctx in
@@ -412,6 +435,28 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
         ; captured_ctx = captured_typed_ctx
         ; remaining_ctx = remaining_typed_ctx
         ; branch_body = check_cmd defs param_ctx branch
+        ; cont_body = check_cmd defs k_ctx cont
+        }
+
+  | NewDest { k; d; ty; captured_ctx; remaining_ctx; branch; cont } ->
+      (* Like NewInt but for dest(ty) type *)
+      let captured_typed_ctx = List.map (fun c ->
+        (c, lookup_ctx_exn ctx c)
+      ) captured_ctx in
+      let remaining_typed_ctx = List.map (fun r ->
+        (r, lookup_ctx_exn ctx r)
+      ) remaining_ctx in
+      let k_ctx = (k, Cns (Lin, Dest ty)) :: remaining_typed_ctx in
+      (* Branch: d at TAIL (like args in CNew methods), captured at HEAD *)
+      let d_ctx = captured_typed_ctx @ [(d, Prd (Lin, Dest ty))] in
+      CNewDest
+        { ctx
+        ; k
+        ; d
+        ; ty
+        ; captured_ctx = captured_typed_ctx
+        ; remaining_ctx = remaining_typed_ctx
+        ; branch_body = check_cmd defs d_ctx branch
         ; cont_body = check_cmd defs k_ctx cont
         }
 
@@ -557,8 +602,10 @@ let get_ctx : checked_command -> ctx = function
   | CSubstitute { src_ctx; _ } -> src_ctx
   | CJump { ctx; _ } -> ctx
   | CAxiom { ctx; _ } -> ctx
+  | CAxiomDest { ctx; _ } -> ctx
   | CLit { ctx; _ } -> ctx
   | CNewInt { ctx; _ } -> ctx
+  | CNewDest { ctx; _ } -> ctx
   | CAdd { ctx; _ } -> ctx
   | CSub { ctx; _ } -> ctx
   | CMul { ctx; _ } -> ctx

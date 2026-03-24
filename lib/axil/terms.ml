@@ -129,6 +129,10 @@ type command =
       Cut: pass producer v to consumer k at primitive type τ. *)
   | Axiom of ext_type * var * var
 
+    (* ⟨v | k⟩ at dest(T)
+       Cut: pass dest producer v to dest consumer k. *)
+  | AxiomDest of typ * var * var
+
   | Lit of int64 * var * command       (* lit n { v ⇒ s } *)
   (* new k = { v ⇒ s1 }; s2 - Int consumer binding, k : Cns Int
      captured_ctx = vars stored in closure for branch
@@ -136,6 +140,18 @@ type command =
   | NewInt of
       { k: var
       ; v: var
+      ; captured_ctx: var list
+      ; remaining_ctx: var list
+      ; branch: command
+      ; cont: command
+      }
+  (* new k = { d ⇒ s1 }; s2 - Dest consumer binding, k : Cns dest(T)
+     captured_ctx = vars stored in closure for branch
+     remaining_ctx = vars continuing to cont *)
+  | NewDest of
+      { k: var
+      ; d: var
+      ; ty: typ                         (* inner type T of dest(T) *)
       ; captured_ctx: var list
       ; remaining_ctx: var list
       ; branch: command
@@ -712,6 +728,21 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             None -> Error (UnificationFailed (k_ty, Ext ty))
           | Some _ -> Ok ())))
 
+  (* ⟨v | k⟩ at dest(ty) - cut between dest producer and dest consumer *)
+  | AxiomDest (ty, v, k) ->
+      let* v_ct = lookup_var ctx v in
+      let* k_ct = lookup_var ctx k in
+      let* v_ty = expect_prd v_ct in
+      (match expect_cns k_ct with
+        Error e -> Error e
+      | Ok k_ty ->
+      (match unify v_ty (Dest ty) subs with
+        None -> Error (UnificationFailed (v_ty, Dest ty))
+      | Some subs' ->
+          (match unify k_ty (Dest ty) subs' with
+            None -> Error (UnificationFailed (k_ty, Dest ty))
+          | Some _ -> Ok ())))
+
   (* lit n { v => s } - introduces v : Prd Int at head *)
   | Lit (_, v, body) ->
       let v_typ = Prd (Unr, Ext Int) in
@@ -814,6 +845,23 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       (* Continuation: k prepended to remaining_ctx *)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
       check_command (prepend remaining_typed_ctx k (Cns (Lin, int_ty))) subs cont
+
+  (* new_dest k = { d => branch }; cont
+     Like NewInt but for dest(ty) type.
+     - captured_ctx = vars stored in closure for branch
+     - remaining_ctx = vars continuing to cont with k prepended
+    
+     Branch runs in captured_ctx @ [d] (d at TAIL, like method args) *)
+  | NewDest { k; d; ty; captured_ctx; remaining_ctx; branch; cont } ->
+      let dest_ty = Dest ty in
+      (* Build typed contexts from var lists - preserves captured_ctx order *)
+      let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
+      (* Branch: captured_ctx at head, d at tail (like New methods) *)
+      let branch_ctx = append_many captured_typed_ctx [(d, Prd (Lin, dest_ty))] in
+      let* _ = check_command branch_ctx subs branch in
+      (* Continuation: k prepended to remaining_ctx *)
+      let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
+      check_command (prepend remaining_typed_ctx k (Cns (Lin, dest_ty))) subs cont
 
   (* ifz(v) { then; else } - doesn't consume v *)
   | Ifz (v, then_cmd, else_cmd) ->

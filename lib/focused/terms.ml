@@ -89,8 +89,14 @@ type command =
       Cut: pass producer v to consumer k at primitive type τ. *)
   | Axiom of ext_type * var * var
 
+    (* ⟨v | k⟩ at dest(T)
+      
+      Cut: pass dest producer v to dest consumer k. *)
+  | AxiomDest of typ * var * var
+
   | Lit of int64 * var * command       (* lit n { v ⇒ s } *)
   | NewInt of var * var * command * command  (* new k = { v ⇒ s1 }; s2 - Int consumer binding, k : Cns Int *)
+  | NewDest of var * var * typ * command * command  (* new k = { v ⇒ s1 }; s2 - Dest consumer binding, k : Cns dest(T) *)
   | Add of var * var * var * command (* add(x, y) { v ⇒ s } *)
   | Sub of var * var * var * command (* sub(x, y) { v ⇒ s } *)
   | Mul of var * var * var * command (* mul(x, y) { v ⇒ s } *)
@@ -475,6 +481,21 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             None -> Error (UnificationFailed (k_ty, Ext ty))
           | Some _ -> Ok ())))
 
+  (* ⟨v | k⟩ at dest(ty) *)
+  | AxiomDest (ty, v, k) ->
+      let* v_ct = lookup_var ctx v in
+      let* k_ct = lookup_var ctx k in
+      let* v_ty = expect_prd v_ct in
+      (match expect_cns k_ct with
+        Error e -> Error e
+      | Ok k_ty ->
+      (match unify v_ty (Dest ty) subs with
+        None -> Error (UnificationFailed (v_ty, Dest ty))
+      | Some subs' ->
+          (match unify k_ty (Dest ty) subs' with
+            None -> Error (UnificationFailed (k_ty, Dest ty))
+          | Some _ -> Ok ())))
+
   (* lit n { v => s } *)
   | Lit (_, v, body) ->
       let v_typ = Prd (Unr, Ext Int) in
@@ -567,6 +588,14 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let* _ = check_command (extend ctx v (Prd (Unr, int_ty))) subs branch_body in
       (* Check continuation with k : Cns Int *)
       check_command (extend ctx k (Cns (Lin, int_ty))) subs cont
+
+  (* new k = { d => s1 }; s2 - Dest consumer binding, k : Cns dest(ty) *)
+  | NewDest (k, d, ty, branch_body, cont) ->
+      let dest_ty = Dest ty in
+      (* Check branch with d : Prd (Lin) dest(ty) *)
+      let* _ = check_command (extend ctx d (Prd (Lin, dest_ty))) subs branch_body in
+      (* Check continuation with k : Cns dest(ty) *)
+      check_command (extend ctx k (Cns (Lin, dest_ty))) subs cont
 
   (* ifz(v) { then; else } *)
   | Ifz (v, then_cmd, else_cmd) ->

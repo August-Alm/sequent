@@ -154,6 +154,14 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       else
         ind ^ "axiom" ^ ty_ann ^ "(" ^ pp_var v ^ ", " ^ pp_var k ^ ")"
 
+  (* ⟨v | k⟩ at dest(ty) *)
+  | AxiomDest (ty, v, k) ->
+      let ty_ann = if cfg.show_types then "[dest(" ^ pp_typ ty ^ ")]" else "" in
+      if cfg.unicode then
+        ind ^ "⟨" ^ pp_var v ^ " | " ^ pp_var k ^ "⟩" ^ ty_ann
+      else
+        ind ^ "axiom_dest" ^ ty_ann ^ "(" ^ pp_var v ^ ", " ^ pp_var k ^ ")"
+
   (* jump l(args) *)
   | Jump (label, args) ->
       let args_str = if args = [] then "" else "(" ^ pp_vars args ^ ")" in
@@ -191,6 +199,16 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       let ind2 = String.make (n + cfg.indent_size) ' ' in
       ind ^ "new " ^ pp_var k ^ " = {\n" ^
       ind2 ^ pp_var v ^ " ⇒\n" ^
+      pp_cmd ~cfg (n + 2 * cfg.indent_size) branch ^ "\n" ^
+      ind ^ "};\n" ^
+      pp_cmd ~cfg n cont
+
+  (* new k = { d ⇒ branch }; cont  (for dest type) *)
+  | NewDest (k, d, ty, branch, cont) ->
+      let ind2 = String.make (n + cfg.indent_size) ' ' in
+      let ty_ann = if cfg.show_types then "[dest(" ^ pp_typ ty ^ ")]" else "" in
+      ind ^ "new" ^ ty_ann ^ " " ^ pp_var k ^ " = {\n" ^
+      ind2 ^ pp_var d ^ " ⇒\n" ^
       pp_cmd ~cfg (n + 2 * cfg.indent_size) branch ^ "\n" ^
       ind ^ "};\n" ^
       pp_cmd ~cfg n cont

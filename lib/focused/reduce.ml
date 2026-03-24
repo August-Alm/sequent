@@ -57,12 +57,18 @@ let subst_var (old_v: var) (new_v: var) (cmd: command) : command =
         Jump (label, svs args)
     | Axiom (ty, v, k) ->
         Axiom (ty, sv v, sv k)
+    | AxiomDest (ty, v, k) ->
+        AxiomDest (ty, sv v, sv k)
     | Lit (n, v, body) ->
         Lit (n, v, if Ident.equal v old_v then body else go body)
     | NewInt (k, v, branch, cont) ->
         let branch' = if Ident.equal v old_v then branch else go branch in
         let cont' = if Ident.equal k old_v then cont else go cont in
         NewInt (k, v, branch', cont')
+    | NewDest (k, d, ty, branch, cont) ->
+        let branch' = if Ident.equal d old_v then branch else go branch in
+        let cont' = if Ident.equal k old_v then cont else go cont in
+        NewDest (k, d, ty, branch', cont')
     | Add (x, y, r, body) ->
         Add (sv x, sv y, r, if Ident.equal r old_v then body else go body)
     | Sub (x, y, r, body) ->
@@ -118,9 +124,13 @@ let rec count_uses (v: var) (cmd: command) : int =
       cvs args
   | Axiom (_, x, k) ->
       cv x + cv k
+  | AxiomDest (_, x, k) ->
+      cv x + cv k
   | Lit (_, _, body) ->
       count_uses v body
   | NewInt (_, _, branch, cont) ->
+      count_uses v branch + count_uses v cont
+  | NewDest (_, _, _, branch, cont) ->
       count_uses v branch + count_uses v cont
   | Add (x, y, _, body) ->
       cv x + cv y + count_uses v body
@@ -175,10 +185,14 @@ let rec replace_all_switches_with_args (v: var) (xtor: sym) (ctor_args: var list
       Jump (label, args)
   | Axiom (ty, x, k) ->
       Axiom (ty, x, k)
+  | AxiomDest (ty, x, k) ->
+      AxiomDest (ty, x, k)
   | Lit (n, x, body) ->
       Lit (n, x, go body)
   | NewInt (k, x, branch, cont) ->
       NewInt (k, x, go branch, go cont)
+  | NewDest (k, d, ty, branch, cont) ->
+      NewDest (k, d, ty, go branch, go cont)
   | Add (x, y, r, body) ->
       Add (x, y, r, go body)
   | Sub (x, y, r, body) ->
@@ -221,10 +235,14 @@ let rec replace_all_invokes (k: var) (xtor: sym) (replacement_fn: var list -> co
       Jump (label, args)
   | Axiom (ty, x, k') ->
       Axiom (ty, x, k')
+  | AxiomDest (ty, x, k') ->
+      AxiomDest (ty, x, k')
   | Lit (n, x, body) ->
       Lit (n, x, go body)
   | NewInt (k', x, branch, cont) ->
       NewInt (k', x, go branch, go cont)
+  | NewDest (k', d, ty, branch, cont) ->
+      NewDest (k', d, ty, go branch, go cont)
   | Add (x, y, r, body) ->
       Add (x, y, r, go body)
   | Sub (x, y, r, body) ->
@@ -265,6 +283,9 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
     Axiom (_, r, k') when Ident.equal k k' ->
       Found (replacement_fn r)
   | Axiom (_, _, _) -> NotFound
+  | AxiomDest (_, r, k') when Ident.equal k k' ->
+      Found (replacement_fn r)
+  | AxiomDest (_, _, _) -> NotFound
   | Let (v, dec, xtor, args, body) ->
       (match find_and_replace_axiom k replacement_fn body with
         Found body' -> Found (Let (v, dec, xtor, args, body'))
@@ -295,6 +316,19 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
       else
         (match find_and_replace_axiom k replacement_fn cont with
           Found cont' -> Found (NewInt (k', v, branch, cont'))
+        | other -> other)
+  | NewDest (k', d, ty, branch, cont) ->
+      (* k might be used in branch (if k is captured) or in cont *)
+      let in_branch = count_uses k branch in
+      let in_cont = count_uses k cont in
+      if in_branch > 0 && in_cont > 0 then MultipleUses
+      else if in_branch > 0 then
+        (match find_and_replace_axiom k replacement_fn branch with
+          Found branch' -> Found (NewDest (k', d, ty, branch', cont))
+        | other -> other)
+      else
+        (match find_and_replace_axiom k replacement_fn cont with
+          Found cont' -> Found (NewDest (k', d, ty, branch, cont'))
         | other -> other)
   | Add (x, y, r, body) ->
       (match find_and_replace_axiom k replacement_fn body with
@@ -403,6 +437,7 @@ let rec find_and_replace_invoke (k: var) (cmd: command)
           Found (x, a, fun r -> New (k', dec, branches, rebuild r))
       | other -> other)
   | Axiom (_, _, _) -> NotFound
+  | AxiomDest (_, _, _) -> NotFound
   | Jump (_, _) -> NotFound
   | Lit (n, v, body) ->
       (match find_and_replace_invoke k body with
@@ -422,6 +457,20 @@ let rec find_and_replace_invoke (k: var) (cmd: command)
         (match find_and_replace_invoke k cont with
           Found (x, a, rebuild) ->
             Found (x, a, fun r -> NewInt (k', v, branch, rebuild r))
+        | other -> other)
+  | NewDest (k', d, ty, branch, cont) ->
+      let in_branch = count_uses k branch in
+      let in_cont = count_uses k cont in
+      if in_branch > 0 && in_cont > 0 then MultipleUses
+      else if in_branch > 0 then
+        (match find_and_replace_invoke k branch with
+          Found (x, a, rebuild) ->
+            Found (x, a, fun r -> NewDest (k', d, ty, rebuild r, cont))
+        | other -> other)
+      else
+        (match find_and_replace_invoke k cont with
+          Found (x, a, rebuild) ->
+            Found (x, a, fun r -> NewDest (k', d, ty, branch, rebuild r))
         | other -> other)
   | Add (x, y, r, body) ->
       (match find_and_replace_invoke k body with
@@ -519,6 +568,14 @@ let rec reduce_cmd (cmd: command) : command =
       (match find_and_replace_axiom k (fun r -> subst_var v r branch') cont' with
         Found result -> result
       | _ -> NewInt (k, v, branch', cont'))
+
+  | NewDest (k, d, ty, branch, cont) ->
+      let branch' = reduce_cmd branch in
+      let cont' = reduce_cmd cont in
+      (* Try to inline: find AxiomDest(ty, r, k) and replace with branch'[d := r] *)
+      (match find_and_replace_axiom k (fun r -> subst_var d r branch') cont' with
+        Found result -> result
+      | _ -> NewDest (k, d, ty, branch', cont'))
         
   | New (k, dec, branches, cont) ->
       let branches' = List.map reduce_branch branches in
@@ -583,6 +640,8 @@ let rec reduce_cmd (cmd: command) : command =
       Jump (label, args)
   | Axiom (ty, v, k) ->
       Axiom (ty, v, k)
+  | AxiomDest (ty, v, k) ->
+      AxiomDest (ty, v, k)
   | Lit (n, v, body) ->
       Lit (n, v, reduce_cmd body)
   | Add (x, y, r, body) ->

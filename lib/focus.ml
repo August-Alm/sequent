@@ -809,6 +809,23 @@ module Transform = struct
                 let s' = transform_command ctx s (Sub.add x x' h) in
                 let r' = transform_command ctx r (Sub.add a a' h) in
                 Target.LetNewInt (x', a', r', s')
+            | CTy.Dest _ as dest_ty ->
+                (* Destination type - for ⟨μ+x.s | μ-a.r⟩ at dest(T), we need to 
+                  create a dest continuation. Use LetNewDest to handle this.
+                  Similar to LetNewInt but for destination types.
+                  
+                  For ⟨μ+x.s | μ-a.r⟩:
+                  - x is the continuation (Cns dest(T) in Core)
+                  - a is the value (Prd dest(T) in Core)
+                  - s runs with x available
+                  - r runs when x is invoked, with a bound to the received value
+                  
+                  So we create: new x = { a => r }; s  *)
+                let x' = Ident.fresh () in
+                let a' = Ident.fresh () in
+                let s' = transform_command ctx s (Sub.add x x' h) in
+                let r' = transform_command ctx r (Sub.add a a' h) in
+                Target.LetNewDest (x', a', dest_ty, r', s')
             | _ ->
                 (* Other external/unknown types - shouldn't happen after monomorphization *)
                 failwith (Printf.sprintf "Double-mu cut at unsupported type")))
@@ -937,14 +954,17 @@ module Collapse = struct
     | Target.LetInt (n, x, cont) -> FTm.Lit (n, x, collapse_command ctx parity cont)
     | Target.LetNewInt (k, v, branch, cont) -> 
         FTm.NewInt (k, v, collapse_command ctx parity branch, collapse_command ctx parity cont)
-    | Target.LetNewDest (cont_var, result_var, _dest_ty, branch, body) ->
-        (* For dest types: we inline the continuation.
-           The body ends with CutDest(value, cont_var).
-           We need to find that CutDest and replace it with branch[result_var := value]. *)
+    | Target.LetNewDest (cont_var, result_var, dest_ty, branch, body) ->
+        (* For dest types: we try to inline the continuation.
+           The body may end with CutDest(value, cont_var).
+           If found, we replace it with branch[result_var := value].
+           If not found, we generate NewDest to preserve the binding. *)
+        let inlined = ref false in
         let rec inline_cut_dest (cmd: Target.command) : Target.command =
           match cmd with
           | Target.CutDest (v, k, _ty) when Ident.equal k cont_var ->
               (* Found the cut - substitute result_var := v in branch *)
+              inlined := true;
               Target.rename (Sub.add result_var v Sub.empty) branch
           | Target.LetCtor (dec, c, args, x, cont) ->
               Target.LetCtor (dec, c, args, x, inline_cut_dest cont)
@@ -984,12 +1004,23 @@ module Collapse = struct
         and inline_branch (name, ty_vars, term_vars, cmd) =
           (name, ty_vars, term_vars, inline_cut_dest cmd)
         in
-        collapse_command ctx parity (inline_cut_dest body)
+        let body' = inline_cut_dest body in
+        if !inlined then
+          (* Inlining succeeded - collapse the result *)
+          collapse_command ctx parity body'
+        else
+          (* Inlining failed - generate NewDest to preserve binding *)
+          let inner_ty = match dest_ty with CTy.Dest t -> t | _ -> dest_ty in
+          FTm.NewDest (cont_var, result_var, focus_type inner_ty,
+            collapse_command ctx parity branch,
+            collapse_command ctx parity body')
     | Target.CutInt (x, k) -> FTm.Axiom (Int, x, k)
-    | Target.CutDest (_x, _k, _ty) ->
-        (* TODO: Dest cuts between two variables - need to determine how to handle.
-           This occurs when both lhs and rhs of a cut at dest type are variables. *)
-        failwith "CutDest collapse not yet implemented - need to trace where this comes from"
+    | Target.CutDest (x, k, ty) ->
+        (* Dest cut between two variables - pass dest x to dest consumer k 
+           ty is the full dest type (Dest inner_ty), we extract inner_ty for AxiomDest *)
+        (match ty with
+          CTy.Dest inner_ty -> FTm.AxiomDest (focus_type inner_ty, x, k)
+        | _ -> failwith "CutDest: expected Dest type")
     | Target.CutTyped _ -> failwith "Unexpected CutTyped -- type variable not eliminated by monomorphization"
     | Target.AdministrativeTyped _ -> failwith "Unexpected AdministrativeTyped -- type variable not eliminated by monomorphization"
     | Target.AdministrativeDest (x, s1, a, s2) ->
