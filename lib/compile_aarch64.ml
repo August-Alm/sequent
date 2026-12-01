@@ -805,7 +805,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     - symbol_location2(k_ctx, k) = code address *)
   | CNewInt { ctx=_; k; param; captured_ctx; remaining_ctx; branch_body; cont_body } ->
       (* Body runs in k :: remaining_ctx (like CNew) *)
-      let new_ctx = (k, Cns (Lin, Ext Int)) :: remaining_ctx in
+      let new_ctx = (k, cns (Ext Int)) :: remaining_ctx in
       let k_block_reg = symbol_location1 new_ctx k in  (* r1 = block pointer *)
       let k_code_reg = symbol_location2 new_ctx k in   (* r2 = code address *)
       (* Arg incoming at X4, matching CAxiom's convention *)
@@ -841,7 +841,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
      Like CNewInt but for dest(ty) type. *)
   | CNewDest { ctx=_; k; d; ty; captured_ctx; remaining_ctx; branch_body; cont_body } ->
       (* Body runs in k :: remaining_ctx (like CNew) *)
-      let new_ctx = (k, Cns (Lin, Dest ty)) :: remaining_ctx in
+      let new_ctx = (k, cns (Dest ty)) :: remaining_ctx in
       let k_block_reg = symbol_location1 new_ctx k in  (* r1 = block pointer *)
       let k_code_reg = symbol_location2 new_ctx k in   (* r2 = code address *)
       (* Arg incoming at X4, matching CAxiomDest's convention *)

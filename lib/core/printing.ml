@@ -92,9 +92,10 @@ let typ_to_string (t: typ) : string = pp_typ ~nested:false t
 (* ========================================================================= *)
 
 let pp_chiral_typ (ct: chiral_typ) : string =
+  let u = Use.pp (chiral_use ct) in
   match ct with
-    Prd (u, t) -> "prd[" ^ Use.pp u ^ "]" ^ "(" ^ pp_typ t ^ ")"
-  | Cns (u, t) -> "cns[" ^ Use.pp u ^ "]" ^ "(" ^ pp_typ t ^ ")"
+    Prd (_, t) -> "prd[" ^ u ^ "]" ^ "(" ^ pp_typ t ^ ")"
+  | Cns (_, t) -> "cns[" ^ u ^ "]" ^ "(" ^ pp_typ t ^ ")"
 
 (* ========================================================================= *)
 (* Term Printing                                                             *)

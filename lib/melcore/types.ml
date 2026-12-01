@@ -45,10 +45,7 @@ module MelcoreTypes = struct
       ; (b, Base MelcoreBase.Typ)
       ]
     ; existentials = []
-    ; argument_types =
-        [ MelcoreBase.mk_producer (Unr, TVar a)
-        ; MelcoreBase.mk_producer (Lin, TVar b)
-        ]
+    ; argument_types = [ prd (TVar a); prd (TVar b) ]
     ; main = Sgn (Prim.lack_sym, [TVar a; TVar b])
     ; original_index = 0
     }

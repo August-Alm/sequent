@@ -189,6 +189,48 @@ let run_test ?(trace=false) ?(print_asm=false) ~name ~expected (source: string) 
   | Error msg -> Printf.printf "FAIL ✗: %s\n" msg);
   print_newline ()
 
+let contains (s: string) (sub: string) : bool =
+  let n = String.length sub in
+  let rec go i =
+    i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
+  go 0
+
+(** The source must be rejected, at the latest by the Axil type-check,
+    with an error message that contains [expected]. *)
+let run_reject_test ~name ~expected (source: string) =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  print_endline "────────────────────────────────────────────────────────────────";
+  print_endline "Source:";
+  Printf.printf "%s\n\n" source;
+  let result =
+    let* (decs, defs) = Pipe.LangStage.to_melcore source in
+    let* (decs, typed_defs) = Pipe.MelcoreStage.type_check decs defs in
+    let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
+    let* (types_ctx, core_defs) = Pipe.MelcoreStage.encode decs norm_defs in
+    let* (types_ctx, core_defs) = Pipe.CoreStage.type_check types_ctx core_defs in
+    let* mono_result = Pipe.CoreStage.monomorphize types_ctx core_defs in
+    let* (focused_decs, focused_main, focused_defs) =
+      Pipe.CoreStage.focus types_ctx mono_result in
+    let (reduced_main, reduced_defs) =
+      Pipe.FocusedStage.reduce focused_main focused_defs in
+    let* _ = Pipe.FocusedStage.type_check focused_decs reduced_defs in
+    let* (axil_decs, _, axil_defs) =
+      Pipe.AxilStage.linearize focused_decs reduced_main reduced_defs in
+    let* _ = Pipe.AxilStage.type_check axil_decs axil_defs in
+    Ok ()
+  in
+  (match result with
+    Error msg when contains msg expected ->
+      Printf.printf "PASS ✓ (rejected: %s)\n" msg;
+      incr pass_count
+  | Error msg ->
+      Printf.printf "FAIL ✗ (expected an error containing \"%s\"): %s\n" expected msg
+  | Ok () ->
+      Printf.printf "FAIL ✗ (accepted, expected an error containing \"%s\")\n" expected);
+  print_newline ()
+
 (* ========================================================================= *)
 (* Test Cases                                                                *)
 (* ========================================================================= *)
@@ -1270,6 +1312,73 @@ let lookup(t: tree): int =
 
 let main: int =
   lookup(create(0)(3))
+    |};
+
+  (* Test 40: Destination filled twice *)
+  run_reject_test
+    ~name: "Reject: destination used twice"
+    ~expected: "used more than once"
+    {|
+let fill_twice(d: dest(int)): unit =
+  let _ = fill(d)(1) in
+  fill(d)(2)
+
+let main: int = 0
+    |};
+
+  (* Test 41: Destination dropped *)
+  run_reject_test
+    ~name: "Reject: destination never used"
+    ~expected: "never used"
+    {|
+let ignore(d: dest(int)): unit = ()
+
+let main: int = 0
+    |};
+
+  (* Test 42: Destination used in one branch only *)
+  run_reject_test
+    ~name: "Reject: destination not used on every path"
+    ~expected: "not on every path"
+    {|
+let fill_if(n: int)(d: dest(int)): unit =
+  ifz(n) then fill(d)(1) else ()
+
+let main: int = 0
+    |};
+
+  (* Test 43: Sub-destination dropped *)
+  run_reject_test
+    ~name: "Reject: sub-destination never used"
+    ~expected: "never used"
+    {|
+data pair: type where
+  { mkpair: int -> int -> pair
+  }
+
+let half(x: int)(d: dest(pair)): unit =
+  let (d1, d2) = d @ mkpair in
+  fill(d1)(x)
+
+let main: int = 0
+    |};
+
+  (* Test 44: Melcore cannot see this one, the Axil check does *)
+  run_reject_test
+    ~name: "Reject: destination duplicated by a polymorphic function"
+    ~expected: "usage violation"
+    {|
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
+
+let dup{a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
+
+let build(d: dest(int)): pair(dest(int))(dest(int)) = dup{dest(int)}(d)
+
+let main: int =
+  let r = update alloc{int}() with { (d) => build(d) } in
+  0
     |};
 
   (* Final Summary *)

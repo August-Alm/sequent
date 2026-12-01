@@ -307,6 +307,10 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
   | LinearOrderViolation { expected; got } ->
       "linear order violation: expected " ^ pp_var expected ^
       " at head of context, but got " ^ pp_var got
+  | UsageViolation { var; declared; uses } ->
+      "usage violation: " ^ pp_var var ^ " has usage " ^
+      Common.Uses.Use.pp declared ^ ", but substitute gives it usage " ^
+      Common.Uses.Use.pp uses
   | ContextNotEmpty remaining ->
       let pp_binding (v, ct) = pp_var v ^ " : " ^ pp_chiral_typ ~cfg ct in
       "context not empty after command: remaining bindings [" ^

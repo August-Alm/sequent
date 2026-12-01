@@ -47,7 +47,6 @@
 
 open Common.Identifiers
 open Common.Types
-open Types.CoreBase
 open Types.CoreTypes
 
 (* Re-export types from Mono_types *)
@@ -188,7 +187,7 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
               { name = dtor_name_for_inst codata_name idx
               ; quantified = []
               ; existentials = []
-              ; argument_types = [Prd (Lin, inst_typ); Cns (Lin, inst_typ)]  (* arg and continuation *)
+              ; argument_types = [prd inst_typ; cns inst_typ]  (* arg and continuation *)
               ; main = codata_typ
               ; original_index = idx
               }

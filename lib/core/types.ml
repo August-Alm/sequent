@@ -33,8 +33,7 @@ module CoreBase = struct
     let t1, t2 = strip_chirality ct1, strip_chirality ct2 in
     if not (typ_eq t1 t2) then false
     else match ct1, ct2 with
-      | Prd (u1, _), Prd (u2, _) -> Use.leq u1 u2  (* covariant: prd unr T ≤ prd lin T *)
-      | Cns (u1, _), Cns (u2, _) -> Use.leq u2 u1  (* contravariant: cns lin T ≤ cns unr T *)
+      | Prd (u1, _), Prd (u2, _) | Cns (u1, _), Cns (u2, _) -> Use.leq u1 u2
       | _ -> false  (* chirality mismatch *)
 end
 

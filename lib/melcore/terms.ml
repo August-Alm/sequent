@@ -433,6 +433,7 @@ type check_error =
   | NonExhaustive of { dec: sym; missing: sym list }
   | UnificationFailed of typ * typ
   | KindError of kind_error
+  | NonLinearUse of { var: var; uses: use }
 
 let ( let* ) = Result.bind
 
@@ -531,6 +532,54 @@ let expect_codata (ctx: tc_context) (sbs: subst) (t: typ)
       if dec.data_sort = Codata then Ok (dec, args)
       else Error (ExpectedCodata t')
   | _ -> Error (ExpectedCodata t')
+
+(* ========================================================================= *)
+(* Usage Checking                                                            *)
+(* ========================================================================= *)
+
+(** How often x is used by tm. Alternative branches must agree. The methods
+    of a `new` add up, because the object captures x once. *)
+let rec count_uses (x: var) (tm: typed_term) : use =
+  let go = count_uses x in
+  let sum = List.fold_left (fun u t -> Use.add u (go t)) Zero in
+  let under vars body =
+    if List.exists (Ident.equal x) vars then Zero else go body in
+  let clause (_, _, tm_vars, body) = under tm_vars body in
+  match tm with
+    TypedVar (y, _) -> if Ident.equal x y then Lin else Zero
+  | TypedInt _ | TypedSym _ | TypedAlloc _ -> Zero
+  | TypedAdd (t, u) | TypedSub (t, u) | TypedMul (t, u) | TypedDiv (t, u)
+  | TypedRem (t, u) | TypedApp (t, u, _) | TypedFill (t, u, _)
+  | TypedCompose (t, u, _) -> sum [t; u]
+  | TypedIns (t, _, _, _) | TypedAll (_, t, _) | TypedFinalize (t, _) -> go t
+  | TypedLam (y, _, body, _) -> under [y] body
+  | TypedLet (y, rhs, body, _) -> Use.add (go rhs) (under [y] body)
+  | TypedMatch (scrut, clauses, _) ->
+      let alternatives = match List.map clause clauses with
+          [] -> Zero
+        | u :: us -> List.fold_left Use.join u us
+      in
+      Use.add (go scrut) alternatives
+  | TypedNew (clauses, _) ->
+      List.fold_left (fun u c -> Use.add u (clause c)) Zero clauses
+  | TypedCtor (_, _, _, args, _) | TypedDtor (_, _, _, args, _) -> sum args
+  | TypedIfz (cond, thn, els, _) ->
+      Use.add (go cond) (Use.join (go thn) (go els))
+  | TypedUnfold (dvars, d, _, body, _) -> Use.add (go d) (under dvars body)
+  | TypedUpdate (t, dvar, u, _) -> Use.add (go t) (under [dvar] u)
+
+(** Each binding of destination type must be used exactly once in its scope.
+    The substitution is the one after checking the scope, so that binder
+    types are resolved. *)
+let check_linear (sbs: subst) (scope: typed_term) (bindings: (var * typ) list)
+    : (unit, check_error) result =
+  List.fold_left (fun acc (x, ty) ->
+    let* () = acc in
+    let uses = count_uses x scope in
+    if use_of_typ (apply_subst sbs ty) = Lin && uses <> Lin then
+      Error (NonLinearUse { var = x; uses })
+    else Ok ()
+  ) (Ok ()) bindings
 
 (* ========================================================================= *)
 (* Xtor Instantiation                                                        *)
@@ -701,8 +750,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
   | Lam (x, ann, body) ->
       let arg_ty =
         match ann with Some t -> t | None -> fresh_meta () in
-      let ctx' = extend_var ctx x (Unr, arg_ty) in
+      let ctx' = extend_var ctx x (prd arg_ty) in
       let* (body', body_ty, sbs) = infer ctx' sbs body in
+      let* () = check_linear sbs body' [(x, arg_ty)] in
       let fun_ty = Sgn (Common.Types.Prim.fun_sym, [arg_ty; body_ty]) in
       Ok (TypedLam (x, arg_ty, body', fun_ty), fun_ty, sbs)
 
@@ -714,8 +764,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
 
   | Let (x, rhs, body) ->
       let* (rhs', rhs_ty, sbs) = infer ctx sbs rhs in
-      let ctx' = extend_var ctx x (Unr, rhs_ty) in
+      let ctx' = extend_var ctx x (prd rhs_ty) in
       let* (body', body_ty, sbs) = infer ctx' sbs body in
+      let* () = check_linear sbs body' [(x, rhs_ty)] in
       Ok (TypedLet (x, rhs', body', body_ty), body_ty, sbs)
 
   | Match (scrut, branches) ->
@@ -799,7 +850,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
                 [] -> (inst_main, [])  (* No arguments - result is main *)
               | (_, arg0) :: rest -> (arg0, List.rev (List.map snd rest))
             in
-            let expected_term_types = (Unr, inst_main) :: List.map (fun t -> (Unr, t)) regular_args in
+            let expected_term_types = prd inst_main :: List.map prd regular_args in
             if List.length term_args <> List.length expected_term_types then
               Error (XtorArityMismatch
                 { xtor = xtor_name
@@ -847,9 +898,10 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
               ; expected = List.length inst_args
               ; got = List.length dvars })
           else
-            let bindings = List.map2 (fun v ty -> (v, (Lin, ty))) dvars dvar_tys in
+            let bindings = List.map2 (fun v ty -> (v, prd ty)) dvars dvar_tys in
             let ctx' = extend_vars ctx bindings in
             let* (body', body_ty, sbs) = infer ctx' sbs body in
+            let* () = check_linear sbs body' (List.combine dvars dvar_tys) in
             Ok (TypedUnfold (dvars, d', (dec_name, xtor_name, type_args), body', body_ty),
                 body_ty, sbs))
 
@@ -865,8 +917,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let a' = apply_subst sbs a in
       let b' = apply_subst sbs b in
       (* dvar has type b' *)
-      let ctx' = extend_var ctx dvar (Lin, b') in
+      let ctx' = extend_var ctx dvar (prd b') in
       let* (u', u_ty, sbs) = infer ctx' sbs u in
+      let* () = check_linear sbs u' [(dvar, b')] in
       let result_ty = lack_sgn a' u_ty in
       Ok (TypedUpdate (t', dvar, u', result_ty), result_ty, sbs)
 
@@ -899,8 +952,9 @@ and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
     Lam (x, None, body) ->
       (* Check lambda against function type *)
       let* (dom, cod) = expect_fun sbs expected in
-      let ctx' = extend_var ctx x (Unr, dom) in
+      let ctx' = extend_var ctx x (prd dom) in
       let* (body', _, sbs) = check ctx' sbs body cod in
+      let* () = check_linear sbs body' [(x, dom)] in
       let fun_ty = Sgn (Common.Types.Prim.fun_sym, [dom; cod]) in
       Ok (TypedLam (x, dom, body', fun_ty), fun_ty, sbs)
 
@@ -1045,7 +1099,9 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
               let ctx' = extend_vars ctx'
                 (List.combine tm_vars inst_args')
               in
-              let* (body', _, _branch_sbs) = check ctx' branch_sbs body refined_result_ty in
+              let* (body', _, branch_sbs) = check ctx' branch_sbs body refined_result_ty in
+              let* () = check_linear branch_sbs body'
+                (List.map2 (fun v (_, ty) -> (v, ty)) tm_vars inst_args') in
               (* After type-checking, convert local GADT metas back to their original TVars.
                 This ensures the typed term doesn't leak branch-local metavariables. *)
               let meta_to_tvar = List.fold_left (fun s (orig_var, meta_var) ->
@@ -1117,6 +1173,8 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 in
                 let ctx' = extend_vars ctx' (List.combine tm_vars param_types) in
                 let* (body', _, sbs) = check ctx' sbs body result_ty in
+                let* () = check_linear sbs body'
+                  (List.map2 (fun v (_, ty) -> (v, ty)) tm_vars param_types) in
                 let clause = (xtor_name, ty_vars, tm_vars, body') in
                 go sbs (clause :: acc) rest)
   in
@@ -1136,11 +1194,12 @@ let check_definition (ctx: tc_context) (def: term_def)
     : (typed_term_def, check_error) result =
   (* Add type parameters to context *)
   let ctx = extend_tyvars ctx def.type_params in
-  (* Add term parameters to context with default unrestricted usage *)
-  let ctx = extend_vars ctx (List.map (fun (v, t) -> (v, (Unr, t))) def.term_params) in
+  (* Add term parameters to context *)
+  let ctx = extend_vars ctx (List.map (fun (v, t) -> (v, prd t)) def.term_params) in
   (* Check body against declared return type *)
   let* (body', _, sbs) =
     check ctx Ident.emptytbl def.body def.return_type in
+  let* () = check_linear sbs body' def.term_params in
   (* Apply final substitution to resolve all meta-variables in types *)
   let body' = subst_type_in_typed_term sbs body' in
   Ok

@@ -416,7 +416,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             (* Check that term_vars have the expected types in context *)
             let* subs' =
               check_xtor_args ctx xtor_name inst_args term_vars subs in
-            let v_typ = Prd (Lin, inst_main) in
+            let v_typ = prd inst_main in
             check_command (extend ctx v v_typ) subs' body)
 
   (* switch v {...} -- dec is pre-instantiated *)
@@ -445,7 +445,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let* _ =
         check_branches ctx dec branches check_command subs
       in
-      let v_typ = Cns (Lin, Sgn (dec.name, dec.type_args)) in
+      let v_typ = cns (Sgn (dec.name, dec.type_args)) in
       check_command (extend ctx v v_typ) subs body
 
   (* invoke v m(xi's) -- dec is pre-instantiated *)
@@ -587,7 +587,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       (* Check branch with v : Prd Int *)
       let* _ = check_command (extend ctx v (Prd (Unr, int_ty))) subs branch_body in
       (* Check continuation with k : Cns Int *)
-      check_command (extend ctx k (Cns (Lin, int_ty))) subs cont
+      check_command (extend ctx k (cns int_ty)) subs cont
 
   (* new k = { d => s1 }; s2 - Dest consumer binding, k : Cns dest(ty) *)
   | NewDest (k, d, ty, branch_body, cont) ->
@@ -595,7 +595,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       (* Check branch with d : Prd (Lin) dest(ty) *)
       let* _ = check_command (extend ctx d (Prd (Lin, dest_ty))) subs branch_body in
       (* Check continuation with k : Cns dest(ty) *)
-      check_command (extend ctx k (Cns (Lin, dest_ty))) subs cont
+      check_command (extend ctx k (cns dest_ty)) subs cont
 
   (* ifz(v) { then; else } *)
   | Ifz (v, then_cmd, else_cmd) ->

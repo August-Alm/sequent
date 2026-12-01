@@ -5,6 +5,7 @@
 
 open Common.Identifiers
 open Common.External
+open Common.Uses
 open Types.AxilBase
 open Types.AxilTypes
 
@@ -218,6 +219,7 @@ type check_error =
   | ArityMismatch of { expected: int; got: int }
   | ExpectedSignature of typ
   | LinearOrderViolation of { expected: var; got: var }
+  | UsageViolation of { var: var; declared: use; uses: use }
   | ContextNotEmpty of (var * chiral_typ) list
 
 type 'a check_result = ('a, check_error) result
@@ -601,7 +603,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             let prefix_bindings = Ident.to_list captured_typed_ctx.term_vars in
             (* Verify types match xtor args *)
             let* subs' = check_bindings_against_types prefix_bindings inst_args subs in
-            let v_typ = Prd (Lin, inst_main) in
+            let v_typ = prd inst_main in
             (* Check body with v prepended to remaining_ctx *)
             let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
             check_command (prepend remaining_typed_ctx v v_typ) subs' body)
@@ -647,7 +649,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let* _ =
         check_methods captured_typed_ctx dec branches check_command subs
       in
-      let v_typ = Cns (Lin, Sgn (dec.name, dec.type_args)) in
+      let v_typ = cns (Sgn (dec.name, dec.type_args)) in
       (* Check body with v prepended to remaining_ctx only (not full ctx!) *)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
       check_command (prepend remaining_typed_ctx v v_typ) subs body
@@ -681,6 +683,17 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
     The only place where weakening, contraction, and exchange can occur.
     Creates a new ordered context Γ' with the substituted bindings for s. *)
   | Substitute (mapping, body) ->
+      (* Contraction must respect the usage of each binding. Weakening is
+         always allowed: an object shares a captured destination between
+         its methods, and a method that does not use it drops it. *)
+      let* () = List.fold_left (fun acc (v, ct) ->
+        let* () = acc in
+        let declared = chiral_use ct in
+        let uses = Use.of_count (List.length
+          (List.filter (fun (_, src) -> Ident.equal src v) mapping)) in
+        if uses = Zero || Use.leq declared uses then Ok ()
+        else Error (UsageViolation { var = v; declared; uses })
+      ) (Ok ()) (Ident.to_list ctx.term_vars) in
       (* Build new ordered context from the substitution mapping.
         Each (v', v) means: take type of v from current ctx, bind as v' in new ctx.
         The order of mapping determines the order of the new context. *)
@@ -844,7 +857,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let* _ = check_command branch_ctx subs branch in
       (* Continuation: k prepended to remaining_ctx *)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
-      check_command (prepend remaining_typed_ctx k (Cns (Lin, int_ty))) subs cont
+      check_command (prepend remaining_typed_ctx k (cns int_ty)) subs cont
 
   (* new_dest k = { d => branch }; cont
      Like NewInt but for dest(ty) type.
@@ -861,7 +874,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let* _ = check_command branch_ctx subs branch in
       (* Continuation: k prepended to remaining_ctx *)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
-      check_command (prepend remaining_typed_ctx k (Cns (Lin, dest_ty))) subs cont
+      check_command (prepend remaining_typed_ctx k (cns dest_ty)) subs cont
 
   (* ifz(v) { then; else } - doesn't consume v *)
   | Ifz (v, then_cmd, else_cmd) ->

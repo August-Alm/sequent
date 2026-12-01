@@ -551,5 +551,9 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       "unification failed: " ^ pp_typ ~cfg t1 ^ " ≠ " ^ pp_typ ~cfg t2
   | KindError ke ->
       "kind error: " ^ pp_kind_error ~cfg ke
+  | NonLinearUse { var; uses } ->
+      "destination " ^ pp_ident var ^ " must be used exactly once, but is " ^
+      (if uses = Common.Uses.Zero then "never used"
+       else "used more than once, or not on every path")
 
 let check_error_to_string = pp_check_error ~cfg:default_config

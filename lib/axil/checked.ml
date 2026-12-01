@@ -298,7 +298,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       in
       (* Use xtor.argument_types for consistency with Switch loading *)
       let args_bindings = List.map2 (fun v ct -> (v, ct)) captured_ctx xtor_info.argument_types in
-      let v_typ = Prd (Lin, Sgn (dec.name, dec.type_args)) in
+      let v_typ = prd (Sgn (dec.name, dec.type_args)) in
       (* Compute remaining context for body *)
       let remaining_typed_ctx = List.filter (fun (x, _) ->
         List.exists (fun r -> Common.Identifiers.Ident.equal x r) remaining_ctx
@@ -331,7 +331,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
         }
 
   | New { v; dec; captured_ctx; remaining_ctx; branches; body } ->
-      let k_typ = Cns (Lin, Sgn (dec.name, dec.type_args)) in
+      let k_typ = cns (Sgn (dec.name, dec.type_args)) in
       (* MOVE SEMANTICS:
         - captured_typed_ctx (bs): goes to closure, used by methods
         - remaining_typed_ctx (as): continues to body with k prepended
@@ -425,7 +425,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let remaining_typed_ctx = List.map (fun r ->
         (r, lookup_ctx_exn ctx r)
       ) remaining_ctx in
-      let k_ctx = (k, Cns (Lin, Ext Int)) :: remaining_typed_ctx in
+      let k_ctx = (k, cns (Ext Int)) :: remaining_typed_ctx in
       (* Branch: param at TAIL (like args in CNew methods), captured at HEAD *)
       let param_ctx = captured_typed_ctx @ [(param, Prd (Unr, Ext Int))] in
       CNewInt
@@ -446,7 +446,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let remaining_typed_ctx = List.map (fun r ->
         (r, lookup_ctx_exn ctx r)
       ) remaining_ctx in
-      let k_ctx = (k, Cns (Lin, Dest ty)) :: remaining_typed_ctx in
+      let k_ctx = (k, cns (Dest ty)) :: remaining_typed_ctx in
       (* Branch: d at TAIL (like args in CNew methods), captured at HEAD *)
       let d_ctx = captured_typed_ctx @ [(d, Prd (Lin, Dest ty))] in
       CNewDest

@@ -479,7 +479,7 @@ let rec infer_typ (ctx: context) (subs: subst) (tm: term)
           let* subs' = check_xtor_args ctx xtor_name inst_args term_args
             (fun c tm -> infer_typ c subs tm) subs in
           (* Ctor produces Prd (producer) of the result type *)
-          Ok (Prd (Lin, inst_main), subs'))
+          Ok (prd inst_main, subs'))
   | Dtor (dec, xtor_name, exist_ty_args, term_args) ->
       (* dec is already instantiated - just find the xtor and use its types directly *)
       (match find_xtor dec xtor_name with
@@ -494,35 +494,35 @@ let rec infer_typ (ctx: context) (subs: subst) (tm: term)
           let* subs' = check_xtor_args ctx xtor_name inst_args term_args
             (fun c tm -> infer_typ c subs tm) subs in
           (* Dtor produces Cns (consumer) of the result type *)
-          Ok (Cns (Lin, inst_main), subs'))
+          Ok (cns inst_main, subs'))
   | Match (dec, branches) ->
       (* dec is already instantiated with param_kinds = [] *)
       let* _ = check_branches ctx dec branches check_command subs in
       (* Match produces Cns (consumer) of the data type *)
-      Ok (Cns (Lin, Sgn (dec.name, dec.type_args)), subs)
+      Ok (cns (Sgn (dec.name, dec.type_args)), subs)
   | Comatch (dec, branches) ->
       (* dec is already instantiated with param_kinds = [] *)
       let* _ = check_branches ctx dec branches check_command subs in
       (* Comatch produces Prd (producer) of the codata type *)
-      Ok (Prd (Lin, Sgn (dec.name, dec.type_args)), subs)
+      Ok (prd (Sgn (dec.name, dec.type_args)), subs)
   | MuPrd (ty, x, cmd) ->
       (* μP binds x : Cns ty, produces Prd ty *)
-      let ctx' = extend ctx x (Cns (Lin, ty)) in
+      let ctx' = extend ctx x (cns ty) in
       let* _ = check_command ctx' subs cmd in
-      Ok (Prd (Lin, ty), subs)
+      Ok (prd ty, subs)
   | MuCns (ty, k, cmd) ->
       (* μC binds k : Prd ty, produces Cns ty *)
-      let ctx' = extend ctx k (Prd (Lin, ty)) in
+      let ctx' = extend ctx k (prd ty) in
       let* _ = check_command ctx' subs cmd in
-      Ok (Cns (Lin, ty), subs)
+      Ok (cns ty, subs)
   | NewForall (a, k, body_ty, cont, cmd) ->
       (* NewForall ~ comatch { instantiate[a: k](cont) => cmd }
         Binds type var a: k and term var cont: cns body_ty
         Produces Prd (Forall a k body_ty) *)
       let ctx' = extend_tyvar ctx a k in
-      let ctx'' = extend ctx' cont (Cns (Lin, body_ty)) in
+      let ctx'' = extend ctx' cont (cns body_ty) in
       let* _ = check_command ctx'' subs cmd in
-      Ok (Prd (Lin, Forall (a, k, body_ty)), subs)
+      Ok (prd (Forall (a, k, body_ty)), subs)
   | InstantiateDtor ty_arg ->
       (* instantiate destructor: given a type argument, consumes Forall
         We need a fresh meta for the quantified kind and body *)
@@ -531,7 +531,7 @@ let rec infer_typ (ctx: context) (subs: subst) (tm: term)
       let body = TMeta (Ident.fresh ()) in
       (* Substitute ty_arg for a in body *)
       let inst_body = apply_fresh_subst (Ident.add a ty_arg Ident.emptytbl) body in
-      Ok (Cns (Lin, Forall (a, k, inst_body)), subs)
+      Ok (cns (Forall (a, k, inst_body)), subs)
 
 (** Check a command under context and substitution *)
 and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_result =
