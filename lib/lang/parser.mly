@@ -86,7 +86,9 @@ expr:
   | KW_FUN ty_args = type_args tm_args = term_args DBLARROW body = expr
     { AST_Lam (ty_args, tm_args, body) }
   | KW_LET x = IDENT EQUAL t = expr KW_IN u = expr
-    { AST_Let (x, t, u) }
+    { AST_Let (x, None, t, u) }
+  | KW_LET x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
+    { AST_Let (x, Some ty, t, u) }
   | t1 = expr PLUS t2 = expr
     { AST_Add (t1, t2) }
   | t1 = expr MINUS t2 = expr

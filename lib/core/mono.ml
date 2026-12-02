@@ -272,9 +272,26 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
       
       (* Build list of inline For-codatas with their instantiations for lookup during transformation *)
       let inline_for_by_insts = Path.to_list inline_for_codatas |> List.map snd in
+
+      (* A higher-rank parameter gets the type of its For-codata *)
+      let transform_term_params forall_to_for (def: T.definition) =
+        List.map (fun (param_var, ct) ->
+          match Ident.find_opt param_var forall_to_for with
+            Some ((for_dec: dec), _insts, is_inline) ->
+              let for_typ = Sgn (for_dec.name, []) in
+              let param_typ =
+                if is_inline then Sgn (Prim.raise_sym, [for_typ]) else for_typ in
+              (param_var, chiral_map (fun _ -> param_typ) ct)
+          | None -> (param_var, ct)
+        ) def.term_params
+      in
+
+      (* A polymorphic definition that is never instantiated is unreachable *)
+      let live_defs = Path.to_list exe.defs |> List.filter (fun (path, (def: T.definition)) ->
+        def.type_params = [] || Path.find_opt path transformed_mono_infos <> None) in
       
       (* Transform all definitions using transformed_mono_infos *)
-      let* transformed_defs = traverse_result (Path.to_list exe.defs |> List.map (fun (path, def) ->
+      let* transformed_defs = traverse_result (live_defs |> List.map (fun (path, def) ->
         let forall_to_for = build_forall_to_for transformed_mono_infos def in
         let ctx: Mono_transform.transform_ctx = 
           { mono_infos = transformed_mono_infos
@@ -292,7 +309,8 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
         | None -> 
             (* Non-polymorphic definition: just transform calls *)
             let* body' = Mono_transform.transform_command ctx def.body in
-            Ok { def with body = body' }
+            Ok { def with body = body'
+                        ; term_params = transform_term_params forall_to_for def }
       )) in
       
       (* Also transform main (main is typically monomorphic) *)

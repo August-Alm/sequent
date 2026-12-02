@@ -46,8 +46,8 @@ type ast =
   | AST_Ins of ast * ast_typ
   (* (fun {a: k} x (y: a) => t)  *)
   | AST_Lam of type_args * term_args * ast
-  (* let x = t in u *)
-  | AST_Let of string * ast * ast
+  (* let x = t in u or let x: a = t in u *)
+  | AST_Let of string * (ast_typ option) * ast * ast
   (* match t with clauses *)
   | AST_Match of ast * (ast_clause list)
   (* new { clauses } *)
@@ -205,8 +205,11 @@ let rec ast_to_string (lvl: int) = function
     let ty_args_str = String.concat "" (List.map type_arg_to_string ty_args) in
     let tm_args_str = String.concat "" (List.map term_arg_to_string tm_args) in
     "fun " ^ ty_args_str ^ tm_args_str ^ " => " ^ ast_to_string lvl body
-  | AST_Let (x, t, u) ->
-    "let " ^ x ^ " = " ^ ast_to_string lvl t ^ " in" ^
+  | AST_Let (x, ty_opt, t, u) ->
+    let ty_str = match ty_opt with
+        None -> "" | Some ty -> ": " ^ typ_to_string ty
+    in
+    "let " ^ x ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
     ident lvl ^ ast_to_string lvl u
   | AST_Match (t, clauses) ->
     let clauses_str =

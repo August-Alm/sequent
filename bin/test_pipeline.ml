@@ -303,7 +303,7 @@ let main: int = ifz(5) then 1 else 2
     {|
 let main: int =
   let x = 4 in
-  let y = 6 in
+  let y: int = 6 in
   x + y
     |};
 
@@ -518,6 +518,8 @@ data enum: type where
 let map_mk_tuple{a}{b}(f: {c} c -> c)(x: a)(y: b): tuple(a)(b) =
   mk_tuple{a}{b}(f{a}(x))(f{b}(y))
 
+let twice(g: {c} c -> c)(x: int): int = g{int}(g{int}(x))
+
 let main: int =
   let f = fun{c}(z: c) => z in
   let t = map_mk_tuple{int}{enum}(f)(5)(B) in
@@ -525,7 +527,7 @@ let main: int =
   { mk_tuple{_}{_}(x)(y) =>
       match y with
       { A => 0
-      ; B => x
+      ; B => twice(fun{c}(w: c) => w)(x)
       }
   }
     |};
@@ -609,6 +611,8 @@ let length{a}{k: nat}(v: vec(a)(k)): int =
   { nil{_} => 0
   ; cons{_}{n}(x)(xs) => 1 + length{a}{n}(xs)
   }
+
+let never_used{a}{k: nat}(v: vec(a)(k)): vec(a)(k) = v
 
 let main: int =
   let v0 = cons{int}{zero}(0)(nil{int}) in
@@ -718,16 +722,20 @@ data vec: type -> nat -> type where
   }
 
 let replicate{a}{n: nat}(x: a)(k: single_nat(n)): vec(a)(n) =
+  let y = x in
   match k with
   { single_zero => nil{a}
-  ; single_succ{m}(k') => cons{a}{m}(x)(replicate{a}{m}(x)(k'))
+  ; single_succ{m}(k') => cons{a}{m}(y)(replicate{a}{m}(y)(k'))
   }
 
+--- The type of the match depends on n, so the let needs its annotation.
 let length{a}{n: nat}(v: vec(a)(n)): single_nat(n) =
-  match v with
-  { nil{_} => single_zero
-  ; cons{_}{m}(x)(xs) => single_succ{m}(length{a}{m}(xs))
-  }
+  let len: single_nat(n) =
+    match v with
+    { nil{_} => single_zero
+    ; cons{_}{m}(x)(xs) => single_succ{m}(length{a}{m}(xs))
+    } in
+  len
 
 --- Checking this compiles; note irrelevant match not needed.
 let head{a}{n: nat}(v: vec(a)(succ(n))): a =
@@ -2000,6 +2008,132 @@ let later(h: held): int =
   }
 
 let main: int = later(hold(alloc{int}())(7))
+    |};
+
+  (* Test 72: The hidden type of a package is only known inside the match *)
+  run_test
+    ~name: "Existential package"
+    ~expected: 5
+    {|
+data some: type where
+  { pack: {a} a -> (a -> int) -> some
+  }
+
+let use(p: some): int =
+  match p with
+  { pack{a}(v)(f) => f(v)
+  }
+
+let main: int = use(pack{int}(4)(fun(z: int) => z + 1))
+    |};
+
+  (* Test 73: So it cannot be the type of the match *)
+  run_reject_test
+    ~name: "Reject: pattern type variable escapes"
+    ~expected: "mentions type variable a, which is bound by a pattern"
+    {|
+data some: type where
+  { pack: {a} a -> (a -> int) -> some
+  }
+
+let leak(p: some): int =
+  let x = match p with { pack{a}(v)(f) => v } in
+  0
+
+let main: int = 0
+    |};
+
+  (* Test 74: A type variable of a pattern is not any type one likes *)
+  run_reject_test
+    ~name: "Reject: pattern type variable used as a known type"
+    ~expected: "unification failed: vec(a)('nat.zero) ≠ vec(a)(m)"
+    {|
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data vec: type -> nat -> type where
+  { nil: {a} vec(a)(zero)
+  ; cons: {a}{n: nat} a -> vec(a)(n) -> vec(a)(succ(n))
+  }
+
+let bad{a}{n: nat}(v: vec(a)(n)): vec(a)(zero) =
+  match v with
+  { nil{_} => nil{a}
+  ; cons{_}{m}(x)(xs) => xs
+  }
+
+let main: int = 0
+    |};
+
+  (* Test 75: What a pattern reveals about a type holds in its branch only *)
+  run_reject_test
+    ~name: "Reject: inferred type relies on a refinement"
+    ~expected: "relies on n = 'nat.zero"
+    {|
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data vec: type -> nat -> type where
+  { nil: {a} vec(a)(zero)
+  ; cons: {a}{n: nat} a -> vec(a)(n) -> vec(a)(succ(n))
+  }
+
+let f{a}{n: nat}(v: vec(a)(n)): int =
+  let w = match v with { nil{_} => v ; cons{_}{m}(x)(xs) => v } in
+  0
+
+let main: int = 0
+    |};
+
+  (* Test 76: Nothing says what the type of x is *)
+  run_reject_test
+    ~name: "Reject: type left unknown"
+    ~expected: "cannot infer type"
+    {|
+let f(n: int): int =
+  let id = fun x => x in
+  n
+
+let main: int = 0
+    |};
+
+  (* Test 77: An annotation has to be the type of a value *)
+  run_reject_test
+    ~name: "Reject: ill-kinded annotation"
+    ~expected: "kind mismatch in list: expected type"
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let f(n: int): int =
+  let g: list -> int = fun x => 0 in
+  n
+
+let main: int = 0
+    |};
+
+  (* Test 78: Reduce may not inline a binder that is also passed on *)
+  run_test
+    ~name: "Object and continuation invoked once and passed on"
+    ~expected: 23
+    {|
+code cell: type where
+  { get: cell -> int
+  }
+
+let read(c: cell): int = get(c)
+
+let f(n: int): int = 1 + (ifz(n) then 5 else f(n - 1))
+
+let main: int =
+  let c = new cell { get => 7 } in
+  get(c) + read(c) + f(3)
     |};
 
   (* Final Summary *)

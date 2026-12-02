@@ -35,8 +35,8 @@ type term =
   | Lam of var * (typ option) * term
   (* all {a: k} t *)
   | All of (var * typ) * term
-  (* let x = t in u *)
-  | Let of var * term * term
+  (* let x = t in u or let x: a = t in u *)
+  | Let of var * (typ option) * term * term
   (* match t with { branches } *)
   | Match of term * (branch list)
   (* new { branches } or new ty { branches }*)
@@ -127,11 +127,10 @@ let get_type (tm: typed_term) : typ =
   | TypedCompose (_, _, ty) -> ty
   | TypedFinalize (_, ty) -> ty
 
-(** Substitute type variables (Unbound) in all type annotations of a typed term.
-    Used for type-level beta reduction: (Λa. body){ty_arg} -> body[ty_arg/a] *)
-let rec subst_type_in_typed_term (sbs: subst) (tm: typed_term) : typed_term =
-  let go = subst_type_in_typed_term sbs in
-  let go_typ = apply_fresh_subst sbs in
+(** Apply f to every type annotation of a typed term *)
+let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
+  let go = map_types f in
+  let go_typ = f in
   let go_clause (xtor_name, ty_vars, tm_vars, body) =
     (xtor_name, ty_vars, tm_vars, go body)
   in
@@ -166,6 +165,11 @@ let rec subst_type_in_typed_term (sbs: subst) (tm: typed_term) : typed_term =
   | TypedUpdate (t, dvar, u, ty) -> TypedUpdate (go t, dvar, go u, go_typ ty)
   | TypedCompose (t, u, ty) -> TypedCompose (go t, go u, go_typ ty)
   | TypedFinalize (t, ty) -> TypedFinalize (go t, go_typ ty)
+
+(** Substitute type variables (Unbound) in all type annotations of a typed term.
+    Used for type-level beta reduction: (Λa. body){ty_arg} -> body[ty_arg/a] *)
+let subst_type_in_typed_term (sbs: subst) (tm: typed_term) : typed_term =
+  map_types (apply_fresh_subst sbs) tm
 
 (** Substitute a term variable with a typed term in a typed term.
     Used for term-level beta reduction: (λx. body) arg -> body[arg/x] *)
@@ -438,6 +442,9 @@ type check_error =
   | TypeArgArityMismatch of { xtor: sym; expected: int; got: int }
   | NonExhaustive of { dec: sym; missing: sym list }
   | UnificationFailed of typ * typ
+  | EscapingTypeVar of { var: var; typ: typ }
+  | RefinedTypeEscapes of { var: var; refined: typ; typ: typ }
+  | UnresolvedType of typ
   | KindError of kind_error
   | UsageMismatch of { var: var; declared: use; uses: use }
   | LinearField of { dec: sym; xtor: sym }
@@ -496,6 +503,30 @@ let rec metas_of (t: typ) : Ident.t list =
   | Dest a -> metas_of a
   | _ -> []
 
+(** Replace the solved meta-variables of a type, and only those *)
+let rec resolve_metas (sbs: subst) (t: typ) : typ =
+  let go = resolve_metas sbs in
+  match t with
+    TMeta m ->
+      (match Ident.find_opt m sbs with Some t' -> go t' | None -> t)
+  | Arrow (a, b) -> Arrow (go a, go b)
+  | Forall (x, k, body) -> Forall (x, go k, go body)
+  | Sgn (name, args) -> Sgn (name, List.map go args)
+  | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map go args)
+  | Dest a -> Dest (go a)
+  | _ -> t
+
+(** Does part occur in t? *)
+let rec contains (part: typ) (t: typ) : bool =
+  t = part ||
+  (match t with
+    Arrow (a, b) -> contains part a || contains part b
+  | Forall (_, k, body) -> contains part k || contains part body
+  | Sgn (_, args) | PromotedCtor (_, _, args) ->
+      List.exists (contains part) args
+  | Dest a -> contains part a
+  | _ -> false)
+
 (** Unify two types, returning updated substitution or error *)
 let unify_or_error
     (t1: typ) (t2: typ) (sbs: subst) : (subst, check_error) result =
@@ -508,17 +539,18 @@ let unify_or_error
 (* ========================================================================= *)
 
 (** Extract function domain and codomain, with polarity handling *)
-let expect_fun (sbs: subst) (t: typ) : (typ * typ, check_error) result =
+let expect_fun (sbs: subst) (t: typ)
+    : (typ * typ * subst, check_error) result =
   let t' = apply_subst sbs t in
   match t' with
     Sgn (s, [dom; cod]) when Path.equal s Common.Types.Prim.fun_sym ->
-      Ok (dom, cod) 
+      Ok (dom, cod, sbs)
   | TMeta _ ->
       (* Unify with fresh function type *)
       let a = fresh_meta () in
       let b = fresh_meta () in
       (match unify t' (fun_sgn a b) sbs with
-        Some _ -> Ok (a, b) | None -> Error (ExpectedFun t'))
+        Some sbs -> Ok (a, b, sbs) | None -> Error (ExpectedFun t'))
   | _ -> Error (ExpectedFun t')
 
 (** Extract forall binder and body, depolarizing the body *)
@@ -648,6 +680,12 @@ let check_ctor_instance (ctx: tc_context) (sbs: subst) (xtor: xtor)
   if usage_of ctx sbs result = Lin then Ok ()
   else check_instances ctx sbs (xtor.quantified @ xtor.existentials) type_args
 
+(** A type annotation has to be the type of a value *)
+let check_annotation (ctx: tc_context) (ty: typ)
+    : (unit, check_error) result =
+  Result.map_error (fun e -> KindError e)
+    (check_kind ctx.tyctx ty (Base Types.MelcoreBase.Typ))
+
 (** An unrestricted or erased data type may not have a field of linear type *)
 let check_declaration (ctx: tc_context) (dec: dec)
     : (unit, check_error) result =
@@ -663,34 +701,6 @@ let check_declaration (ctx: tc_context) (dec: dec)
 (* ========================================================================= *)
 (* Xtor Instantiation                                                        *)
 (* ========================================================================= *)
-
-(** Instantiate an xtor by substituting type arguments for quantified vars
-    and creating fresh metas for existentials.
-    
-    For construction: type_args should have same length as xtor.quantified.
-    For pattern matching: pass empty type_args to freshen quantified vars. *)
-let instantiate_xtor (xtor: xtor) (type_args: typ list)
-    : (Ident.t * typ) list * (use * typ) list * typ =
-  (* Build substitution for quantified vars *)
-  let quant_subst =
-    if type_args = [] && xtor.quantified <> [] then
-      (* Pattern matching mode: freshen quantified vars as metas *)
-      let _, subst = freshen_meta xtor.quantified in
-      subst
-    else
-      List.fold_left2 (fun s (v, _) arg -> Ident.add v arg s)
-        Ident.emptytbl xtor.quantified type_args
-  in
-  (* Freshen existentials *)
-  let fresh_exist, exist_subst = freshen_meta xtor.existentials in
-  (* Combine substitutions *)
-  let combined = Ident.join quant_subst exist_subst in
-  (* Apply to argument types and main *)
-  let inst_args = List.map (fun (u, t) ->
-    (u, apply_fresh_subst combined t)
-  ) xtor.argument_types in
-  let inst_main = apply_fresh_subst combined xtor.main in
-  (fresh_exist, inst_args, inst_main)
 
 (** Instantiate an xtor for destructor calls, where type_args includes
     both quantified and existential type arguments.
@@ -745,6 +755,52 @@ let instantiate_ctor (xtor: xtor) (type_args: typ list)
     ) xtor.argument_types in
     let inst_main = apply_fresh_subst exist_subst xtor.main in
     (inst_args, inst_main)
+
+(** Make the type parameters of a pattern rigid. params are the metas that
+    stand for the parameters of its xtor; ty_vars are the pattern's variables.
+    A parameter the matched type leaves open becomes a rigid variable (the
+    pattern's, or a fresh one if that is a wildcard or already bound). For a
+    determined one, the pattern's variable is another name for its type.
+    Returns context, substitution, pattern variables, rigid ones, names. *)
+let bind_pattern_tyvars (ctx: tc_context) (sbs: subst)
+    (params: (Ident.t * typ) list) (ty_vars: var list)
+    : (tc_context * subst * var list * var list * var list, check_error) result =
+  let is_param m = List.exists (fun (p, _) -> Ident.equal p m) params in
+  let pattern_vars =
+    if ty_vars = [] then List.map (fun _ -> None) params
+    else List.map Option.some ty_vars in
+  let* (ctx, sbs, vars, rigid, names) =
+    List.fold_left2 (fun acc (meta, kind) pattern_var ->
+      let* (ctx, sbs, vars, rigid, names) = acc in
+      let taken v =
+        Ident.name v = "_" || Ident.contains_key v ctx.tyctx.typ_vars in
+      match apply_subst sbs (TMeta meta), pattern_var with
+        TMeta m, _ when is_param m ->
+          let v = match pattern_var with
+              Some v when not (taken v) -> v
+            | _ -> Ident.mk (Ident.name m) in
+          Ok (extend_tyvar ctx v kind, Ident.add m (TVar v) sbs,
+              v :: vars, v :: rigid, names)
+      | _, None -> acc
+      | ty, Some v when taken v ->
+          let* sbs =
+            if Ident.name v = "_" then Ok sbs
+            else unify_or_error (TVar v) ty sbs in
+          Ok (extend_tyvar ctx v kind, sbs, v :: vars, rigid, names)
+      | ty, Some v ->
+          let sbs = if occurs v ty then sbs else Ident.add v ty sbs in
+          Ok (extend_tyvar ctx v kind, sbs, v :: vars, rigid, v :: names)
+    ) (Ok (ctx, sbs, [], [], [])) params pattern_vars
+  in
+  Ok (ctx, sbs, (if ty_vars = [] then [] else List.rev vars), rigid, names)
+
+(** The names a pattern gave to types are replaced by those types *)
+let resolve_names (sbs: subst) (names: var list) (tm: typed_term)
+    : typed_term =
+  if names = [] then tm
+  else
+    subst_type_in_typed_term (List.fold_left (fun s v ->
+      Ident.add v (apply_subst sbs (TVar v)) s) Ident.emptytbl names) tm
 
 (* ========================================================================= *)
 (* Bidirectional Type Inference                                              *)
@@ -808,7 +864,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
 
   | App (f, arg) ->
       let* (f', f_ty, sbs) = infer ctx sbs f in
-      let* (dom, cod) = expect_fun sbs f_ty in
+      let* (dom, cod, sbs) = expect_fun sbs f_ty in
       let* (arg', _, sbs) = check ctx sbs arg dom in
       Ok (TypedApp (f', arg', cod), cod, sbs)
 
@@ -828,8 +884,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       Ok (TypedIns (t', ty_arg, k, result_ty), result_ty, sbs)
 
   | Lam (x, ann, body) ->
-      let arg_ty =
-        match ann with Some t -> t | None -> fresh_meta () in
+      let* arg_ty = match ann with
+          Some t -> let* () = check_annotation ctx t in Ok t
+        | None -> Ok (fresh_meta ()) in
       let ctx' = extend_var ctx x (prd arg_ty) in
       let* (body', body_ty, sbs) = infer ctx' sbs body in
       let* () = check_usage ctx sbs body' [(x, arg_ty)] in
@@ -842,8 +899,8 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let all_ty = Forall (x, k, body_ty) in
       Ok (TypedAll ((x, k), body', all_ty), all_ty, sbs)
 
-  | Let (x, rhs, body) ->
-      let* (rhs', rhs_ty, sbs) = infer ctx sbs rhs in
+  | Let (x, ann, rhs, body) ->
+      let* (rhs', rhs_ty, sbs) = infer_bound ctx sbs ann rhs in
       let ctx' = extend_var ctx x (prd rhs_ty) in
       let* (body', body_ty, sbs) = infer ctx' sbs body in
       let* () = check_usage ctx sbs body' [(x, rhs_ty)] in
@@ -867,7 +924,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       Ok (TypedMatch (scrut', typed_branches, result_ty), result_ty, sbs)
 
   | New (ann, branches) ->
-      let result_ty = match ann with Some t -> t | None -> fresh_meta () in
+      let* result_ty = match ann with
+          Some t -> let* () = check_annotation ctx t in Ok t
+        | None -> Ok (fresh_meta ()) in
       let* (dec, type_args) = expect_codata ctx sbs result_ty in
       let* (typed_branches, sbs) =
         infer_new_branches ctx sbs dec type_args branches
@@ -919,13 +978,13 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
               ; got = List.length type_args })
           else
             (* For destructors:
-               Surface: dtor: {qi's}{ei's} main -> argN -> ... -> arg0
-               Domain:  argument_types = [arg0; ...; argN], main = "this" type
-               AST:     Dtor(_, _, [qi's; ei's], [this; tN; ...; t1]) : arg0
+              Surface: dtor: {qi's}{ei's} main -> argN -> ... -> arg0
+              Domain:  argument_types = [arg0; ...; argN], main = "this" type
+              AST:     Dtor(_, _, [qi's; ei's], [this; tN; ...; t1]) : arg0
                
-               So term_args = [this; tN; ...; t1]
-               Expected types = [main; argN; ...; arg1] = main :: (reverse (tail argument_types))
-               Result type = arg0 = head of argument_types *)
+              So term_args = [this; tN; ...; t1]
+              Expected types = [main; argN; ...; arg1] = main :: (reverse (tail argument_types))
+              Result type = arg0 = head of argument_types *)
             let inst_args, inst_main = instantiate_dtor xtor type_args in
             (* A method is checked with its own type parameters unrestricted *)
             let* () = check_instances ctx sbs xtor.existentials
@@ -963,35 +1022,16 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       Ok (TypedFill (d', t', result_ty), result_ty, sbs)
 
   (* let (dj) = d @ ctor{ai} in body : c 
-     where d:[1] dest(c), ctor{ai}(bj): c, and dj:[1] dest(bj) *)
-  | Unfold (dvars, d, (dec_name, xtor_name, type_args), body) ->
-      let* dec = lookup_dec ctx dec_name in
-      (match find_xtor dec xtor_name with
-        None -> Error (UnboundXtor (dec_name, xtor_name))
-      | Some xtor ->
-          (* Instantiate the constructor to get argument types and main type *)
-          let inst_args, inst_main = instantiate_ctor xtor type_args in
-          let* () = check_ctor_instance ctx sbs xtor type_args inst_main in
-          (* d should have type dest(main) *)
-          let d_ty = Dest inst_main in
-          let* (d', _, sbs) = check ctx sbs d d_ty in
-          (* Each dvar in dvars gets type dest(arg_ty) *)
-          let dvar_tys = List.map (fun (_, arg_ty) -> Dest arg_ty) inst_args in
-          if List.length dvars <> List.length dvar_tys then
-            Error (XtorArityMismatch
-              { xtor = xtor_name
-              ; expected = List.length inst_args
-              ; got = List.length dvars })
-          else
-            let bindings = List.map2 (fun v ty -> (v, prd ty)) dvars dvar_tys in
-            let ctx' = extend_vars ctx bindings in
-            let* (body', body_ty, sbs) = infer ctx' sbs body in
-            let* () = check_usage ctx sbs body' (List.combine dvars dvar_tys) in
-            Ok (TypedUnfold (dvars, d', (dec_name, xtor_name, type_args), body', body_ty),
-                body_ty, sbs))
+    where d:[1] dest(c), ctor{ai}(bj): c, and dj:[1] dest(bj) *)
+  | Unfold (dvars, d, ctor, body) ->
+      let* (d', bindings, sbs) = infer_unfold ctx sbs dvars d ctor in
+      let ctx' = extend_vars ctx (List.map (fun (v, ty) -> (v, prd ty)) bindings) in
+      let* (body', body_ty, sbs) = infer ctx' sbs body in
+      let* () = check_usage ctx sbs body' bindings in
+      Ok (TypedUnfold (dvars, d', ctor, body', body_ty), body_ty, sbs)
 
   (* update t with { (d) => u } : [1] lack(a)(c)
-     where t:[1] lack(a)(b), d:[1] b, u:[1] c *)
+    where t:[1] lack(a)(b), d:[1] b, u:[1] c *)
   | Update (t, dvar, u) ->
       (* t has type lack(a)(b) for some a, b *)
       let a = fresh_meta () in
@@ -1030,18 +1070,67 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let result_type = apply_subst sbs a in
       Ok (TypedFinalize (t', result_type), result_type, sbs)
 
+(** The bound term of a let, checked against its annotation if it has one *)
+and infer_bound (ctx: tc_context) (sbs: subst) (ann: typ option) (rhs: term)
+    : (typed_term * typ * subst, check_error) result =
+  match ann with
+    None -> infer ctx sbs rhs
+  | Some ty ->
+      let* () = check_annotation ctx ty in
+      check ctx sbs rhs ty
+
+(** The destination of an unfold and the destinations it binds *)
+and infer_unfold (ctx: tc_context) (sbs: subst) (dvars: var list) (d: term)
+    ((dec_name, xtor_name, type_args): sym * sym * typ list)
+    : (typed_term * (var * typ) list * subst, check_error) result =
+  let* dec = lookup_dec ctx dec_name in
+  match find_xtor dec xtor_name with
+    None -> Error (UnboundXtor (dec_name, xtor_name))
+  | Some xtor ->
+      let inst_args, inst_main = instantiate_ctor xtor type_args in
+      let* () = check_ctor_instance ctx sbs xtor type_args inst_main in
+      let* (d', _, sbs) = check ctx sbs d (Dest inst_main) in
+      if List.length dvars <> List.length inst_args then
+        Error (XtorArityMismatch
+          { xtor = xtor_name
+          ; expected = List.length inst_args
+          ; got = List.length dvars })
+      else
+        Ok (d', List.map2 (fun v (_, ty) -> (v, Dest ty)) dvars inst_args, sbs)
+
 (** Check a term against an expected type *)
 and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
     : (typed_term * typ * subst, check_error) result =
   match tm with
     Lam (x, None, body) ->
       (* Check lambda against function type *)
-      let* (dom, cod) = expect_fun sbs expected in
+      let* (dom, cod, sbs) = expect_fun sbs expected in
       let ctx' = extend_var ctx x (prd dom) in
       let* (body', _, sbs) = check ctx' sbs body cod in
       let* () = check_usage ctx sbs body' [(x, dom)] in
       let fun_ty = Sgn (Common.Types.Prim.fun_sym, [dom; cod]) in
       Ok (TypedLam (x, dom, body', fun_ty), fun_ty, sbs)
+
+  (* The expected type is the one of the body *)
+  | Let (x, ann, rhs, body) ->
+      let* (rhs', rhs_ty, sbs) = infer_bound ctx sbs ann rhs in
+      let ctx' = extend_var ctx x (prd rhs_ty) in
+      let* (body', _, sbs) = check ctx' sbs body expected in
+      let* () = check_usage ctx sbs body' [(x, rhs_ty)] in
+      Ok (TypedLet (x, rhs', body', expected), expected, sbs)
+
+  | Ifz (cond, then_branch, else_branch) ->
+      let* (cond', _, sbs) = check ctx sbs cond (Ext Int) in
+      let* (then', _, sbs) = check ctx sbs then_branch expected in
+      let* (else', _, sbs) = check ctx sbs else_branch expected in
+      Ok (TypedIfz (cond', then', else', expected), expected, sbs)
+
+  | Unfold (dvars, d, ctor, body) ->
+      let* (d', bindings, sbs) = infer_unfold ctx sbs dvars d ctor in
+      let ctx' = extend_vars ctx (List.map (fun (v, ty) -> (v, prd ty)) bindings) in
+      let* (body', _, sbs) = check ctx' sbs body expected in
+      let* () = check_usage ctx sbs body' bindings in
+      Ok (TypedUnfold (dvars, d', ctor, body', expected), expected, sbs)
 
   | Match (scrut, branches) ->
       let* (scrut', scrut_ty, sbs) = infer ctx sbs scrut in
@@ -1116,6 +1205,12 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 ; expected = List.length xtor.argument_types
                 ; got = List.length tm_vars })
             else
+              (* The unknowns a branch could solve for the code around it *)
+              let outer_metas = List.concat_map (fun ty ->
+                metas_of (apply_subst sbs ty)
+              ) (result_ty :: type_args @
+                 List.map (fun (_, (_, ty)) -> ty) (Ident.to_list ctx.term_vars))
+              in
               (* For GADT refinement: convert rigid type variables in scrutinee type to
                 fresh metas, so they can be unified with constructor result types.
                 This enables patterns like nil: vec(a)(zero) to refine k to zero when
@@ -1129,53 +1224,36 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                   | other -> (metas, other :: args)
                 ) type_args ([], [])
               in
-              
-              (* For pattern matching, we freshen all type params rather than
-                substituting with known types. Pass [] to trigger freshening. *)
-              let fresh_exist, inst_args, inst_main = instantiate_xtor xtor [] in
+
+              (* The type parameters of the xtor start out as metas *)
+              let (params, param_sbs) =
+                freshen_meta (xtor.quantified @ xtor.existentials) in
+              let inst_args = List.map
+                (chiral_map (apply_fresh_subst param_sbs)) xtor.argument_types in
+              let inst_main = apply_fresh_subst param_sbs xtor.main in
 
               (* Unify the xtor's main type with the scrutinee type (using metas).
-                This determines what the quantified vars should be.
                 For GADT: nil's main is vec(?a)(zero), unified with vec(?a')(?k')
                 produces ?k' = zero, enabling type refinement. *)
               let* branch_sbs = unify_or_error inst_main (Sgn (dec.name, meta_type_args)) sbs in
-              (* Apply substitution to get instantiated argument types *)
+
+              (* A variable the pattern says nothing about stays rigid; one
+                it refines stands for its meta in this branch only. *)
+              let* (branch_sbs, refined) = List.fold_left (fun acc (orig, meta) ->
+                let* (s, refined) = acc in
+                match apply_subst s (TMeta meta) with
+                  TMeta m -> Ok (Ident.add m (TVar orig) s, refined)
+                | TVar v when Ident.equal v orig -> Ok (s, refined)
+                | ty when occurs orig ty ->
+                    Error (UnificationFailed (TVar orig, ty))
+                | _ -> Ok (Ident.add orig (TMeta meta) s, (orig, meta) :: refined)
+              ) (Ok (branch_sbs, [])) fresh_metas in
+
+              let* (ctx', branch_sbs, ty_vars, rigid, names) =
+                bind_pattern_tyvars ctx branch_sbs params ty_vars in
               let inst_args' = List.map (chiral_map (apply_subst branch_sbs)) inst_args in
               
-              (* Build type bindings for pattern type vars:
-                - Quantified vars: bind to the original declaration params 
-                  (which get unified with scrutinee type args)
-                - Existential vars: bind to fresh metas *)
-              let n_quant = List.length xtor.quantified in
-              let quant_tyvars = List.filteri (fun i _ -> i < n_quant) ty_vars in
-              let exist_tyvars = List.filteri (fun i _ -> i >= n_quant) ty_vars in
-              
-              (* Quantified type vars get their kinds from the xtor *)
-              let quant_bindings = List.map2 (fun v (_, k) -> (v, k)) 
-                quant_tyvars xtor.quantified in
-              (* Existential type vars also get kinds, but their types are fresh metas *)
-              let exist_bindings = List.map2 (fun v (_, k) -> (v, k))
-                exist_tyvars xtor.existentials in
-              
-              let ctx' = extend_tyvars ctx (quant_bindings @ exist_bindings) in
-              
-              (* Add substitutions mapping pattern exist vars to fresh metas *)
-              let branch_sbs = List.fold_left2 (fun s pattern_var (fresh_var, _) ->
-                Ident.add pattern_var (TVar fresh_var) s
-              ) branch_sbs exist_tyvars fresh_exist in
-              
-              (* For GADT refinement: add mappings from original rigid type vars
-                to their refined metas, so the branch body sees the refinement.
-                This is local to this branch and doesn't escape. *)
-              let branch_sbs = List.fold_left (fun s (orig_var, meta_var) ->
-                Ident.add orig_var (TMeta meta_var) s
-              ) branch_sbs fresh_metas in
-              
-              (* Convert refinable TVars in result_ty to their corresponding metas.
-                This is crucial for GADT refinement: result_ty may contain TVar n,
-                and branch_sbs has n → TMeta ?m with ?m = zero. But apply_subst
-                doesn't substitute TVars, only TMetas. So we use apply_fresh_subst
-                to convert vec(a)(TVar n) → vec(a)(TMeta ?m). *)
+              (* Convert refinable TVars in result_ty to their corresponding metas *)
               let tvar_to_meta = List.fold_left (fun s (orig_var, meta_var) ->
                 Ident.add orig_var (TMeta meta_var) s
               ) Ident.emptytbl fresh_metas in
@@ -1192,19 +1270,37 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
               let meta_to_tvar = List.fold_left (fun s (orig_var, meta_var) ->
                 Ident.add meta_var (TVar orig_var) s
               ) Ident.emptytbl fresh_metas in
-              let body' = subst_type_in_typed_term meta_to_tvar body' in
+              let body' = subst_type_in_typed_term meta_to_tvar
+                (resolve_names branch_sbs names body') in
               let clause = (xtor_name, ty_vars, tm_vars, body') in
-              (* GADT refinements stay in this branch, but a meta of the result
-                 type that the branch solved stays solved for the other branches *)
-              let scrut_metas = List.concat_map (fun t ->
-                metas_of (apply_subst sbs t)) type_args in
-              let sbs = List.fold_left (fun s m ->
-                if List.exists (Ident.equal m) scrut_metas then s
-                else match apply_subst branch_sbs (TMeta m) with
-                    TMeta m' when Ident.equal m m' -> s
-                  | solution ->
-                      Ident.add m (apply_fresh_subst meta_to_tvar solution) s
-              ) sbs (metas_of (apply_subst sbs result_ty)) in
+
+              (* What the branch found out about the code around it must
+                make sense there: no variable of the pattern, and nothing
+                that only holds because of the refinement. *)
+              let* () = List.fold_left (fun acc m ->
+                let* () = acc in
+                match apply_subst branch_sbs (TMeta m) with
+                  TMeta m' when Ident.equal m m' -> Ok ()
+                | ty ->
+                    let image (_, meta) = apply_subst branch_sbs (TMeta meta) in
+                    match List.find_opt (fun v -> occurs v ty) rigid,
+                          List.find_opt (fun r -> contains (image r) ty) refined
+                    with
+                      Some v, _ -> Error (EscapingTypeVar { var = v; typ = ty })
+                    | None, Some ((orig, _) as r) ->
+                        Error (RefinedTypeEscapes
+                          { var = orig; refined = image r; typ = ty })
+                    | None, None -> Ok ()
+              ) (Ok ()) outer_metas in
+
+              (* The refinement and the names of the pattern stay in this
+                branch; everything else it solved stays solved. *)
+              let local =
+                List.map fst refined @ List.map snd refined @ names in
+              let sbs = List.fold_left (fun s (k, ty) ->
+                if Ident.contains_key k s || List.exists (Ident.equal k) local
+                then s else Ident.add k ty s
+              ) sbs (Ident.to_list branch_sbs) in
               go sbs (clause :: acc) rest)
   in
   go sbs [] branches
@@ -1233,12 +1329,18 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 ; got = List.length ty_vars
                 })
             else
-              (* Instantiate xtor with fresh metas for quantified vars *)
-              let fresh_exist, inst_args, inst_main = instantiate_xtor xtor [] in
+              (* The type parameters of the xtor start out as metas *)
+              let (params, param_sbs) =
+                freshen_meta (xtor.quantified @ xtor.existentials) in
+              let inst_args = List.map
+                (chiral_map (apply_fresh_subst param_sbs)) xtor.argument_types in
+              let inst_main = apply_fresh_subst param_sbs xtor.main in
               (* Unify main type with the codata type being constructed.
                 This determines what the quantified vars should be.
                 For foldable: fold's main is foldable(?d), unified with foldable(e) → ?d=e *)
               let* sbs = unify_or_error inst_main (Sgn (dec.name, type_args)) sbs in
+              let* (ctx', sbs, ty_vars, _, names) =
+                bind_pattern_tyvars ctx sbs params ty_vars in
               let inst_args' = List.map (chiral_map (apply_subst sbs)) inst_args in
               
               (* For codata destructors:
@@ -1257,20 +1359,12 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                   ; got = List.length tm_vars
                   })
               else
-                (* If ty_vars are provided, bind them to quantified + existential params *)
-                let all_type_params = xtor.quantified @ xtor.existentials in
-                let ctx' = if ty_vars <> [] then
-                  extend_tyvars ctx
-                    (List.map2 (fun v (_, k) -> (v, k)) ty_vars all_type_params)
-                else 
-                  (* Also bind the fresh existentials in context *)
-                  extend_tyvars ctx fresh_exist
-                in
                 let ctx' = extend_vars ctx' (List.combine tm_vars param_types) in
                 let* (body', _, sbs) = check ctx' sbs body result_ty in
                 let* () = check_usage ctx sbs body'
                   (List.map2 (fun v (_, ty) -> (v, ty)) tm_vars param_types) in
-                let clause = (xtor_name, ty_vars, tm_vars, body') in
+                let clause =
+                  (xtor_name, ty_vars, tm_vars, resolve_names sbs names body') in
                 go sbs (clause :: acc) rest)
   in
   go sbs [] branches
@@ -1289,14 +1383,23 @@ let check_definition (ctx: tc_context) (def: term_def)
     : (typed_term_def, check_error) result =
   (* Add type parameters to context *)
   let ctx = extend_tyvars ctx def.type_params in
+  let* () = List.fold_left (fun acc ty ->
+    let* () = acc in check_annotation ctx ty
+  ) (Ok ()) (List.map snd def.term_params @ [def.return_type]) in
   (* Add term parameters to context *)
   let ctx = extend_vars ctx (List.map (fun (v, t) -> (v, prd t)) def.term_params) in
   (* Check body against declared return type *)
   let* (body', _, sbs) =
     check ctx Ident.emptytbl def.body def.return_type in
   let* () = check_usage ctx sbs body' def.term_params in
-  (* Apply final substitution to resolve all meta-variables in types *)
-  let body' = subst_type_in_typed_term sbs body' in
+  (* Every type has to be known by now *)
+  let unresolved = ref None in
+  let body' = map_types (fun ty ->
+    let ty = resolve_metas sbs ty in
+    if !unresolved = None && metas_of ty <> [] then unresolved := Some ty;
+    ty) body' in
+  let* () = match !unresolved with
+      Some ty -> Error (UnresolvedType ty) | None -> Ok () in
   Ok
     { name = def.name
     ; type_params = def.type_params

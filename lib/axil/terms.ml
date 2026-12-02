@@ -473,8 +473,9 @@ let check_branch_common
         (* Unify xtor's result type with scrutinee type to learn GADT constraints *)
         let branch_subs = match unify xtor.main scrutinee_ty Ident.emptytbl with
             Some gadt_subs ->
+              (* One that subs already implies would make it cyclic *)
               List.fold_left (fun acc (k, v) ->
-                Ident.add k v acc
+                if occurs k (apply_subst acc v) then acc else Ident.add k v acc
               ) subs (Ident.to_list gadt_subs)
           | None -> subs
         in

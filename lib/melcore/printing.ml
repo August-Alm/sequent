@@ -222,8 +222,11 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
       let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg k else "" in
       "fun " ^ braces (pp_ident x ^ k_str) ^ " => " ^ pp_term ~cfg ~lvl body
   
-  | Let (x, t, u) ->
-      "let " ^ pp_ident x ^ " = " ^ pp_term ~cfg ~lvl t ^ " in" ^
+  | Let (x, ty_opt, t, u) ->
+      let ty_str = match ty_opt with
+          None -> "" | Some ty -> ": " ^ pp_typ ~cfg ty
+      in
+      "let " ^ pp_ident x ^ ty_str ^ " = " ^ pp_term ~cfg ~lvl t ^ " in" ^
       indent lvl ^ pp_term ~cfg ~lvl u
   
   | Match (t, branches) ->
@@ -549,6 +552,16 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       ": missing " ^ String.concat ", " (List.map pp_path missing)
   | UnificationFailed (t1, t2) ->
       "unification failed: " ^ pp_typ ~cfg t1 ^ " ≠ " ^ pp_typ ~cfg t2
+  | EscapingTypeVar { var; typ } ->
+      "inferred type " ^ pp_typ ~cfg typ ^ " mentions type variable " ^
+      pp_ident var ^ ", which is bound by a pattern and unknown outside \
+      its branch; add a type annotation"
+  | RefinedTypeEscapes { var; refined; typ } ->
+      "inferred type " ^ pp_typ ~cfg typ ^ " relies on " ^ pp_ident var ^
+      " = " ^ pp_typ ~cfg refined ^ ", which only holds in one branch of a \
+      match; add a type annotation"
+  | UnresolvedType t ->
+      "cannot infer type " ^ pp_typ ~cfg t ^ "; add a type annotation"
   | KindError ke ->
       "kind error: " ^ pp_kind_error ~cfg ke
   | UsageMismatch { var; declared = Common.Uses.Era; _ } ->

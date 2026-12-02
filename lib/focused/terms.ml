@@ -318,9 +318,10 @@ let check_branch
           We merge the GADT refinements with subs afterward. *)
         let branch_subs = match unify xtor.main scrutinee_ty Ident.emptytbl with
             Some gadt_subs ->
-              (* Merge: GADT refinements override incoming subs for TMetas we care about *)
+              (* Merge: GADT refinements override incoming subs for TMetas we care about.
+                One that subs already implies would make it cyclic. *)
               List.fold_left (fun acc (k, v) ->
-                Ident.add k v acc
+                if occurs k (apply_subst acc v) then acc else Ident.add k v acc
               ) subs (Ident.to_list gadt_subs)
           | None -> 
               subs  (* If unification fails, continue with original subs *)

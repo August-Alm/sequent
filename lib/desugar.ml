@@ -508,11 +508,12 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       in
       process_ty_args ctx ty_args
   
-  | AST_Let (x, t, u) ->
+  | AST_Let (x, ty_opt, t, u) ->
       let t' = term_of_ast ctx t in
+      let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
       let x_id = Ident.mk x in
       let ctx' = add_term_var ctx x x_id in
-      Trm.Let (x_id, t', term_of_ast ctx' u)
+      Trm.Let (x_id, ty_opt', t', term_of_ast ctx' u)
   
   | AST_Match (t, clauses) ->
       let t' = term_of_ast ctx t in

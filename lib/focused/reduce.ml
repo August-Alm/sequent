@@ -566,7 +566,7 @@ let rec reduce_cmd (cmd: command) : command =
       let cont' = reduce_cmd cont in
       (* Try to inline: find Axiom(ty, r, k) and replace with branch'[v := r] *)
       (match find_and_replace_axiom k (fun r -> subst_var v r branch') cont' with
-        Found result -> result
+        Found result when count_uses k result = 0 -> result
       | _ -> NewInt (k, v, branch', cont'))
 
   | NewDest (k, d, ty, branch, cont) ->
@@ -574,7 +574,7 @@ let rec reduce_cmd (cmd: command) : command =
       let cont' = reduce_cmd cont in
       (* Try to inline: find AxiomDest(ty, r, k) and replace with branch'[d := r] *)
       (match find_and_replace_axiom k (fun r -> subst_var d r branch') cont' with
-        Found result -> result
+        Found result when count_uses k result = 0 -> result
       | _ -> NewDest (k, d, ty, branch', cont'))
         
   | New (k, dec, branches, cont) ->
@@ -598,8 +598,10 @@ let rec reduce_cmd (cmd: command) : command =
                 Some (_, _ty_vars, tm_vars, body) ->
                   (* Substitute args for params in the branch body *)
                   let pairs = List.combine tm_vars args in
-                  let inlined = subst_vars pairs body in
-                  rebuild inlined
+                  let inlined = rebuild (subst_vars pairs body) in
+                  (* k may also be passed on as a value; then it has to stay *)
+                  if count_uses k inlined = 0 then inlined
+                  else New (k, dec, branches', cont')
               | None ->
                   (* xtor not found - shouldn't happen, keep original *)
                   New (k, dec, branches', cont'))
