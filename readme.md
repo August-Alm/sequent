@@ -11,7 +11,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 - **Generalized codata types** (observations/destructors) with copattern matching
 - **Polymorphism**, including higher rank
 - **Higher-kinded types** for type-level abstraction
-- **Data kinds** similar to Haskell's DataKind extension
+- **Data kinds** similar to Haskell's DataKinds extension
 - **Destination** types for functional style destination-passing
 - **Linear types** in QTT style
 
@@ -21,9 +21,10 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 1. **Surface Language (Lang)**
 2. **Melcore** Desugared and fully type annotated 
 3. **Core** Polarized sequent calculus
-4. **Focused** Normalized ("focused") representation
-5. **Axil** Linearized and monomorphized representation
-6. **ASM** Currently only AArch64/Arm64
+4. Monomorphization (including higher rank)
+5. **Focused** Normalized ("focused") representation
+6. **Axil** Linearized and monomorphized representation
+7. **ASM** Currently only AArch64/Arm64
 
 ## Language Examples
 
@@ -94,15 +95,41 @@ let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
   let r = update init with { (ds) => map_dsp{a}{b}(f)(xs)(ds) } in
   finalize(r)
 ```
+Usage annotations say how often the values of a type are used: `lin` exactly once, `era` never, and `unr` (the default) any number of times. They go on data and codata declarations and on type parameters:
+```
+--- A ticket has to be used exactly once
+data lin ticket: type where
+  { issue: int -> ticket
+  }
+
+--- A variable of an erased type must not be used at all
+data era permit: type where
+  { granted: permit
+  }
+
+let redeem(t: ticket): int =
+  match t with
+  { issue(n) => n
+  }
+
+--- `lin a` may be instantiated with a linear type, so x is used exactly once
+let pass{lin a}(x: a): a = x
+
+let admit(p: permit)(t: ticket): int = redeem(pass{ticket}(t))
+
+let main: int = admit(granted)(issue(42))
+```
+The type checker rejects `redeem(t) + redeem(t)` (used more than once), a function that ignores its ticket (never used), a function that returns its permit (erased variable used), and `pass{ticket}` if `a` is declared without `lin`.
 
 ## Building and Running
 
 ### Prerequisites
 
-- OCaml (≥ 4.14)
+- OCaml (≥ 5.1)
 - Dune build system
 - Menhir parser generator
 - Sedlex lexer generator
+- stdint library (0.7.2)
 - GNU as and gcc (for compiling .asm to executables)
 
 ### Build
@@ -125,7 +152,7 @@ $ ./fibonacci 1000
 
 ```bash
 # Test whole pipeline
-$ dune exec test_pipeline
+$ dune exec bin/test_pipeline.exe
 ```
 
 ## Theoretical Background
@@ -140,13 +167,13 @@ This compiler is based on:
 
 ## Future Work
 
-- [] Improved garbage collection
-- [] Primitive strings
-- [] Array support
-- [] I/O
-- [] Sweeter syntax and inference
-- [] Nicer error messages
-- [] Module system
+- [ ] Improved garbage collection
+- [ ] Primitive strings
+- [ ] Array support
+- [ ] I/O
+- [ ] Sweeter syntax and inference
+- [ ] Nicer error messages
+- [ ] Module system
 
 ## License
 
