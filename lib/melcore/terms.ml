@@ -500,7 +500,8 @@ let rec metas_of (t: typ) : Ident.t list =
 let unify_or_error
     (t1: typ) (t2: typ) (sbs: subst) : (subst, check_error) result =
   match unify t1 t2 sbs with
-    Some sbs' -> Ok sbs' | None -> Error (UnificationFailed (t1, t2))
+    Some sbs' -> Ok sbs'
+  | None -> Error (UnificationFailed (apply_subst sbs t1, apply_subst sbs t2))
 
 (* ========================================================================= *)
 (* Type Extraction Helpers                                                   *)

@@ -26,6 +26,8 @@ module Prim = struct
   let thunk_sym = Path.access raise_sym "thunk"
   let lack_sym = Path.of_primitive 5 "lack"
   let lack_ctor_sym = Path.access lack_sym "mk"
+  let boxed_sym = Path.of_primitive 6 "boxed"
+  let boxed_ctor_sym = Path.access boxed_sym "mk"
 end
 
 module type BASE = sig

@@ -12,7 +12,7 @@ data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
   }
 
-code stream: type where
+code lin stream: type where
   { uncons: stream -> tuple(dest(tree))(option(stream))
   }
 
@@ -65,7 +65,3 @@ let sum(t: tree): int =
 
 let main: int =
   sum(create(0)(3))
-data tree: type where
-  { leaf: int -> tree
-  ; node: tree -> tree -> tree
-  }

@@ -1927,7 +1927,7 @@ let main: int = run(1)
   (* Test 68: Its branches have to agree on that type *)
   run_reject_test
     ~name: "Reject: match branches of different types"
-    ~expected: "unification failed"
+    ~expected: "unification failed: int ≠ unit"
     {|
 data bool: type where
   { tt: bool
@@ -1939,6 +1939,67 @@ let f(b: bool): int =
   0
 
 let main: int = 0
+    |};
+
+  (* Test 69: The same function fills the hole of an int and int fields *)
+  run_test
+    ~name: "Alloc at int"
+    ~expected: 765
+    {|
+data ints: type where
+  { mk2: int -> int -> ints
+  }
+
+let put(d: dest(int))(n: int): unit = fill(d)(n)
+
+let run(n: int): int =
+  let r = update alloc{int}() with { (d) => put(d)(n) } in
+  let s = update alloc{ints}() with { (d) =>
+      let (a, b) = d @ mk2 in
+      let _ = put(a)(n + 1) in
+      put(b)(n + 2)
+    } in
+  match finalize(s) with
+  { mk2(x)(y) => finalize(r) + (x * 10) + (y * 100)
+  }
+
+let main: int = run(5)
+    |};
+
+  (* Test 70: The type is int only after monomorphization *)
+  run_test
+    ~name: "Alloc at int through polymorphic functions"
+    ~expected: 6
+    {|
+let mk{a}(u: unit): lack(a)(dest(a)) = alloc{a}()
+
+let fin{a}(r: lack(a)(unit)): a = finalize(r)
+
+let run(n: int): int =
+  let r = update mk{int}(()) with { (d) => fill(d)(n) } in
+  fin{int}(r) + 1
+
+let main: int = run(5)
+    |};
+
+  (* Test 71: An int with a hole is held in data and passed through updates *)
+  run_test
+    ~name: "Alloc at int held in data"
+    ~expected: 28
+    {|
+data lin held: type where
+  { hold: lack(int)(dest(int)) -> int -> held
+  }
+
+let later(h: held): int =
+  match h with
+  { hold(l)(n) =>
+      let l2 = update l with { (d) => fill(d)(n * 3) } in
+      let l3 = update l2 with { (u) => u } in
+      finalize(l3) + n
+  }
+
+let main: int = later(hold(alloc{int}())(7))
     |};
 
   (* Final Summary *)

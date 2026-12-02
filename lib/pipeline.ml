@@ -209,7 +209,7 @@ module AxilStage = struct
       (defs: FTerms.definition Path.tbl)
       : (ATypes.dec Path.tbl * ATerms.definition * ATerms.definition Path.tbl, string) result =
     try
-      let axil_decs = Path.map_tbl Linearize.convert_dec decs in
+      let axil_decs = Linearize.convert_decs decs in
       let axil_main = Linearize.linearize_def main in
       let axil_defs = Path.map_tbl Linearize.linearize_def defs in
       Ok (axil_decs, axil_main, axil_defs)
