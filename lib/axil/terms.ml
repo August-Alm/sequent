@@ -683,15 +683,13 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
     The only place where weakening, contraction, and exchange can occur.
     Creates a new ordered context Γ' with the substituted bindings for s. *)
   | Substitute (mapping, body) ->
-      (* Contraction must respect the usage of each binding. Weakening is
-         always allowed: an object shares a captured destination between
-         its methods, and a method that does not use it drops it. *)
+      (* Contraction and weakening must respect the usage of each binding *)
       let* () = List.fold_left (fun acc (v, ct) ->
         let* () = acc in
         let declared = chiral_use ct in
         let uses = Use.of_count (List.length
           (List.filter (fun (_, src) -> Ident.equal src v) mapping)) in
-        if uses = Zero || Use.leq declared uses then Ok ()
+        if Use.leq declared uses then Ok ()
         else Error (UsageViolation { var = v; declared; uses })
       ) (Ok ()) (Ident.to_list ctx.term_vars) in
       (* Build new ordered context from the substitution mapping.

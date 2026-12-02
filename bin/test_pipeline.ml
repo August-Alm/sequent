@@ -1255,10 +1255,11 @@ let main: int =
   lookup(create(0)(3))
     |};
 
-  (* Test 39: Tree lookup with stream *)
+  (* Test 39: Tree built through a linear stream of destinations.
+     The sum tells the intended tree (12) from a single leaf (3). *)
   run_test
-    ~name: "Tree lookup with stream" 
-    ~expected: 3
+    ~name: "Tree with linear stream"
+    ~expected: 12
     {|
 data tree: type where
   { leaf: int -> tree
@@ -1270,29 +1271,44 @@ data option: type -> type where
   ; none: {a} option(a)
   }
 
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
 code stream: type where
-  { head: stream -> dest(tree)
-  ; next: stream -> option(stream)
+  { uncons: stream -> tuple(dest(tree))(option(stream))
   }
 
 let singleton(d: dest(tree)): stream =
-  new stream { head => d; next => none{stream} }
+  new stream
+  { uncons => mk_tuple{dest(tree)}{option(stream)}(d)(none{stream})
+  }
 
 let append(d: dest(tree))(ds: stream): stream =
-  new stream { head => d; next => some{stream}(ds) }
+  new stream
+  { uncons => mk_tuple{dest(tree)}{option(stream)}(d)(some{stream}(ds))
+  }
 
 let iter(f: dest(tree) -> unit)(ds: stream): unit =
-  let _ = f(head(ds)) in
-  match next(ds) with
-  { some{_}(ds) => iter(f)(ds)
-  ; none{_} => ()
+  match uncons(ds) with
+  { mk_tuple{_}{_}(d)(rest) =>
+      let _ = f(d) in
+      match rest with
+      { some{_}(ds) => iter(f)(ds)
+      ; none{_} => ()
+      }
   }
 
 let create_dps(i: int)(n: int)(ds: stream): unit =
   ifz(i / n) then
-    let (dl, dr) = head(ds) @ node in
-    let ds = append(dl)(append(dr)(ds)) in
-    create_dps(i + 1)(n)(ds)
+    match uncons(ds) with
+    { mk_tuple{_}{_}(d)(rest) =>
+        let (dl, dr) = d @ node in
+        match rest with
+        { some{_}(ds) => create_dps(i + 1)(n)(append(dl)(append(dr)(ds)))
+        ; none{_} => create_dps(i + 1)(n)(append(dl)(singleton(dr)))
+        }
+    }
   else
     let v = leaf(n) in
     iter(fun d => fill(d)(v))(ds)
@@ -1304,14 +1320,14 @@ let create(i: int)(n: int): tree =
     }
   in finalize(r)
 
-let lookup(t: tree): int =
+let sum(t: tree): int =
   match t with
   { leaf(v) => v
-  ; node(l)(_) => lookup(l)
+  ; node(l)(r) => sum(l) + sum(r)
   }
 
 let main: int =
-  lookup(create(0)(3))
+  sum(create(0)(3))
     |};
 
   (* Test 40: Destination filled twice *)
@@ -1375,6 +1391,105 @@ data pair: type -> type -> type where
 let dup{a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
 
 let build(d: dest(int)): pair(dest(int))(dest(int)) = dup{dest(int)}(d)
+
+let main: int =
+  let r = update alloc{int}() with { (d) => build(d) } in
+  0
+    |};
+
+  (* Test 45: A value consumed by fill is still needed afterwards *)
+  run_test
+    ~name: "Fill two destinations with the same value"
+    ~expected: 14
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data two: type where
+  { mk2: box -> box -> two
+  }
+
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
+
+let fill_both(p: pair(dest(box))(dest(box)))(x: box): unit =
+  match p with
+  { mk_pair{_}{_}(d1)(d2) =>
+      let _ = fill(d1)(x) in
+      fill(d2)(x)
+  }
+
+let run(n: int): int =
+  let r = update alloc{two}() with { (d) =>
+      let (d1, d2) = d @ mk2 in
+      fill_both(mk_pair{dest(box)}{dest(box)}(d1)(d2))(mk(n))
+    } in
+  match finalize(r) with
+  { mk2(a)(b) =>
+      match a with { mk(i) => match b with { mk(j) => i + j } }
+  }
+
+let main: int = run(7)
+    |};
+
+  (* Test 46: Fill with integer literals *)
+  run_test
+    ~name: "Fill two destinations with integer literals"
+    ~expected: 121
+    {|
+data ints: type where
+  { mk2: int -> int -> ints
+  }
+
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
+
+let fill_both(p: pair(dest(int))(dest(int))): unit =
+  match p with
+  { mk_pair{_}{_}(d1)(d2) =>
+      let _ = fill(d1)(1) in
+      fill(d2)(2)
+  }
+
+let run(n: int): int =
+  let r = update alloc{ints}() with { (d) =>
+      let (d1, d2) = d @ mk2 in
+      fill_both(mk_pair{dest(int)}{dest(int)}(d1)(d2))
+    } in
+  match finalize(r) with
+  { mk2(i)(j) => n + i + (j * 10)
+  }
+
+let main: int = run(100)
+    |};
+
+  (* Test 47: A method that does not use the captured destination *)
+  run_reject_test
+    ~name: "Reject: method drops a captured destination"
+    ~expected: "not on every path"
+    {|
+code cell: type where
+  { get: cell -> dest(int)
+  ; skip: cell -> unit
+  }
+
+let mk_cell(d: dest(int)): cell =
+  new cell { get => d; skip => () }
+
+let main: int = 0
+    |};
+
+  (* Test 48: Melcore cannot see this one, the Axil check does *)
+  run_reject_test
+    ~name: "Reject: destination dropped by a polymorphic function"
+    ~expected: "usage violation"
+    {|
+let discard{a}(x: a): unit = ()
+
+let build(d: dest(int)): unit = discard{dest(int)}(d)
 
 let main: int =
   let r = update alloc{int}() with { (d) => build(d) } in

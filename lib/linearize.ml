@@ -689,14 +689,23 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
   | FTm.Fill (d, v, ty, body) ->
       let actual_d = apply_rename rename_map d in
       let actual_v = apply_rename rename_map v in
-      (* d is linear (consumed), v is also consumed (value is stored) *)
+      (* d and v are consumed; one that the body still needs is copied first *)
       let consumed = [actual_d; actual_v] in
-      let (subst, new_ctx) = build_reordering st ctx consumed fv in
+      let body_fv = VarMap.fold (fun x count acc ->
+        VarMap.add (apply_rename rename_map x) count acc
+      ) (free_vars_cmd body) VarMap.empty in
+      let (subst, new_ctx, copy_map) =
+        build_reordering_with_contraction st ctx consumed body_fv in
+      (* Names that resolved to a consumed variable now resolve to its copy *)
+      let redirect x =
+        match VarMap.find_opt x copy_map with Some c -> c | None -> x in
+      let body_rename_map =
+        VarMap.fold VarMap.add copy_map (VarMap.map redirect rename_map) in
       let consumed_set = VarSet.of_list consumed in
       let remaining_ctx = List.filter (fun x ->
         not (VarSet.mem x consumed_set)
       ) new_ctx in
-      let body' = linearize_cmd st remaining_ctx rename_map body in
+      let body' = linearize_cmd st remaining_ctx body_rename_map body in
       wrap_with_reordering ctx subst (ATm.Fill (actual_d, actual_v, convert_typ ty, body'))
 
   | FTm.Unfold (xi_vars, d, dec, xtor, body) ->

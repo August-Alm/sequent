@@ -537,14 +537,18 @@ let expect_codata (ctx: tc_context) (sbs: subst) (t: typ)
 (* Usage Checking                                                            *)
 (* ========================================================================= *)
 
-(** How often x is used by tm. Alternative branches must agree. The methods
-    of a `new` add up, because the object captures x once. *)
+(** How often x is used by tm. Alternative branches must agree, and so must
+    the methods of a `new`: only one of them runs on a linear object. *)
 let rec count_uses (x: var) (tm: typed_term) : use =
   let go = count_uses x in
   let sum = List.fold_left (fun u t -> Use.add u (go t)) Zero in
   let under vars body =
     if List.exists (Ident.equal x) vars then Zero else go body in
   let clause (_, _, tm_vars, body) = under tm_vars body in
+  let alternatives clauses = match List.map clause clauses with
+      [] -> Zero
+    | u :: us -> List.fold_left Use.join u us
+  in
   match tm with
     TypedVar (y, _) -> if Ident.equal x y then Lin else Zero
   | TypedInt _ | TypedSym _ | TypedAlloc _ -> Zero
@@ -555,13 +559,8 @@ let rec count_uses (x: var) (tm: typed_term) : use =
   | TypedLam (y, _, body, _) -> under [y] body
   | TypedLet (y, rhs, body, _) -> Use.add (go rhs) (under [y] body)
   | TypedMatch (scrut, clauses, _) ->
-      let alternatives = match List.map clause clauses with
-          [] -> Zero
-        | u :: us -> List.fold_left Use.join u us
-      in
-      Use.add (go scrut) alternatives
-  | TypedNew (clauses, _) ->
-      List.fold_left (fun u c -> Use.add u (clause c)) Zero clauses
+      Use.add (go scrut) (alternatives clauses)
+  | TypedNew (clauses, _) -> alternatives clauses
   | TypedCtor (_, _, _, args, _) | TypedDtor (_, _, _, args, _) -> sum args
   | TypedIfz (cond, thn, els, _) ->
       Use.add (go cond) (Use.join (go thn) (go els))

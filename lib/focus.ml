@@ -739,6 +739,11 @@ module Transform = struct
           Target.LetCtor (dec, c, vs, z,
             transform_command ctx r (Sub.add a z (Sub.compose h i))))
 
+    (* CutInt (Literal n) (MuRhs r) *)
+    | CTm.Cut (_, CTm.Lit n, CTm.MuCns (_, a, r)) ->
+        let x = Ident.fresh () in
+        Target.LetInt (n, x, transform_command ctx r (Sub.add a x h))
+
     (* CutPos (MuLhsPos s) (Variable y) => transform s with y substituted *)
     | CTm.Cut (_, CTm.MuPrd (_, x, s), CTm.Var y) ->
         transform_command ctx s (Sub.add x (Sub.apply h y) h)
