@@ -198,9 +198,13 @@ let is_def_call (ctx: encode_ctx) (tm: MTm.typed_term) : Path.t option =
     
     This is crucial for flow analysis: the resulting forall value contains
     a Call to the original definition, so instantiation flows propagate
-    correctly for higher-rank polymorphism. *)
+    correctly for higher-rank polymorphism.
+
+    A definition with several parameters becomes nested functions;
+    [bound] holds the parameters of the enclosing ones. *)
 let rec encode_partial_application 
     (ctx: encode_ctx) (path: Path.t) (ty: MTy.typ) (def: MTm.typed_term_def) 
+    (bound: Ident.t list)
     : CTm.term =
   match ty with
   | MTy.Forall (tv, k, body_ty) ->
@@ -208,7 +212,7 @@ let rec encode_partial_application
       let body_ty' = encode_type ctx.data_sorts body_ty in
       
       (* Recursively encode the body type - this will eventually hit the function case *)
-      let inner = encode_partial_application ctx path body_ty def in
+      let inner = encode_partial_application ctx path body_ty def bound in
       
       let alpha = Ident.fresh () in
       let inner_forall_ty = CTy.Forall (tv, k', body_ty') in
@@ -218,7 +222,7 @@ let rec encode_partial_application
       
       (* Wrap in thunk to produce raise(∀...) *)
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_forall_ty] in
-      CTm.Ctor (raise_dec, Prim.thunk_sym, [new_forall])
+      CTm.Ctor (raise_dec, Prim.thunk_sym, [], [new_forall])
       
   | MTy.Sgn (sym, [dom; cod]) when sym = Common.Types.Prim.fun_sym ->
       
@@ -232,8 +236,16 @@ let rec encode_partial_application
       (* Collect type args from the definition's type params *)
       let ty_args = List.map (fun (v, _) -> CTy.TVar v) def.type_params in
       
-      (* Create the call: call path{ty_args}(x, k) *)
-      let call_cmd = CTm.Call (path, ty_args, [CTm.Var x; CTm.Var k]) in
+      (* Call once all parameters are bound: call path{ty_args}(xs, k) *)
+      let bound = bound @ [x] in
+      let call_cmd =
+        if List.length bound < List.length def.MTm.term_params then
+          make_cut cod'
+            (encode_partial_application ctx path cod def bound) (CTm.Var k)
+        else
+          CTm.Call (path, ty_args,
+            List.map (fun v -> CTm.Var v) bound @ [CTm.Var k])
+      in
       
       let fun_dec = get_instantiated_dec ctx Prim.fun_sym [dom'; cod'] in
       let comatch = CTm.Comatch (fun_dec,
@@ -241,7 +253,7 @@ let rec encode_partial_application
       
       (* Wrap in thunk to produce raise(fun(...)) *)
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_fun_ty] in
-      CTm.Ctor (raise_dec, Prim.thunk_sym, [comatch])
+      CTm.Ctor (raise_dec, Prim.thunk_sym, [], [comatch])
       
   | _ ->
       (* Shouldn't happen for well-typed partial applications *)
@@ -315,7 +327,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
           let k = Ident.fresh () in
           CTm.MuPrd (ty', k, CTm.Call (path, [], [CTm.Var k]))
       | Some def ->
-          encode_partial_application ctx path ty def
+          encode_partial_application ctx path ty def []
       | None ->
           (* Not a definition - could be a constructor or external symbol *)
           let ty' = encode_type ctx.data_sorts ty in
@@ -390,7 +402,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
         [(Prim.apply_sym, [], [k; x], inner_cmd)]) in
       (* Wrap in thunk to produce raise(fun(...)) *)
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_fun_ty] in
-      CTm.Ctor (raise_dec, Prim.thunk_sym, [comatch])
+      CTm.Ctor (raise_dec, Prim.thunk_sym, [], [comatch])
 
   | MTm.TypedAll ((tv, k), body, ty) ->
       (* Λa:k. body → thunk(NewForall(a, k', alpha, ⟨body' | alpha⟩))
@@ -416,7 +428,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let new_forall = CTm.NewForall (tv, k', body_ty', alpha, make_cut body_ty' body' (CTm.Var alpha)) in
       (* Wrap in thunk to produce raise(∀...) *)
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_forall_ty] in
-      CTm.Ctor (raise_dec, Prim.thunk_sym, [new_forall])
+      CTm.Ctor (raise_dec, Prim.thunk_sym, [], [new_forall])
 
   | MTm.TypedApp (f, arg, result_ty) ->
       (* f(arg) where f : raise(fun(dom, cod))
@@ -445,14 +457,6 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
         | _ -> failwith "TypedApp: f must have function type"
       in
       
-      (* Wrap arg if dom is Raise *)
-      let wrapped_arg = match dom with
-          CTy.Sgn (s, [orig_dom]) when Path.equal s Prim.raise_sym ->
-            let raise_dec = get_instantiated_dec ctx Prim.raise_sym [orig_dom] in
-            CTm.Ctor (raise_dec, Prim.thunk_sym, [arg'])
-        | _ -> arg'
-      in
-      
       let fun_dec = get_instantiated_dec ctx Prim.fun_sym [dom; cod] in
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_fun_ty] in
       let g = Ident.fresh () in
@@ -460,7 +464,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       (* Build the application command *)
       let build_app_cmd (result_cont: CTm.term) : CTm.command =
         make_cut inner_fun_ty (CTm.Var g)
-          (CTm.Dtor (fun_dec, Prim.apply_sym, [], [result_cont; wrapped_arg]))
+          (CTm.Dtor (fun_dec, Prim.apply_sym, [], [result_cont; arg']))
       in
       
       (match cod with
@@ -561,7 +565,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let comatch = CTm.Comatch (inst_dec, branches') in
       (* Wrap in thunk *)
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_codata_ty] in
-      CTm.Ctor (raise_dec, Prim.thunk_sym, [comatch])
+      CTm.Ctor (raise_dec, Prim.thunk_sym, [], [comatch])
 
   | MTm.TypedCtor (dec, ctor, ty_args, args, result_ty) ->
       (* Ctor(d, c, {ty_args}, args) → Ctor(inst_dec, c, args')
@@ -582,7 +586,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
             List.filteri (fun i _ -> i < n_dec_params) ty_args'
       in
       let inst_dec = get_instantiated_dec ctx dec dec_type_args in
-      CTm.Ctor (inst_dec, ctor, args')
+      CTm.Ctor (inst_dec, ctor, List.map (encode_type ctx.data_sorts) ty_args, args')
 
   | MTm.TypedDtor (dec, dtor, ty_args, args, ty) ->
       (* Dtor(d, c, {ty_args}, this :: rest) where this : raise(codata)
@@ -668,7 +672,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let dest_a = CTy.Dest a' in
       let lack_dec = get_instantiated_dec ctx Prim.lack_sym [a'; dest_a] in
       (* Build: lack.mk(v, d) where v: a, d: dest(a) *)
-      let lack_value = CTm.Ctor (lack_dec, Prim.lack_ctor_sym, [CTm.Var v; CTm.Var d]) in
+      let lack_value = CTm.Ctor (lack_dec, Prim.lack_ctor_sym, [], [CTm.Var v; CTm.Var d]) in
       CTm.MuPrd (result_ty', k,
         CTm.Alloc (v, d, a',
           make_cut result_ty' lack_value (CTm.Var k)))
@@ -688,7 +692,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let vvar = Ident.fresh () in
       let dvar = Ident.fresh () in
       let unit_dec = get_instantiated_dec ctx Prim.unit_sym [] in
-      let unit_term = CTm.Ctor (unit_dec, Prim.the_unit_sym, []) in
+      let unit_term = CTm.Ctor (unit_dec, Prim.the_unit_sym, [], []) in
       (* d' is a term producing dest(t_ty), t' is a term producing t_ty.
          We need to bind both to variables for Fill.
          Fill(d, v, ty, body): d has type dest(ty), v has type ty *)

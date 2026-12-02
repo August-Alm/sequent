@@ -39,6 +39,16 @@ let pass_count = ref 0
 
 let ( let* ) = Result.bind
 
+(** Branch targets without a label. The abstract machine only notices one
+    when it is taken; the linker rejects the program. *)
+let undefined_labels (code: ACode.code) : string list =
+  let defined =
+    List.filter_map (function ACode.LAB l -> Some l | _ -> None) code in
+  List.filter_map (function
+      ACode.B l | ACode.BEQ l | ACode.BLT l | ACode.ADR (_, l)
+        when l <> "cleanup" && not (List.mem l defined) -> Some l
+    | _ -> None) code
+
 let run_test ?(trace=false) ?(print_asm=false) ~name ~expected (source: string) =
   incr test_count;
   print_endline "════════════════════════════════════════════════════════════════";
@@ -162,6 +172,10 @@ let run_test ?(trace=false) ?(print_asm=false) ~name ~expected (source: string) 
     let* (asm_code, _arg_count) = 
       Pipe.EmitStage.compile Pipe.EmitStage.AARCH64 axil_main axil_defs in
     print_endline "11. Compile to Aarch64: OK";
+    let* () = match undefined_labels asm_code with
+        [] -> Ok ()
+      | labels -> Error ("undefined labels: " ^ String.concat ", " labels)
+    in
     
     (* Print generated Aarch64 code *)
     if print_asm then begin
@@ -314,7 +328,13 @@ let main: int =
     {|
 let double(x: int): int = x + x
 
-let main: int = double(7) + 1
+let apply(h: (int -> int) -> int): int = h(double)
+
+let add3(x: int)(y: int)(z: int): int = x + y + z
+
+let main: int =
+  let f = add3(1) in
+  apply(fun(g: int -> int) => g(2)) + f(2)(3) + double(2) + 1
     |};
 
   (* Test 10: Recursive function - simple countdown *)
@@ -488,10 +508,13 @@ data enum: type where
 let map_mk_tuple{a}{b}(f: {c} c -> c)(x: a)(y: b): tuple(a)(b) =
   mk_tuple{a}{b}(f{a}(x))(f{b}(y))
 
+let forward{a}{b}(f: {c} c -> c)(x: a)(y: b): tuple(a)(b) =
+  map_mk_tuple{a}{b}(f)(x)(y)
+
 let id{a}(x: a): a = x
 
 let main: int =
-  let t = map_mk_tuple{int}{enum}(id)(5)(B) in
+  let t = forward{int}{enum}(id)(5)(B) in
   match t with
   { mk_tuple{_}{_}(x)(y) =>
       match y with
@@ -520,6 +543,8 @@ let map_mk_tuple{a}{b}(f: {c} c -> c)(x: a)(y: b): tuple(a)(b) =
 
 let twice(g: {c} c -> c)(x: int): int = g{int}(g{int}(x))
 
+let id{a}(x: a): a = x
+
 let main: int =
   let f = fun{c}(z: c) => z in
   let t = map_mk_tuple{int}{enum}(f)(5)(B) in
@@ -527,7 +552,7 @@ let main: int =
   { mk_tuple{_}{_}(x)(y) =>
       match y with
       { A => 0
-      ; B => twice(fun{c}(w: c) => w)(x)
+      ; B => twice(id)(twice(fun{c}(w: c) => w)(x))
       }
   }
     |};
@@ -612,13 +637,18 @@ let length{a}{k: nat}(v: vec(a)(k)): int =
   ; cons{_}{n}(x)(xs) => 1 + length{a}{n}(xs)
   }
 
+let first{a}{k: nat}(v: vec(a)(succ(k))): a =
+  match v with
+  { cons{_}{_}(x)(xs) => x
+  }
+
 let never_used{a}{k: nat}(v: vec(a)(k)): vec(a)(k) = v
 
 let main: int =
   let v0 = cons{int}{zero}(0)(nil{int}) in
   let v1 = cons{int}{succ(zero)}(1)(v0) in
   let v2 = cons{int}{succ(succ(zero))}(2)(v1) in
-  length{int}{succ(succ(succ(zero)))}(v2)
+  length{int}{succ(succ(succ(zero)))}(v2) + first{int}{succ(succ(zero))}(v2) - 2
     |};
 
   (* Test 23: List length *)
@@ -2010,21 +2040,41 @@ let later(h: held): int =
 let main: int = later(hold(alloc{int}())(7))
     |};
 
-  (* Test 72: The hidden type of a package is only known inside the match *)
+  (* Test 72: The hidden type of a package is only known inside the match;
+     the match is compiled once per type that is packed *)
   run_test
     ~name: "Existential package"
     ~expected: 5
     {|
+data enum: type where
+  { A: enum
+  ; B: enum
+  }
+
 data some: type where
-  { pack: {a} a -> (a -> int) -> some
+  { pack: {a} a -> (a -> a) -> (a -> int) -> some
   }
 
 let use(p: some): int =
   match p with
-  { pack{a}(v)(f) => f(v)
+  { pack{a}(v)(step)(f) => f(step(v))
   }
 
-let main: int = use(pack{int}(4)(fun(z: int) => z + 1))
+let flip(e: enum): enum =
+  match e with
+  { A => B
+  ; B => A
+  }
+
+let rank(e: enum): int =
+  match e with
+  { A => 0
+  ; B => 1
+  }
+
+let main: int =
+  use(pack{int}(2)(fun(z: int) => z + 1)(fun(z: int) => z + 1))
+    + use(pack{enum}(A)(flip)(rank))
     |};
 
   (* Test 73: So it cannot be the type of the match *)
@@ -2134,6 +2184,61 @@ let f(n: int): int = 1 + (ifz(n) then 5 else f(n - 1))
 let main: int =
   let c = new cell { get => 7 } in
   get(c) + read(c) + f(3)
+    |};
+
+  (* Test 79: ∀ types over a type parameter, in a field, never instantiated *)
+  run_test
+    ~name: "Higher-rank types of other shapes"
+    ~expected: 42
+    {|
+data enum: type where
+  { A: enum
+  ; B: enum
+  }
+
+data box: type where
+  { mk: ({c} c -> c) -> box
+  }
+
+let pick(e: enum)(x: int): int =
+  match e with
+  { A => 0
+  ; B => x
+  }
+
+let konst_of{a}(x: a): {c} c -> a = fun{c}(z: c) => x
+
+let get_int(o: {c} c -> int): int = o{enum}(A) + o{int}(5)
+
+let get_enum(o: {c} c -> enum): enum = o{int}(1)
+
+let unbox(b: box): int =
+  match b with
+  { mk(g) => g{int}(2)
+  }
+
+let ignore(g: {c} c -> unit)(x: int): int = x
+
+let main: int =
+  pick(get_enum(konst_of{enum}(B)))(get_int(konst_of{int}(20)))
+    + unbox(mk(fun{c}(z: c) => z))
+    + ignore(fun{c}(z: c) => ())(0)
+    |};
+
+  (* Test 80: A ∀ type instantiated at ever larger types *)
+  run_reject_test
+    ~name: "Reject: higher-rank instantiation that grows"
+    ~expected: "growing cycle"
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let grow(g: {c} c -> int)(x: int): int =
+  g{int}(x) + grow(fun{d}(w: d) => g{list(d)}(nil{d}))(x)
+
+let main: int = grow(fun{c}(z: c) => 1)(0)
     |};
 
   (* Final Summary *)

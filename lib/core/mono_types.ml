@@ -70,13 +70,23 @@ let ( let* ) = Result.bind
 (* ========================================================================= *)
 
 (** Convert ground_arg to a Core typ *)
-let rec ground_arg_to_typ (arg: Mono_spec.ground_arg): typ =
-  match arg with
-    Mono_spec.GroundExt t -> Ext t
-  | Mono_spec.GroundSgn (name, args) ->
-      Sgn (name, List.map ground_arg_to_typ args)
-  | Mono_spec.GroundDest t ->
-      Dest (ground_arg_to_typ t)
+let ground_arg_to_typ (arg: Mono_spec.ground_arg): typ =
+  let rec convert bound arg =
+    match arg with
+      Mono_spec.GroundExt t -> Ext t
+    | Mono_spec.GroundSgn (name, args) ->
+        Sgn (name, List.map (convert bound) args)
+    | Mono_spec.GroundDest t ->
+        Dest (convert bound t)
+    | Mono_spec.GroundPromoted (data, ctor, args) ->
+        PromotedCtor (data, ctor, List.map (convert bound) args)
+    | Mono_spec.GroundRigid v -> TVar v
+    | Mono_spec.GroundForall (kind, body) ->
+        let v = Ident.fresh () in
+        Forall (v, kind, convert (v :: bound) body)
+    | Mono_spec.GroundBound i -> TVar (List.nth bound i)
+  in
+  convert [] arg
 
 (** Generate destructor name for an instantiation *)
 let dtor_name_for_inst (base_path: Path.t) (idx: int): Path.t =
@@ -112,7 +122,7 @@ let extract_forall_var (t: typ): Ident.t option =
 let rec collect_instantiations_term (tm: T.term): typ list =
   match tm with
     T.Var _ | T.Lit _ -> []
-  | T.Ctor (_, _, args) -> List.concat_map collect_instantiations_term args
+  | T.Ctor (_, _, _, args) -> List.concat_map collect_instantiations_term args
   | T.Dtor (_, _, _, args) -> List.concat_map collect_instantiations_term args
   | T.Match (_, branches) | T.Comatch (_, branches) ->
       List.concat_map (fun (_, _, _, cmd) -> collect_instantiations_cmd cmd) branches
@@ -245,9 +255,10 @@ let generate_codata_for_def
 let rec subst_term (subst: typ Ident.tbl) (tm: T.term): T.term =
   match tm with
     T.Var _ | T.Lit _ -> tm
-  | T.Ctor (dec, xtor, args) ->
+  | T.Ctor (dec, xtor, ty_args, args) ->
       let dec' = subst_dec subst dec in
-      T.Ctor (dec', xtor, List.map (subst_term subst) args)
+      let ty_args' = List.map (apply_fresh_subst subst) ty_args in
+      T.Ctor (dec', xtor, ty_args', List.map (subst_term subst) args)
   | T.Dtor (dec, xtor, exist_tys, args) ->
       let dec' = subst_dec subst dec in
       let exist_tys' = List.map (apply_fresh_subst subst) exist_tys in
@@ -329,22 +340,7 @@ let traverse_result (results: ('a, 'e) result list): ('a list, 'e) result =
     | Error e, _ | _, Error e -> Error e
   ) results (Ok [])
 
-(** Convert a Core type to a ground argument for instantiation matching.
-    This should never fail on well-typed terms - errors indicate earlier bugs. *)
-let rec typ_to_ground_arg (t: typ): Mono_spec.ground_arg =
-  match t with
-    Ext t -> Mono_spec.GroundExt t
-  | Sgn (name, args) -> Mono_spec.GroundSgn (name, List.map typ_to_ground_arg args)
-  | PromotedCtor (data_name, ctor_name, args) ->
-      (* Promoted constructors - preserve for type identity *)
-      let promoted_path = Path.of_string ("'" ^ Path.name data_name ^ "." ^ Path.name ctor_name) in
-      Mono_spec.GroundSgn (promoted_path, List.map typ_to_ground_arg args)
-  | Base pol ->
-      (* Base polarities *)
-      let name = match pol with Types.CoreBase.Pos -> "+" | Types.CoreBase.Neg -> "-" in
-      Mono_spec.GroundSgn (Path.of_string name, [])
-  | Dest t -> Mono_spec.GroundDest (typ_to_ground_arg t)
-  | TVar v -> failwith ("unexpected type variable in instantiation: " ^ Ident.name v)
-  | TMeta v -> failwith ("unexpected meta variable in instantiation: " ^ Ident.name v)
-  | Arrow _ -> failwith "unexpected arrow kind in instantiation"
-  | Forall _ -> failwith "unexpected forall in instantiation"
+(** Convert a Core type to a ground argument for instantiation matching,
+    the same way as the flow analysis does. *)
+let typ_to_ground_arg (t: typ): Mono_spec.ground_arg =
+  Mono_spec.ground_arg_of_typ t

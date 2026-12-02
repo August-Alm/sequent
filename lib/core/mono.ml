@@ -31,22 +31,29 @@
   
   Higher-rank polymorphism:
   
-    When a definition has a higher-rank parameter like f: {c} c -> c,
-    and that parameter's type variable c is instantiated multiple times
-    (e.g., f{a}(x) and f{b}(y)), we create a dictionary codata type.
+    A ∀ type becomes a codata type with one destructor per type it is
+    instantiated at; the destructor takes the continuation for the
+    instantiated body. All values of one ∀ type share that codata type.
     
-    For map_mk_tuple{a}{b}(f: {c} c->c) with f{a} and f{b} usages,
-    monomorphized at [int, enum]:
+    For f: {c} c -> c that is used as f{int} and f{enum}:
     
-    codata id.For where
-      inst_0(k, x) : id.For    -- for int
-      inst_1(k, x) : id.For    -- for enum
+    codata inline.For0 where
+      inst_0(k: Cns raise(fun(enum, enum))) : inline.For0
+      inst_1(k: Cns raise(fun(int, int))) : inline.For0
     
-    map_mk_tuple.mono takes f: prd id.For
+    fun{c}(z: c) => z becomes a comatch with one branch per destructor,
+    and f{int} becomes ⟨f | inst_1(k)⟩.
+  
+  Hidden type parameters:
+  
+    A type parameter of a data constructor that its result type does not
+    mention, as in pack: {a} a -> (a -> int) -> some, is chosen where the
+    value is built. The constructor gets one variant per type it is built
+    at (pack.inst_0, pack.inst_1, ...), and a match gets one branch per
+    variant, with the type variable replaced.
 *)
 
 open Common.Identifiers
-open Common.Types
 open Types.CoreTypes
 
 (* Re-export types from Mono_types *)
@@ -69,15 +76,31 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
       Error (GrowingCycle cycle)
   
   | Mono_spec.Solvable flows ->
+      (* Flows to definitions and destructors, and the types each ∀ type is
+         instantiated at *)
+      let path_flows = List.filter_map (fun (flow: Mono_spec.ground_flow) ->
+        match flow.dst with
+          Mono_spec.At dst -> Some (dst, flow.src)
+        | Mono_spec.AtForall _ -> None
+      ) flows in
+      let forall_insts = List.fold_left (fun acc (flow: Mono_spec.ground_flow) ->
+        match flow.dst, flow.src with
+          Mono_spec.AtForall forall_typ, [inst] ->
+            let insts = Option.value (List.assoc_opt forall_typ acc) ~default:[] in
+            (forall_typ, List.sort_uniq compare (inst :: insts))
+            :: List.remove_assoc forall_typ acc
+        | _ -> acc
+      ) [] flows in
+
       (* Group flows by destination definition *)
       let flows_by_def = 
-        List.fold_left (fun acc (flow: Mono_spec.ground_flow) ->
+        List.fold_left (fun acc (dst, src) ->
           let existing = 
-            match Path.find_opt flow.dst acc with
+            match Path.find_opt dst acc with
               Some lst -> lst | None -> []
           in
-          Path.add flow.dst (flow.src :: existing) acc
-        ) Path.emptytbl flows
+          Path.add dst (src :: existing) acc
+        ) Path.emptytbl path_flows
       in
       
       (* Generate mono_info for each polymorphic definition that has instantiations *)
@@ -124,222 +147,74 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
       in
       
       (* Helper to group flows by a path predicate, accumulating source types *)
-      let group_flows_by pred (flows: Mono_spec.ground_flow list) =
-        List.fold_left (fun acc (flow: Mono_spec.ground_flow) ->
-          if pred (Path.name flow.dst) then
-            let existing = match Path.find_opt flow.dst acc with
-                Some lst -> List.fold_left (fun l g -> if List.mem g l then l else g :: l) lst flow.src
-              | None -> flow.src
+      let group_flows_by pred =
+        List.fold_left (fun acc (dst, src) ->
+          if pred (Path.name dst) then
+            let existing = match Path.find_opt dst acc with
+                Some lst -> List.fold_left (fun l g -> if List.mem g l then l else g :: l) lst src
+              | None -> src
             in
-            Path.add flow.dst existing acc
+            Path.add dst existing acc
           else acc
-        ) Path.emptytbl flows
+        ) Path.emptytbl path_flows
       in
       
       (* Build dtor_flows: group flows by destructor path (contains '.') *)
-      let dtor_flows = group_flows_by (fun s -> String.contains s '.') flows in
+      let dtor_flows = group_flows_by (fun s -> String.contains s '.') in
       
-      (* Build forall_flows: collect all types flowing to simple paths (forall type vars) *)
-      let forall_flows = group_flows_by (fun s -> not (String.contains s '.')) flows in
-      
-      (* Build forall_param_flows: for paths like "def.param.forall_param" -> types *)
-      let forall_param_flows = group_flows_by (String.ends_with ~suffix:".forall_param") flows in
-      
-      (* For each forall_param flow, check if there's a matching mono_info.
-        If not, generate an inline For-codata for that higher-rank parameter.
-        When checking mono_infos, we exclude the definition that contains the 
-        parameter - a definition's For type cannot be used for its own params. *)
-      let inline_for_codatas: (dec * instantiation list) Path.tbl =
-        Path.to_list forall_param_flows |> List.filter_map (fun (param_path, forall_types) ->
-          let forall_insts = List.sort compare (List.map (fun t -> [t]) forall_types) in
-          (* Extract the parent definition path from param_path 
-             (e.g., "map_mk_tuple.f.forall_param" -> "map_mk_tuple") *)
-          let param_path_str = Path.name param_path in
-          let parent_def_path = 
-            match String.rindex_opt param_path_str '.' with
-              Some dot1_idx -> 
-                (match String.rindex_from_opt param_path_str (dot1_idx - 1) '.' with
-                  Some dot2_idx -> String.sub param_path_str 0 dot2_idx
-                | None -> String.sub param_path_str 0 dot1_idx)
-            | None -> param_path_str
-          in
-          (* Check if any mono_info has matching instantiations, EXCLUDING the parent def *)
-          let has_matching_mono = Path.to_list mono_infos |> List.exists (fun (path, info) ->
-            Path.name path <> parent_def_path &&  (* Exclude the containing definition *)
-            List.sort compare info.instantiations = forall_insts
-          ) in
-          if has_matching_mono then None
-          else begin
-            (* Generate an inline For-codata for this higher-rank parameter.
-               
-              For a higher-rank param like f: {c} c -> c, the destructor needs:
-              - arg: Prd inst_typ (the argument being passed)
-              - cont: Cns inst_typ (the continuation for the result)
-              
-              This matches the transform pattern:
-              f{T}(x) → ⟨f | inst_T(x, k)⟩ where k is the result continuation *)
-            let codata_name = fresh_inline_for_name () in
-            let codata_typ = Sgn (codata_name, []) in
-            (* Sort the types to ensure consistent ordering between declaration and usage *)
-            let sorted_types = List.sort compare forall_types in
-            let xtors = List.mapi (fun idx garg ->
-              let inst_typ = ground_arg_to_typ garg in
-              { name = dtor_name_for_inst codata_name idx
-              ; quantified = []
-              ; existentials = []
-              ; argument_types = [prd inst_typ; cns inst_typ]  (* arg and continuation *)
-              ; main = codata_typ
-              ; original_index = idx
-              }
-            ) sorted_types in
-            let inline_dec = 
-              { name = codata_name
-              ; data_sort = Codata
-              ; usage = Unr
-              ; param_kinds = []
-              ; type_args = []
-              ; xtors
-              } in
-            Some (param_path, (inline_dec, forall_insts))
-          end
-        ) |> Path.of_list
-      in
-      
-      (* Build forall_to_for mapping: for each higher-rank parameter of a definition,
-        find which mono_info or inline For-codata has matching instantiation types.
-        Returns (dec, insts, is_inline) where is_inline=true means it came from inline_for_codatas. *)
-      let build_forall_to_for mono_infos_tbl (def: T.definition): (dec * instantiation list * bool) Ident.tbl =
-        List.fold_left (fun acc (param_var, param_ty) ->
-          let ty = strip_chirality param_ty in
-          if contains_forall ty then
-            let param_path = Path.access def.path (Ident.name param_var ^ ".forall_param") in
-            match Path.find_opt param_path forall_param_flows with
-              Some forall_types ->
-                let forall_insts = List.sort compare (List.map (fun t -> [t]) forall_types) in
-                (* First check mono_infos, excluding the current definition *)
-                let matching_info = Path.to_list mono_infos_tbl |> List.find_opt (fun (path, info) ->
-                  not (Path.equal path def.path) &&  (* Exclude self *)
-                  List.sort compare info.instantiations = forall_insts
-                ) in
-                (match matching_info with
-                  Some (_path, info) ->
-                    (* Named function case: is_inline=false *)
-                    Ident.add param_var (info.generated_codata, info.instantiations, false) acc
-                | None -> 
-                    (* Check inline_for_codatas *)
-                    (match Path.find_opt param_path inline_for_codatas with
-                      Some (inline_dec, insts) ->
-                        (* Inline lambda case: is_inline=true *)
-                        Ident.add param_var (inline_dec, insts, true) acc
-                    | None -> acc))
-            | None -> acc
-          else
-            acc
-        ) Ident.emptytbl def.term_params
-      in
-      
-      (* Transform a declaration's parameter types from Forall to For types *)
-      let transform_dec_param_types (def: T.definition) (dec: dec): dec =
-        let forall_to_for = build_forall_to_for mono_infos def in
-        let transformed_xtors = List.map (fun (xtor: xtor) ->
-          let transformed_args = List.mapi (fun i ct ->
-            let (param_var, _orig_ct) = List.nth def.term_params i in
-            match Ident.find_opt param_var forall_to_for with
-              Some (for_dec, _insts, is_inline) ->
-                let for_typ = Sgn (for_dec.name, []) in
-                if is_inline then begin
-                  (* Inline lambda case: type is raise(For) *)
-                  let raise_for_typ = Sgn (Prim.raise_sym, [for_typ]) in
-                  chiral_map (fun _ -> raise_for_typ) ct
-                end else
-                  (* Named function case: type is just For *)
-                  chiral_map (fun _ -> for_typ) ct
-            | None -> ct
-          ) xtor.argument_types in
-          { xtor with argument_types = transformed_args }
-        ) dec.xtors in
-        { dec with xtors = transformed_xtors }
-      in
-      
-      (* Transform mono_infos to have the correct For-type in generated_codata *)
-      let transformed_mono_infos = Path.map_tbl (fun info ->
-        let orig_def = List.assoc info.original_path (Path.to_list exe.defs) in
-        let transformed_codata = transform_dec_param_types orig_def info.generated_codata in
-        { info with generated_codata = transformed_codata }
-      ) mono_infos in
-      
-      let inline_forall_decs = ref [] in
-      
-      (* Build list of inline For-codatas with their instantiations for lookup during transformation *)
-      let inline_for_by_insts = Path.to_list inline_for_codatas |> List.map snd in
+      let ctx: Mono_transform.transform_ctx =
+        { mono_infos
+        ; types_ctx = exe.types
+        ; dtor_flows
+        ; forall_bound = []
+        ; forall_insts
+        ; for_decs = ref []
+        ; xtor_insts = Path.map_tbl (List.sort_uniq compare) flows_by_def
+        } in
 
-      (* A higher-rank parameter gets the type of its For-codata *)
-      let transform_term_params forall_to_for (def: T.definition) =
-        List.map (fun (param_var, ct) ->
-          match Ident.find_opt param_var forall_to_for with
-            Some ((for_dec: dec), _insts, is_inline) ->
-              let for_typ = Sgn (for_dec.name, []) in
-              let param_typ =
-                if is_inline then Sgn (Prim.raise_sym, [for_typ]) else for_typ in
-              (param_var, chiral_map (fun _ -> param_typ) ct)
-          | None -> (param_var, ct)
+      (* The parameter types of a definition can be ∀ types *)
+      let mono_infos = Path.map_tbl (fun info ->
+        { info with generated_codata =
+            Mono_transform.translate_dec ctx info.generated_codata }
+      ) mono_infos in
+      let ctx = { ctx with mono_infos } in
+      let translate_params (def: T.definition) =
+        List.map (fun (v, ct) ->
+          (v, chiral_map (Mono_transform.translate_typ ctx) ct)
         ) def.term_params
       in
 
       (* A polymorphic definition that is never instantiated is unreachable *)
       let live_defs = Path.to_list exe.defs |> List.filter (fun (path, (def: T.definition)) ->
-        def.type_params = [] || Path.find_opt path transformed_mono_infos <> None) in
+        def.type_params = [] || Path.find_opt path mono_infos <> None) in
       
-      (* Transform all definitions using transformed_mono_infos *)
+      (* Transform all definitions *)
       let* transformed_defs = traverse_result (live_defs |> List.map (fun (path, def) ->
-        let forall_to_for = build_forall_to_for transformed_mono_infos def in
-        let ctx: Mono_transform.transform_ctx = 
-          { mono_infos = transformed_mono_infos
-          ; types_ctx = exe.types
-          ; dtor_flows
-          ; forall_flows
-          ; forall_bound = []
-          ; inline_forall_decs
-          ; forall_to_for
-          ; inline_for_by_insts 
-          } in
-        
-        match Path.find_opt path transformed_mono_infos with
+        match Path.find_opt path mono_infos with
           Some info -> Mono_transform.transform_definition ctx def info
         | None -> 
             (* Non-polymorphic definition: just transform calls *)
             let* body' = Mono_transform.transform_command ctx def.body in
-            Ok { def with body = body'
-                        ; term_params = transform_term_params forall_to_for def }
+            Ok { def with body = body'; term_params = translate_params def }
       )) in
       
       (* Also transform main (main is typically monomorphic) *)
-      let main_forall_to_for = build_forall_to_for transformed_mono_infos exe.main in
-      let main_ctx: Mono_transform.transform_ctx = 
-        { mono_infos = transformed_mono_infos
-        ; types_ctx = exe.types
-        ; dtor_flows
-        ; forall_flows
-        ; forall_bound = []
-        ; inline_forall_decs
-        ; forall_to_for = main_forall_to_for
-        ; inline_for_by_insts 
-        } in
-      let* main_body' = Mono_transform.transform_command main_ctx exe.main.body in
+      let* main_body' = Mono_transform.transform_command ctx exe.main.body in
       let transformed_main = { exe.main with body = main_body' } in
       
-      (* The declarations are already transformed in transformed_mono_infos *)
-      let new_decs = Path.to_list transformed_mono_infos 
+      let new_decs = Path.to_list mono_infos
         |> List.map (fun (_, info) -> info.generated_codata) in
-      
-      (* Include inline For-codata declarations: both pre-generated ones and those from transformation *)
-      let pregenerated_inline_decs = Path.to_list inline_for_codatas
-        |> List.map (fun (_, (dec, _)) -> dec) in
-      let all_new_decs = new_decs @ pregenerated_inline_decs @ !inline_forall_decs in
+      (* A data declaration whose constructors got variants replaces the
+         declared one *)
+      let specialized_decs = Path.to_list exe.types.decs |> List.filter_map (fun (_, dec) ->
+        let dec' = Mono_transform.specialize_dec ctx dec in
+        if dec' == dec then None else Some dec') in
+      let all_new_decs =
+        new_decs @ specialized_decs @ List.map snd !(ctx.for_decs) in
       
       Ok
         { main = transformed_main
         ; definitions = transformed_defs
         ; new_declarations = all_new_decs
-        ; mono_infos = transformed_mono_infos
+        ; mono_infos
         }

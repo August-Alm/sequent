@@ -419,11 +419,21 @@ let load_tag (block_reg: Register.t) (tag_reg: Register.t) : code state =
 (* Branch Table Generation                                                   *)
 (* ========================================================================= *)
 
-let rec code_table (n: int) (lab_base: int) (lab_branch: int) : code =
+(** One entry per index below n; [present] are the indices that have a branch.
+    Another index cannot be the tag, so its entry only needs a defined label. *)
+let rec code_table (n: int) (lab_base: int) (lab_branch: int) (present: int list)
+    : code =
   if n = 0 then []
   else
-    B ("lab" ^ string_of_int lab_base ^ "b" ^ string_of_int lab_branch) ::
-    code_table (n - 1) lab_base (lab_branch + 1)
+    let base = "lab" ^ string_of_int lab_base in
+    B (if List.mem lab_branch present
+       then base ^ "b" ^ string_of_int lab_branch else base) ::
+    code_table (n - 1) lab_base (lab_branch + 1) present
+
+(** The indices of the branches that are present *)
+let branch_indices (get_original_index: Path.t -> int)
+    (branches: checked_branch list) : int list =
+  List.map (fun (branch: checked_branch) -> get_original_index branch.xtor) branches
 
 (* ========================================================================= *)
 (* Substitution Handling                                                     *)
@@ -703,7 +713,8 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         load_and_dispatch @
         LAB ("lab" ^ string_of_int base_lab) ::
         (if max_idx = 0 then []
-         else code_table (max_idx + 1) base_lab 0) @
+         else code_table (max_idx + 1) base_lab 0
+           (branch_indices get_original_index branches)) @
         List.concat branch_codes)
 
   (* New: create codata value 
@@ -749,7 +760,8 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         rest @
         LAB ("lab" ^ string_of_int base_lab) ::
         (if max_idx < 1 then []
-         else code_table (max_idx + 1) base_lab 0) @
+         else code_table (max_idx + 1) base_lab 0
+           (branch_indices get_original_index branches)) @
         List.concat branch_codes)
 
   (* Invoke: call codata method 
@@ -1281,7 +1293,8 @@ let compile_def (lmap: label_map) (switch_defs: switch_defs_map)
         BR Register.temp ::
         LAB ("lab" ^ string_of_int base_lab) ::
         (if max_idx = 0 then []
-         else code_table (max_idx + 1) base_lab 0) @
+         else code_table (max_idx + 1) base_lab 0
+           (branch_indices get_original_index branches)) @
         List.concat branch_codes)
   | _ ->
       (* Normal definition - just compile the body *)

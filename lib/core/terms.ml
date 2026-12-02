@@ -62,8 +62,9 @@ and term =
     Var of var
   | Lit of int64
   (* Constructors build data (are producers) *)
-  (* Parameters are instantiated declaration, ctor symbol, and terms *)
-  | Ctor of dec * sym * (term list)
+  (* Parameters are instantiated declaration, ctor symbol, the type arguments
+     of the ctor (none for the built-in ones), and terms *)
+  | Ctor of dec * sym * (typ list) * (term list)
   (* Destructors consume codata (are consumers) *)
   (* Parameters: instantiated declaration, dtor symbol, existential type args, term args *)
   | Dtor of dec * sym * (typ list) * (term list)
@@ -307,7 +308,8 @@ and refine_term_types (subst: typ Ident.tbl) (term: term) : term =
   match term with
     Var v -> Var v
   | Lit n -> Lit n
-  | Ctor (dec, xtor, args) -> Ctor (refine_dec dec, xtor, List.map refine_term args)
+  | Ctor (dec, xtor, ty_args, args) ->
+      Ctor (refine_dec dec, xtor, List.map refine_typ ty_args, List.map refine_term args)
   | Dtor (dec, xtor, ty_args, args) ->
       Dtor (refine_dec dec, xtor, List.map refine_typ ty_args, List.map refine_term args)
   | Match (dec, branches) -> Match (refine_dec dec, List.map refine_branch branches)
@@ -468,7 +470,7 @@ let rec infer_typ (ctx: context) (subs: subst) (tm: term)
   match tm with
     Var x -> let* ct = lookup_var ctx x in Ok (ct, subs)
   | Lit _ -> Ok (Prd (Unr, Ext Int), subs)
-  | Ctor (dec, xtor_name, term_args) ->
+  | Ctor (dec, xtor_name, _ty_args, term_args) ->
       (* dec is already instantiated - just find the xtor and use its types directly *)
       (match find_xtor dec xtor_name with
         None -> Error (UnboundXtor (dec.name, xtor_name))

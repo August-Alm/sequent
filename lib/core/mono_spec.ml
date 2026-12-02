@@ -28,16 +28,23 @@ type mono_arg =
   | MonoVar of Path.t * int                 (* Type variable: (definition path, param index) *)
   | MonoSgn of Path.t * mono_arg list       (* Applied type constructor *)
   | MonoDest of mono_arg                    (* Destination type *)
+  | MonoPromoted of Path.t * Path.t * mono_arg list  (* Promoted constructor *)
+  | MonoRigid of Ident.t                    (* Type variable that is never instantiated *)
+  | MonoForall of typ * mono_arg            (* ∀ type: kind of its variable, body *)
+  | MonoBound of int                        (* Variable of the n-th enclosing ∀ *)
+
+(** Where instantiations are collected: at a path, or at a ∀ type *)
+type 'a target = At of Path.t | AtForall of 'a
 
 (** Flow constraint input *)
 type flow_input = 
     Vector of mono_arg list   (* Concrete type arguments *)
-  | Forward of Path.t         (* Forward all instantiations from another definition *)
+  | Forward of mono_arg target  (* Forward all instantiations from another target *)
 
 (** A flow constraint: type arguments flow to a definition's type parameters *)
 type flow =
   { input: flow_input
-  ; dst: Path.t               (* Destination definition path *)
+  ; dst: mono_arg target
   }
 
 (* ========================================================================= *)
@@ -50,7 +57,6 @@ type gen_context =
   ; types: Types.CoreTypes.context            (* Type context with data_kinds *)
   ; current_def: Path.t                       (* Current definition being analyzed *)
   ; tparam_map: (Path.t * int) Ident.tbl      (* Type var -> (definition, index) *)
-  ; forall_param_map: Path.t Ident.tbl        (* Term var (of forall type) -> param path for flows *)
   }
 
 (** Constraint generation monad: context -> (result, flows) *)
@@ -97,45 +103,45 @@ let iter (lst: 'a list) (f: 'a -> unit gen): unit gen =
 (* Type to mono_arg conversion                                                *)
 (* ========================================================================= *)
 
-(** Convert a Core type to a mono_arg, resolving type variables *)
+(** Convert a Core type to a mono_arg, resolving type variables.
+    [bound] holds the variables of the enclosing ∀ types, innermost first. *)
+let mono_arg_of_typ (tparam_map: (Path.t * int) Ident.tbl) (t: typ): mono_arg =
+  let rec convert bound t =
+    match t with
+      Ext ext -> MonoExt ext
+    | TVar v ->
+        (match List.find_index (Ident.equal v) bound with
+          Some i -> MonoBound i
+        | None ->
+            match Ident.find_opt v tparam_map with
+              Some (def_path, idx) -> MonoVar (def_path, idx)
+            | None -> MonoRigid v)
+    | TMeta _ ->
+        (* Metavariables shouldn't appear in well-typed programs *)
+        failwith "Unexpected metavariable in monomorphization"
+    | Sgn (name, args) ->
+        MonoSgn (name, List.map (convert bound) args)
+    | Arrow (t1, t2) ->
+        (* Function types: encode as a special signature *)
+        MonoSgn (Path.of_string "->", [convert bound t1; convert bound t2])
+    | Forall (v, k, body) ->
+        MonoForall (k, convert (v :: bound) body)
+    | Base pol ->
+        (* Base polarities - convert to a MonoSgn for type identity *)
+        let name = match pol with
+            Types.CoreBase.Pos -> "+"
+          | Types.CoreBase.Neg -> "-"
+        in
+        MonoSgn (Path.of_string name, [])
+    | PromotedCtor (data_name, ctor_name, args) ->
+        MonoPromoted (data_name, ctor_name, List.map (convert bound) args)
+    | Dest t ->
+        MonoDest (convert bound t)
+  in
+  convert [] t
+
 let typ_to_mono_arg (t: typ): mono_arg gen =
-  fun ctx ->
-    let rec convert t =
-      match t with
-        Ext ext -> MonoExt ext
-      | TVar v ->
-          (match Ident.find_opt v ctx.tparam_map with
-            Some (def_path, idx) -> MonoVar (def_path, idx)
-          | None -> 
-              (* Free type variable - convert to a MonoSgn representing the variable *)
-              MonoSgn (Path.of_ident v, []))
-      | TMeta _ ->
-          (* Metavariables shouldn't appear in well-typed programs *)
-          failwith "Unexpected metavariable in monomorphization"
-      | Sgn (name, args) ->
-          MonoSgn (name, List.map convert args)
-      | Arrow (t1, t2) ->
-          (* Function types: encode as a special signature *)
-          MonoSgn (Path.of_string "->", [convert t1; convert t2])
-      | Forall (_v, _k, body) ->
-          (* Polymorphic types - just convert the body, ignore the kind *)
-          MonoSgn (Path.of_string "forall", [convert body])
-      | Base pol ->
-          (* Base polarities - convert to a MonoSgn for type identity *)
-          let name = match pol with
-              Types.CoreBase.Pos -> "+"
-            | Types.CoreBase.Neg -> "-"
-          in
-          MonoSgn (Path.of_string name, [])
-      | PromotedCtor (data_name, ctor_name, args) ->
-          (* Promoted constructors - preserve for type-checking.
-            Convert to MonoSgn with a path like "'nat.zero" *)
-          let promoted_path = Path.of_string ("'" ^ Path.name data_name ^ "." ^ Path.name ctor_name) in
-          MonoSgn (promoted_path, List.map convert args)
-      | Dest t ->
-          MonoDest (convert t)
-    in
-    (convert t, [])
+  fun ctx -> (mono_arg_of_typ ctx.tparam_map t, [])
 
 (** Check if a type has a free TVar (not in tparam_map).
     Free TVars indicate GADT existentials that can't be tracked. *)
@@ -167,15 +173,53 @@ let rec is_inhabitable_kind (types_ctx: Types.CoreTypes.context) (k: typ): bool 
   | _ -> false                            (* conservative: treat unknown as not inhabitable *)
 
 (* ========================================================================= *)
-(* Constraint Generation for Terms and Commands                              *)
+(* Hidden Type Parameters                                                    *)
 (* ========================================================================= *)
 
-(** Check if a type is a forall type (wrapped in raise) *)
-let rec is_forall_type (t: typ): bool =
-  match t with
-    Forall _ -> true
-  | Sgn (_, [arg]) -> is_forall_type arg  (* Check through raise wrapper *)
-  | _ -> false
+(** The type parameters of a data constructor that its result type does not
+    determine and that have an inhabitable kind, with their position among
+    all its type parameters. They are monomorphized like those of a definition. *)
+let hidden_params (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name: Path.t)
+    : (int * Ident.t) list =
+  match Path.find_opt dec_name types.decs with
+    Some dec when dec.data_sort = Common.Types.Data ->
+      (match List.find_opt (fun (x: xtor) -> Path.equal x.name xtor_name) dec.xtors with
+        Some x ->
+          List.mapi (fun i (v, kind) -> (i, v, kind)) (x.quantified @ x.existentials)
+          |> List.filter_map (fun (i, v, kind) ->
+              if not (occurs v x.main) && is_inhabitable_kind types kind
+              then Some (i, v) else None)
+      | None -> [])
+  | _ -> []
+
+(** The path that collects the instantiations of the hidden parameters *)
+let xtor_path (dec_name: Path.t) (xtor_name: Path.t): Path.t =
+  Path.access dec_name (Path.name xtor_name)
+
+(** Of the type arguments of a constructor, those for its hidden parameters *)
+let hidden_args (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name: Path.t)
+    (ty_args: 'a list): 'a list =
+  let hidden = hidden_params types dec_name xtor_name in
+  let args = List.filter_map (fun (i, _) -> List.nth_opt ty_args i) hidden in
+  if List.length args = List.length hidden then args else []
+
+(** The type variables of a match branch that bind hidden parameters, with the
+    index of the parameter among the hidden ones. An instantiated declaration
+    names the existentials of a constructor like its type parameters. *)
+let hidden_tyvars (types: Types.CoreTypes.context) (dec: dec) (xtor_name: Path.t)
+    (tyvars: Ident.t list): (Ident.t * int) list =
+  let hidden = hidden_params types dec.name xtor_name in
+  match List.find_opt (fun (x: xtor) -> Path.equal x.name xtor_name) dec.xtors with
+    Some x when List.length x.existentials = List.length tyvars ->
+      List.filter_map (fun (tyvar, (e, _)) ->
+        Option.map (fun idx -> (tyvar, idx))
+          (List.find_index (fun (_, h) -> Ident.name h = Ident.name e) hidden)
+      ) (List.combine tyvars x.existentials)
+  | _ -> []
+
+(* ========================================================================= *)
+(* Constraint Generation for Terms and Commands                              *)
+(* ========================================================================= *)
 
 (** Generate constraints for a type (when it's used) *)
 let generate_for_typ (t: typ): unit gen =
@@ -188,9 +232,19 @@ let rec generate_for_term (tm: Terms.term): unit gen =
   match tm with
     Var _ | Lit _ -> return ()
   
-  | Ctor (dec, _xtor, args) ->
+  | Ctor (dec, xtor, ty_args, args) ->
       (* Constructor: check if the declaration has type args *)
       let+ () = iter dec.type_args generate_for_typ in
+      (* The types of its hidden parameters flow to the constructor *)
+      let+ ctx = get_context in
+      let+ hidden =
+        traverse (hidden_args ctx.types dec.name xtor ty_args) typ_to_mono_arg in
+      let+ () =
+        if hidden <> [] then
+          emit [{ input = Vector hidden; dst = At (xtor_path dec.name xtor) }]
+        else
+          return ()
+      in
       iter args generate_for_term
   
   | Dtor (dec, xtor, exist_tys, args) ->
@@ -204,7 +258,7 @@ let rec generate_for_term (tm: Terms.term): unit gen =
       let+ mono_args = traverse exist_tys typ_to_mono_arg in
       let+ () = 
         if List.length mono_args > 0 then
-          emit [{ input = Vector mono_args; dst = dtor_path }]
+          emit [{ input = Vector mono_args; dst = At dtor_path }]
         else
           return ()
       in
@@ -212,7 +266,7 @@ let rec generate_for_term (tm: Terms.term): unit gen =
   
   | Match (dec, branches) ->
       let+ () = iter dec.type_args generate_for_typ in
-      iter branches generate_for_branch
+      iter branches (generate_for_branch dec)
   
   | Comatch (dec, branches) ->
       let+ () = iter dec.type_args generate_for_typ in
@@ -227,28 +281,28 @@ let rec generate_for_term (tm: Terms.term): unit gen =
   | MuCns (_typ, _var, cmd) ->
       generate_for_command cmd
   
-  | NewForall (var, _kind, _typ, _cont, cmd) ->
-      (* NewForall introduces a type variable that needs to be bound.
-        Use Path.of_ident var as the path - the type variable identifier
-        serves as its own identity for flow tracking.
-        
-        NOTE: Currently, flows to this path only come from `call id{a}(...)`
-        inside the body. Without inter-procedural analysis, we can't connect
-        InstantiateDtor sites to this forall's type variable. *)
+  | NewForall (var, kind, body_typ, _cont, cmd) ->
+      (* The type variable ranges over the types its ∀ type is instantiated at.
+        Path.of_ident var collects them. *)
       let forall_path = Path.of_ident var in
+      let+ forall_typ = typ_to_mono_arg (Forall (var, kind, body_typ)) in
+      let+ () = emit [{ input = Forward (AtForall forall_typ); dst = At forall_path }] in
       fun ctx ->
         let tparam_map = Ident.add var (forall_path, 0) ctx.tparam_map in
         generate_for_command cmd { ctx with tparam_map }
   
   | InstantiateDtor _typ ->
-      (* InstantiateDtor: for now, don't emit flows.
-        The connection between instantiation sites and inline foralls
-        requires more sophisticated inter-procedural analysis. *)
+      (* The flow is emitted at the enclosing cut, which has the ∀ type *)
       return ()
 
-(** Generate constraints for a branch (used for Match) *)
-and generate_for_branch ((_xtor, _tyvars, _tmvars, cmd): Terms.branch): unit gen =
-  generate_for_command cmd
+(** Generate constraints for a branch (used for Match). A type variable that
+    binds a hidden parameter ranges over the instantiations of the constructor. *)
+and generate_for_branch (dec: dec) ((xtor, tyvars, _tmvars, cmd): Terms.branch): unit gen =
+  fun ctx ->
+    let tparam_map = List.fold_left (fun tbl (v, idx) ->
+      Ident.add v (xtor_path dec.name xtor, idx) tbl
+    ) ctx.tparam_map (hidden_tyvars ctx.types dec xtor tyvars) in
+    generate_for_command cmd { ctx with tparam_map }
 
 (** Generate constraints for a comatch branch.
     
@@ -282,104 +336,20 @@ and generate_for_comatch_branch (dec: dec) ((xtor, tyvars, _tmvars, cmd): Terms.
     ) ctx.tparam_map tparams_indexed in
     let ((), flows) = generate_for_command cmd { ctx with tparam_map } in
     (* Also emit a Forward from destructor path to current def for transitive flow *)
-    let forward_flow = { input = Forward dtor_path; dst = ctx.current_def } in
+    let forward_flow = { input = Forward (At dtor_path); dst = At ctx.current_def } in
     ((), forward_flow :: flows)
-
-(** Find the definition path if this term contains a Call returning a forall type.
-    This handles patterns like: MuPrd(∀a.T, k, Call(f, [], [Var k])) *)
-and find_forall_call (tm: Terms.term): Path.t option =
-  match tm with
-    Terms.MuPrd (_typ, _var, Terms.Call (def_path, [], _args)) ->
-      (* A MuPrd wrapping a Call with no type args - likely polymorphic call *)
-      Some def_path
-  | Terms.MuPrd (_typ, _var, cmd) ->
-      (* Check for Call inside the command *)
-      find_forall_call_in_cmd cmd
-  | _ -> None
-
-and find_forall_call_in_cmd (cmd: Terms.command): Path.t option =
-  match cmd with
-    Terms.Call (def_path, [], _args) -> Some def_path
-  | Terms.Cut (_typ, producer, _consumer) -> find_forall_call producer
-  | _ -> None
-
-(** Find InstantiateDtor inside a term, including nested in Match branches.
-    This handles patterns like: Match { ... ⟨var | InstantiateDtor(T)⟩ } *)
-and find_instantiate_dtor (tm: Terms.term): typ option =
-  match tm with
-    Terms.InstantiateDtor ty -> Some ty
-  | Terms.Match (_, branches) ->
-      (* Look inside Match branches for InstantiateDtor *)
-      List.find_map (fun (_, _, _, cmd) ->
-        find_instantiate_dtor_cmd cmd
-      ) branches
-  | _ -> None
-
-and find_instantiate_dtor_cmd (cmd: Terms.command): typ option =
-  match cmd with
-    Terms.Cut (_, _, consumer) -> find_instantiate_dtor consumer
-  | _ -> None
-
-(** Find NewForall type variable path in a term.
-    This handles patterns like: Ctor(raise, thunk, [NewForall(a, ...)]) *)
-and find_newforall_path (tm: Terms.term): Path.t option =
-  match tm with
-    Terms.NewForall (var, _, _, _, _) -> Some (Path.of_ident var)
-  | Terms.Ctor (_, _, args) -> List.find_map find_newforall_path args
-  | Terms.MuPrd (_, _, cmd) | Terms.MuCns (_, _, cmd) ->
-      find_newforall_path_cmd cmd
-  | _ -> None
-
-and find_newforall_path_cmd (cmd: Terms.command): Path.t option =
-  match cmd with
-    Terms.Cut (_, producer, _) -> find_newforall_path producer
-  | _ -> None
 
 (** Generate constraints for a command *)
 and generate_for_command (cmd: Terms.command): unit gen =
   match cmd with
-    Cut (_typ, producer, consumer) ->
-      (* Check for instantiation patterns:
-        1. Direct: ⟨... Call(f, [], ...) ... | InstantiateDtor(T)⟩
-        2. Via Match: ⟨MuPrd(_, _, Call(f, [], ...)) | Match { ... InstantiateDtor(T) }⟩ *)
-      let+ () = 
-        (match find_forall_call producer with
-          Some def_path ->
-            (* Producer calls a polymorphic function. Look for InstantiateDtor *)
-            (match find_instantiate_dtor consumer with
-              Some ty_arg ->
-                let+ mono_arg = typ_to_mono_arg ty_arg in
-                emit [{ input = Vector [mono_arg]; dst = def_path }]
-            | None -> return ())
-        | None -> return ())
-      in
-      (* Check for NewForall being instantiated:
-         ⟨Ctor(raise.thunk, [NewForall(a, ...)]) | ... InstantiateDtor(T) ...⟩ *)
+    Cut (typ, producer, consumer) ->
+      (* ⟨g | instantiate{T}⟩ instantiates the ∀ type of the cut at T *)
       let+ () =
-        (match find_newforall_path producer with
-          Some forall_path ->
-            (* Producer has a NewForall. Look for InstantiateDtor in consumer *)
-            (match find_instantiate_dtor consumer with
-              Some ty_arg ->
-                let+ mono_arg = typ_to_mono_arg ty_arg in
-                emit [{ input = Vector [mono_arg]; dst = forall_path }]
-            | None -> return ())
-        | None -> return ())
-      in
-      (* Check for forall parameter being instantiated:
-         ⟨Var f | Match { ... InstantiateDtor(T) }⟩ where f is forall param *)
-      let+ () =
-        (match producer with
-          Terms.Var v ->
-            let+ ctx = get_context in
-            (match Ident.find_opt v ctx.forall_param_map with
-              Some param_path ->
-                (match find_instantiate_dtor consumer with
-                  Some ty_arg ->
-                    let+ mono_arg = typ_to_mono_arg ty_arg in
-                    emit [{ input = Vector [mono_arg]; dst = param_path }]
-                | None -> return ())
-            | None -> return ())
+        (match typ, consumer with
+          Forall _, Terms.InstantiateDtor ty_arg ->
+            let+ forall_typ = typ_to_mono_arg typ in
+            let+ mono_arg = typ_to_mono_arg ty_arg in
+            emit [{ input = Vector [mono_arg]; dst = AtForall forall_typ }]
         | _ -> return ())
       in
       let+ () = generate_for_term producer in
@@ -405,28 +375,9 @@ and generate_for_command (cmd: Terms.command): unit gen =
       let+ mono_args = traverse inhabitable_type_args typ_to_mono_arg in
       let+ () = 
         if List.length mono_args > 0 then
-          emit [{ input = Vector mono_args; dst = def_path }]
+          emit [{ input = Vector mono_args; dst = At def_path }]
         else
           return ()
-      in
-      (* For each term argument that's a NewForall, emit Forward from param path *)
-      let+ () =
-        match Path.find_opt def_path ctx.defs with
-          Some called_def ->
-            let param_arg_pairs = List.combine called_def.term_params term_args in
-            let forwards = List.filter_map (fun ((param_var, param_ty), arg) ->
-              let ty = Types.CoreTypes.strip_chirality param_ty in
-              if is_forall_type ty then
-                (* This parameter has forall type. Check if arg contains NewForall *)
-                match find_newforall_path arg with
-                  Some forall_path ->
-                    let param_path = Path.access def_path (Ident.name param_var ^ ".forall_param") in
-                    Some { input = Forward param_path; dst = forall_path }
-                | None -> None
-              else None
-            ) param_arg_pairs in
-            emit forwards
-        | None -> return ()
       in
       iter term_args generate_for_term
   
@@ -479,25 +430,8 @@ and generate_for_command (cmd: Terms.command): unit gen =
 let generate_for_definition (def: Terms.definition): unit gen =
   (* Bind type parameters for this definition *)
   let tparams_indexed = List.mapi (fun i (v, _k) -> (v, i)) def.type_params in
-  
-  (* Build forall_param_map: for each term param of forall type, create a path *)
-  let forall_params = List.filter_map (fun (v, chiral_ty) ->
-    let ty = Types.CoreTypes.strip_chirality chiral_ty in
-    if is_forall_type ty then
-      let param_path = Path.access def.path (Ident.name v ^ ".forall_param") in
-      Some (v, param_path)
-    else None
-  ) def.term_params in
-  
   with_current_def def.path (
-    with_tparams tparams_indexed (
-      fun ctx ->
-        let forall_param_map = List.fold_left (fun tbl (v, path) ->
-          Ident.add v path tbl
-        ) ctx.forall_param_map forall_params in
-        generate_for_command def.body { ctx with forall_param_map }
-    )
-  )
+    with_tparams tparams_indexed (generate_for_command def.body))
 
 (* ========================================================================= *)
 (* Main entry point for constraint generation                                *)
@@ -510,7 +444,6 @@ let generate_constraints (exe: exe_ctx): flow list =
     ; types = exe.types
     ; current_def = exe.main.path
     ; tparam_map = Ident.emptytbl
-    ; forall_param_map = Ident.emptytbl
     }
   in
   (* Generate constraints for main (which should be monomorphic) *)
@@ -596,6 +529,10 @@ let rec arg_to_edges (src: mono_arg) (dst: Path.t) (index: index): mono_edge lis
   | MonoSgn (_, targs) -> 
       List.concat_map (fun arg -> inner_arg_to_edges arg dst index) targs
   | MonoDest t -> arg_to_edges t dst index
+  | MonoPromoted (_, _, targs) ->
+      List.concat_map (fun arg -> inner_arg_to_edges arg dst index) targs
+  | MonoForall (_, body) -> inner_arg_to_edges body dst index
+  | MonoRigid _ | MonoBound _ -> []
 
 (** Extract edges from nested arguments (growing edges) *)
 and inner_arg_to_edges (src: mono_arg) (dst: Path.t) (index: index): mono_edge list =
@@ -606,23 +543,72 @@ and inner_arg_to_edges (src: mono_arg) (dst: Path.t) (index: index): mono_edge l
   | MonoVar (src_path, src_index) ->
       [{ edge_src = (src_path, src_index); edge_dst = (dst, index); edge_type = Growing }]
   | MonoDest t -> inner_arg_to_edges t dst index
+  | MonoPromoted (_, _, targs) ->
+      List.concat_map (fun arg -> inner_arg_to_edges arg dst index) targs
+  | MonoForall (_, body) -> inner_arg_to_edges body dst index
+  | MonoRigid _ | MonoBound _ -> []
 
-(** Convert a flow to edges and/or a meta-edge *)
-let flow_to_edges (flow: flow): mono_edge list option * forward_edge option =
+(** A ∀ type with its type variables forgotten *)
+let rec forget_vars (arg: mono_arg): mono_arg =
+  match arg with
+    MonoVar _ -> MonoBound (-1)
+  | MonoExt _ | MonoRigid _ | MonoBound _ -> arg
+  | MonoSgn (name, targs) -> MonoSgn (name, List.map forget_vars targs)
+  | MonoPromoted (data, ctor, targs) ->
+      MonoPromoted (data, ctor, List.map forget_vars targs)
+  | MonoDest t -> MonoDest (forget_vars t)
+  | MonoForall (kind, body) -> MonoForall (kind, forget_vars body)
+
+(** Can two such ∀ types have a common instance? *)
+let rec overlap (a: mono_arg) (b: mono_arg): bool =
+  let all_overlap ts1 ts2 =
+    List.length ts1 = List.length ts2 && List.for_all2 overlap ts1 ts2 in
+  match a, b with
+    MonoBound (-1), _ | _, MonoBound (-1) -> true
+  | MonoSgn (n1, ts1), MonoSgn (n2, ts2) ->
+      Path.equal n1 n2 && all_overlap ts1 ts2
+  | MonoPromoted (_, c1, ts1), MonoPromoted (_, c2, ts2) ->
+      Path.equal c1 c2 && all_overlap ts1 ts2
+  | MonoDest t1, MonoDest t2 -> overlap t1 t2
+  | MonoForall (k1, b1), MonoForall (k2, b2) -> k1 = k2 && overlap b1 b2
+  | _ -> a = b
+
+(** Convert a flow to edges and/or a meta-edge; [node] is the node of a target *)
+let flow_to_edges (node: mono_arg target -> Path.t) (flow: flow)
+    : mono_edge list option * forward_edge option =
+  let dst = node flow.dst in
   match flow.input with
     Vector args ->
       let edges = List.mapi (fun index arg ->
-        arg_to_edges arg flow.dst index
+        arg_to_edges arg dst index
       ) args |> List.concat in
       (Some edges, None)
   | Forward src ->
-      (None, Some { fwd_src = src; fwd_dst = flow.dst })
+      (None, Some { fwd_src = node src; fwd_dst = dst })
 
 (** Find the smallest growing cycle in the flow constraints *)
 let find_growing_cycle (flows: flow list): node list option =
-  let edges_and_metas = List.map flow_to_edges flows in
+  (* One node per ∀ type, up to its type variables *)
+  let forall_typs = List.concat_map (fun (flow: flow) ->
+    let of_target = function At _ -> [] | AtForall a -> [forget_vars a] in
+    (match flow.input with Vector _ -> [] | Forward src -> of_target src)
+    @ of_target flow.dst
+  ) flows |> List.sort_uniq compare in
+  let forall_nodes =
+    List.map (fun a -> (a, Path.of_ident (Ident.mk "∀"))) forall_typs in
+  let node = function
+      At path -> path
+    | AtForall a -> List.assoc (forget_vars a) forall_nodes
+  in
+  let edges_and_metas = List.map (flow_to_edges node) flows in
   let edges = List.concat (List.filter_map fst edges_and_metas) in
-  let metas = List.filter_map snd edges_and_metas in
+  (* ∀ types with a common instance share its instantiations *)
+  let shared = List.concat_map (fun (a, fwd_src) ->
+    List.filter_map (fun (b, fwd_dst) ->
+      if a <> b && overlap a b then Some { fwd_src; fwd_dst } else None
+    ) forall_nodes
+  ) forall_nodes in
+  let metas = List.filter_map snd edges_and_metas @ shared in
   
   let growing_edges = List.filter (fun e -> e.edge_type = Growing) edges in
   
@@ -654,11 +640,15 @@ type ground_arg =
     GroundExt of ext_type
   | GroundSgn of Path.t * ground_arg list
   | GroundDest of ground_arg
+  | GroundPromoted of Path.t * Path.t * ground_arg list
+  | GroundRigid of Ident.t
+  | GroundForall of typ * ground_arg
+  | GroundBound of int
 
 (** A ground instantiation: specific type args for a definition *)
 type ground_flow = 
   { src: ground_arg list
-  ; dst: Path.t 
+  ; dst: ground_arg target
   }
 
 (** Get all type variable references in a mono arg *)
@@ -666,28 +656,30 @@ let rec get_type_vars (arg: mono_arg): (Path.t * int) list =
   match arg with
     MonoExt _ -> []
   | MonoVar (path, idx) -> [(path, idx)]
-  | MonoSgn (_, targs) -> List.concat_map get_type_vars targs
-  | MonoDest t -> get_type_vars t
+  | MonoSgn (_, targs) | MonoPromoted (_, _, targs) ->
+      List.concat_map get_type_vars targs
+  | MonoDest t | MonoForall (_, t) -> get_type_vars t
+  | MonoRigid _ | MonoBound _ -> []
 
 (** Convert mono arg to ground arg if possible *)
 let rec mono_arg_as_ground (arg: mono_arg): ground_arg option =
+  let all_ground targs =
+    let gs = List.filter_map mono_arg_as_ground targs in
+    if List.length gs = List.length targs then Some gs else None
+  in
   match arg with
     MonoExt ext -> Some (GroundExt ext)
   | MonoVar _ -> None
-  | MonoDest t -> 
-      (match mono_arg_as_ground t with
-        Some g -> Some (GroundDest g)
-      | None -> None)
+  | MonoDest t ->
+      Option.map (fun g -> GroundDest g) (mono_arg_as_ground t)
   | MonoSgn (name, targs) ->
-      let rec collect_grounds acc = function
-          [] -> Some (List.rev acc)
-        | t :: rest ->
-            match mono_arg_as_ground t with
-              Some g -> collect_grounds (g :: acc) rest
-            | None -> None
-      in
-      match collect_grounds [] targs with
-        Some gs -> Some (GroundSgn (name, gs)) | None -> None
+      Option.map (fun gs -> GroundSgn (name, gs)) (all_ground targs)
+  | MonoPromoted (data, ctor, targs) ->
+      Option.map (fun gs -> GroundPromoted (data, ctor, gs)) (all_ground targs)
+  | MonoRigid v -> Some (GroundRigid v)
+  | MonoForall (kind, body) ->
+      Option.map (fun g -> GroundForall (kind, g)) (mono_arg_as_ground body)
+  | MonoBound i -> Some (GroundBound i)
 
 (** Convert ground arg back to mono arg *)
 let rec ground_arg_as_mono (arg: ground_arg): mono_arg =
@@ -695,26 +687,38 @@ let rec ground_arg_as_mono (arg: ground_arg): mono_arg =
     GroundExt ext -> MonoExt ext
   | GroundSgn (name, args) -> MonoSgn (name, List.map ground_arg_as_mono args)
   | GroundDest t -> MonoDest (ground_arg_as_mono t)
+  | GroundPromoted (data, ctor, args) ->
+      MonoPromoted (data, ctor, List.map ground_arg_as_mono args)
+  | GroundRigid v -> MonoRigid v
+  | GroundForall (kind, body) -> MonoForall (kind, ground_arg_as_mono body)
+  | GroundBound i -> MonoBound i
 
-(** Convert flow input to ground if all args are ground *)
-let flow_input_as_ground (input: flow_input): ground_arg list option =
-  match input with
-    Vector args ->
-      let rec collect acc = function
-          [] -> Some (List.rev acc)
-        | t :: rest ->
-            match mono_arg_as_ground t with
-              Some g -> collect (g :: acc) rest | None -> None
-      in
-      collect [] args
-  | Forward _ -> None
+(** Convert a type to a ground arg, with no type parameters in scope *)
+let ground_arg_of_typ (t: typ): ground_arg =
+  match mono_arg_as_ground (mono_arg_of_typ Ident.emptytbl t) with
+    Some g -> g
+  | None -> assert false
+
+(** Convert a target to ground if its ∀ type is ground *)
+let ground_target (target: mono_arg target): ground_arg target option =
+  match target with
+    At path -> Some (At path)
+  | AtForall a -> Option.map (fun g -> AtForall g) (mono_arg_as_ground a)
+
+(** Convert a vector flow to a ground flow if all of it is ground *)
+let flow_as_ground (flow: flow): ground_flow option =
+  match flow.input, ground_target flow.dst with
+    Vector args, Some dst ->
+      let src = List.filter_map mono_arg_as_ground args in
+      if List.length src = List.length args then Some { src; dst } else None
+  | _ -> None
 
 (** Partially instantiate a mono arg using a ground flow *)
 let rec partially_instantiate (arg: mono_arg) (fact: ground_flow): mono_arg =
   match arg with
     MonoExt ext -> MonoExt ext
   | MonoVar (path, index) ->
-      if Path.equal path fact.dst then
+      if fact.dst = At path then
         match List.nth_opt fact.src index with
           Some g -> ground_arg_as_mono g
         | None -> MonoVar (path, index)
@@ -724,33 +728,44 @@ let rec partially_instantiate (arg: mono_arg) (fact: ground_flow): mono_arg =
       MonoSgn (name, List.map (fun t -> partially_instantiate t fact) targs)
   | MonoDest t ->
       MonoDest (partially_instantiate t fact)
+  | MonoPromoted (data, ctor, targs) ->
+      MonoPromoted (data, ctor, List.map (fun t -> partially_instantiate t fact) targs)
+  | MonoForall (kind, body) ->
+      MonoForall (kind, partially_instantiate body fact)
+  | MonoRigid _ | MonoBound _ -> arg
 
 (** Instantiate a flow rule using known ground facts *)
 let rec instantiate_rule (rule: flow) (facts: ground_flow list): ground_flow list =
-  match rule.input with
-    Vector args ->
-      let vars = List.concat_map get_type_vars args in
-      (match vars with
-        [] ->
-          (* Already ground *)
-          (match flow_input_as_ground rule.input with
-            Some src -> [{ src; dst = rule.dst }] | None -> [])
-      | (tvar_path, _) :: _ ->
-          (* Instantiate the first type variable *)
-          List.concat_map (fun fact ->
-            if Path.equal tvar_path fact.dst then
-              let new_args = List.map (fun a -> partially_instantiate a fact) args in
-              let new_rule = { input = Vector new_args; dst = rule.dst } in
-              instantiate_rule new_rule facts
-            else
-              []
-          ) facts)
-  | Forward src ->
-      (* Forward all facts from src to dst *)
-      List.filter_map (fun fact ->
-        if Path.equal fact.dst src then Some { fact with dst = rule.dst }
-        else None
+  let target_args = function At _ -> [] | AtForall a -> [a] in
+  let args =
+    (match rule.input with Vector args -> args | Forward src -> target_args src)
+    @ target_args rule.dst in
+  match List.concat_map get_type_vars args with
+    (tvar_path, _) :: _ ->
+      (* Instantiate the first type variable, also in the ∀ types *)
+      List.concat_map (fun fact ->
+        if fact.dst = At tvar_path then
+          let inst a = partially_instantiate a fact in
+          let on_target = function
+              At path -> At path | AtForall a -> AtForall (inst a) in
+          let input = match rule.input with
+              Vector args -> Vector (List.map inst args)
+            | Forward src -> Forward (on_target src) in
+          instantiate_rule { input; dst = on_target rule.dst } facts
+        else
+          []
       ) facts
+  | [] ->
+      (* Already ground *)
+      (match rule.input, ground_target rule.dst with
+        Vector _, _ -> Option.to_list (flow_as_ground rule)
+      | Forward src, Some dst ->
+          (* Forward all facts from src to dst *)
+          let src = ground_target src in
+          List.filter_map (fun fact ->
+            if Some fact.dst = src then Some { fact with dst } else None
+          ) facts
+      | Forward _, None -> [])
 
 (** One step of fixpoint iteration *)
 let solve_step (facts: ground_flow list) (rules: flow list): ground_flow list =
@@ -772,8 +787,8 @@ let solve (constraints: flow list): ground_flow list =
   let rules = ref [] in
   
   List.iter (fun flow ->
-    match flow_input_as_ground flow.input with
-      Some ground_src -> facts := { src = ground_src; dst = flow.dst } :: !facts
+    match flow_as_ground flow with
+      Some fact -> facts := fact :: !facts
     | None -> rules := flow :: !rules
   ) constraints;
   

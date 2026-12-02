@@ -106,10 +106,10 @@ let rec pp_term ?(cfg=default_config) (tm: term) : string =
     Var v -> pp_var v
   | Lit n -> Int64.to_string n
   
-  | Ctor (dec, xtor, []) ->
+  | Ctor (dec, xtor, _, []) ->
       let ty_args = pp_type_args dec.type_args in
       pp_sym xtor ^ ty_args
-  | Ctor (dec, xtor, args) ->
+  | Ctor (dec, xtor, _, args) ->
       let ty_args = pp_type_args dec.type_args in
       let args_str = comma_sep (List.map (pp_term ~cfg) args) in
       pp_sym xtor ^ ty_args ^ parens args_str
@@ -390,6 +390,12 @@ let rec pp_ground_arg (arg: Mono_spec.ground_arg) : string =
       Path.name name ^ parens (comma_sep (List.map pp_ground_arg args))
   | Mono_spec.GroundDest t ->
       "dest" ^ parens (pp_ground_arg t)
+  | Mono_spec.GroundPromoted (_, ctor, []) -> "'" ^ Path.name ctor
+  | Mono_spec.GroundPromoted (_, ctor, args) ->
+      "'" ^ Path.name ctor ^ parens (comma_sep (List.map pp_ground_arg args))
+  | Mono_spec.GroundRigid v -> Ident.name v
+  | Mono_spec.GroundForall (_, body) -> "∀. " ^ pp_ground_arg body
+  | Mono_spec.GroundBound i -> "#" ^ string_of_int i
 
 let ground_arg_to_string (arg: Mono_spec.ground_arg) : string =
   pp_ground_arg arg
@@ -400,7 +406,11 @@ let pp_ground_flow (flow: Mono_spec.ground_flow) : string =
       [] -> "()"
     | args -> parens (comma_sep (List.map pp_ground_arg args))
   in
-  Path.name flow.dst ^ args_str
+  let dst_str = match flow.dst with
+      Mono_spec.At path -> Path.name path
+    | Mono_spec.AtForall forall_typ -> pp_ground_arg forall_typ
+  in
+  dst_str ^ args_str
 
 let ground_flow_to_string (flow: Mono_spec.ground_flow) : string =
   pp_ground_flow flow

@@ -105,7 +105,8 @@ let subst_dec (ts: TySub.t) (d: CTy.dec) : CTy.dec =
 let rec subst_term (ts: TySub.t) (t: CTm.term) : CTm.term =
   match t with
     CTm.Var v -> CTm.Var v
-  | CTm.Ctor (dec, c, args) -> CTm.Ctor (subst_dec ts dec, c, List.map (subst_term ts) args)
+  | CTm.Ctor (dec, c, tys, args) ->
+      CTm.Ctor (subst_dec ts dec, c, List.map (subst_type ts) tys, List.map (subst_term ts) args)
   | CTm.Dtor (dec, c, exist_tys, args) -> CTm.Dtor (subst_dec ts dec, c, List.map (subst_type ts) exist_tys, List.map (subst_term ts) args)
   | CTm.Match (dec, bs) -> CTm.Match (subst_dec ts dec, List.map (subst_branch ts) bs)
   | CTm.Comatch (dec, bs) -> CTm.Comatch (subst_dec ts dec, List.map (subst_branch ts) bs)
@@ -382,7 +383,7 @@ module Transform = struct
         (* Variable: no context extension, apply h to x *)
         k Sub.empty (Sub.apply h x)
 
-    | CTm.Ctor (dec, c, args) ->
+    | CTm.Ctor (dec, c, _, args) ->
         (* bindTerms args h (\i vs => LetConstructor n vs (k (Comp i Weak) Z)) *)
         bind_terms ctx args h (fun i vs ->
           let x = Ident.fresh () in
@@ -723,17 +724,17 @@ module Transform = struct
         transform_command ctx r (Sub.add a (Sub.apply h x) h)
 
     (* CutPos (Constructor n as) (Variable y) *)
-    | CTm.Cut (_, CTm.Ctor (dec, c, args), CTm.Var y) ->
+    | CTm.Cut (_, CTm.Ctor (dec, c, _, args), CTm.Var y) ->
         bind_terms ctx args h (fun i vs ->
           Target.CutCtor (dec, c, vs, Sub.apply (Sub.compose h i) y))
 
     (* CutPos (Constructor n as) (Match bs) - lookup and inline *)
-    | CTm.Cut (_, CTm.Ctor (_, c, args), CTm.Match (_, bs)) ->
+    | CTm.Cut (_, CTm.Ctor (_, c, _, args), CTm.Match (_, bs)) ->
         bind_terms ctx args h (fun i vs ->
           Target.lookup_branch (transform_branches ctx bs (Sub.compose h i)) c vs)
 
     (* CutPos (Constructor n as) (MuRhsPos r) *)
-    | CTm.Cut (_, CTm.Ctor (dec, c, args), CTm.MuCns (_, a, r)) ->
+    | CTm.Cut (_, CTm.Ctor (dec, c, _, args), CTm.MuCns (_, a, r)) ->
         bind_terms ctx args h (fun i vs ->
           let z = Ident.fresh () in
           Target.LetCtor (dec, c, vs, z,
