@@ -361,6 +361,19 @@ let expect_empty (ctx: context) : unit check_result =
     [] -> Ok ()
   | remaining -> Error (ContextNotEmpty remaining)
 
+(** Usage of a binding. A producer of data and a consumer of codata are
+    values; the other two are continuations, which are unrestricted. *)
+let binding_use (ctx: context) (ct: chiral_typ) : use =
+  let ty = strip_chirality ct in
+  let codata = match ty with
+      Sgn (name, _) ->
+        (match Path.find_opt name ctx.types.decs with
+          Some dec -> dec.data_sort = Common.Types.Codata | None -> false)
+    | _ -> false
+  in
+  if is_producer ct <> codata then typ_usage ctx.types.decs (fun _ -> Unr) ty
+  else Unr
+
 (** Check that a chiral type is Prd and extract the type *)
 let expect_prd (ct: chiral_typ) : (typ, check_error) result =
   match ct with
@@ -686,7 +699,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       (* Contraction and weakening must respect the usage of each binding *)
       let* () = List.fold_left (fun acc (v, ct) ->
         let* () = acc in
-        let declared = chiral_use ct in
+        let declared = binding_use ctx ct in
         let uses = Use.of_count (List.length
           (List.filter (fun (_, src) -> Ident.equal src v) mapping)) in
         if Use.leq declared uses then Ok ()

@@ -250,11 +250,11 @@ let collect_type_symbols (defs: ast_defs) : conv_ctx =
     | AST_TyData dec ->
         let path = Path.of_string dec.name in
         (* Create placeholder with empty params - will be replaced in build_signatures *)
-        let sgn = lazy { MT.name = path; data_sort = Data; param_kinds = []; type_args = []; xtors = [] } in
+        let sgn = lazy { MT.name = path; data_sort = Data; usage = dec.usage; param_kinds = []; type_args = []; xtors = [] } in
         add_type_symbol ctx dec.name path Data sgn
     | AST_TyCode dec ->
         let path = Path.of_string dec.name in
-        let sgn = lazy { MT.name = path; data_sort = Codata; param_kinds = []; type_args = []; xtors = [] } in
+        let sgn = lazy { MT.name = path; data_sort = Codata; usage = dec.usage; param_kinds = []; type_args = []; xtors = [] } in
         add_type_symbol ctx dec.name path Codata sgn
   ) empty_ctx defs.type_defs
 
@@ -346,7 +346,7 @@ let build_recursive_signature
     (* Now resolve the kind with full context *)
     let params = params_of_kind_ctx ctx dec.kind in
     let xtors = List.mapi (xtor_of_ast ctx ds) dec.clauses in
-    {MT.name = path; data_sort = ds; param_kinds = params; type_args = []; xtors = xtors}
+    {MT.name = path; data_sort = ds; usage = dec.usage; param_kinds = params; type_args = []; xtors = xtors}
   end in
   lazy_sgn
 
@@ -673,6 +673,7 @@ let term_def_of_ast (ctx: conv_ctx) (def: ast_term_def) : Trm.term_def =
   
   { Trm.name = path
   ; type_params = type_args
+  ; type_param_uses = def.type_uses
   ; term_params = term_args
   ; return_type = return_type
   ; body = body

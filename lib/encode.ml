@@ -85,6 +85,7 @@ let encode_xtor (sorts: data_sort Path.tbl) (ds: data_sort) (x: MTy.xtor) : CTy.
 let encode_dec (sorts: data_sort Path.tbl) (d: MTy.dec) : CTy.dec =
   { name = d.name
   ; data_sort = d.data_sort
+  ; usage = d.usage
   ; param_kinds = List.map (encode_type sorts) d.param_kinds
   ; type_args = List.map (encode_type sorts) d.type_args
   ; xtors = List.map (encode_xtor sorts d.data_sort) d.xtors

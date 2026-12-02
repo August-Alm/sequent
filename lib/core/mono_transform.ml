@@ -204,6 +204,7 @@ let generate_inline_for_codata
   
   { name = codata_path
   ; data_sort = Codata
+  ; usage = Unr
   ; param_kinds = []
   ; type_args = []
   ; xtors
@@ -286,6 +287,7 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
                 let raise_dec =
                   { name = Prim.raise_sym
                   ; data_sort = Data
+                  ; usage = Unr
                   ; param_kinds = [for_typ]
                   ; type_args = [for_typ]
                   ; xtors =
@@ -388,6 +390,7 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
                 let fun_dec = 
                   { name = Prim.fun_sym
                   ; data_sort = Codata
+                  ; usage = Unr
                   ; param_kinds = [inst_typ; inst_typ]
                   ; type_args = [inst_typ; inst_typ]
                   ; xtors = 
@@ -402,6 +405,7 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
                 let raise_dec =
                   { name = Prim.raise_sym
                   ; data_sort = Data
+                  ; usage = Unr
                   ; param_kinds = [fun_typ]
                   ; type_args = [fun_typ]
                   ; xtors =

@@ -195,6 +195,7 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
             let inline_dec = 
               { name = codata_name
               ; data_sort = Codata
+              ; usage = Unr
               ; param_kinds = []
               ; type_args = []
               ; xtors

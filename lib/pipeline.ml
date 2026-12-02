@@ -41,6 +41,14 @@ module MelcoreStage = struct
   let type_check (decs: MTypes.dec list) (defs: MTerms.definitions)
       : ((MTypes.dec list * MTerms.typed_definitions), string) result =
     let ctx = MTerms.make_tc_context decs defs in
+    let decs_ok = List.fold_left (fun acc (dec: MTypes.dec) ->
+      match acc, MTerms.check_declaration ctx dec with
+        Error _, _ | Ok (), Ok () -> acc
+      | Ok (), Error e ->
+          Error ("Type error in " ^ Path.name dec.name ^ ":\n" ^
+            Melcore.Printing.check_error_to_string e)
+    ) (Ok ()) decs in
+    let* () = decs_ok in
     Path.to_list defs
     |> List.fold_left (fun acc (path, def) ->
       match acc with

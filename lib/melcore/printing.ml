@@ -551,9 +551,23 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       "unification failed: " ^ pp_typ ~cfg t1 ^ " ≠ " ^ pp_typ ~cfg t2
   | KindError ke ->
       "kind error: " ^ pp_kind_error ~cfg ke
-  | NonLinearUse { var; uses } ->
-      "destination " ^ pp_ident var ^ " must be used exactly once, but is " ^
-      (if uses = Common.Uses.Zero then "never used"
-       else "used more than once, or not on every path")
+  | UsageMismatch { var; declared = Common.Uses.Era; _ } ->
+      "erased variable " ^ pp_ident var ^ " must not be used"
+  | UsageMismatch { var; uses; _ } ->
+      "linear variable " ^ pp_ident var ^ " must be used exactly once, but is " ^
+      (if uses = Common.Uses.Era then "never used"
+       else "used more than once, not on every path, \
+             or captured by an unrestricted object")
+  | LinearField { dec; xtor } ->
+      "data type " ^ pp_path dec ^ " is not linear, but constructor " ^
+      pp_path xtor ^ " has a field of linear type; declare it with `data lin`"
+  | UsageInstance { param; bound; arg; usage } ->
+      let word = function
+          Common.Uses.Era -> "erased"
+        | Common.Uses.Lin -> "linear"
+        | Common.Uses.Unr -> "unrestricted" in
+      "type parameter " ^ pp_ident param ^ " is " ^ word bound ^
+      " and cannot be instantiated with the " ^ word usage ^ " type " ^
+      pp_typ ~cfg arg
 
 let check_error_to_string = pp_check_error ~cfg:default_config

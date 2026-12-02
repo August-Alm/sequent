@@ -96,7 +96,7 @@ let subst_xtor (ts: TySub.t) (x: CTy.xtor) : CTy.xtor =
   }
 
 let subst_dec (ts: TySub.t) (d: CTy.dec) : CTy.dec =
-  { name = d.name; data_sort = d.data_sort
+  { name = d.name; data_sort = d.data_sort; usage = d.usage
   ; param_kinds = List.map (subst_type ts) d.param_kinds
   ; type_args = List.map (subst_type ts) d.type_args
   ; xtors = List.map (subst_xtor ts) d.xtors
@@ -208,7 +208,7 @@ let collapse_xtor (ctx: focus_ctx) (x: CTy.xtor) : FTy.xtor =
   }
 
 let collapse_dec (ctx: focus_ctx) (d: CTy.dec) : FTy.dec =
-  { name = d.name; data_sort = d.data_sort
+  { name = d.name; data_sort = d.data_sort; usage = d.usage
   ; param_kinds = List.map focus_type d.param_kinds
   ; type_args = List.map focus_type d.type_args
   ; xtors = List.map (collapse_xtor ctx) d.xtors

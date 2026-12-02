@@ -729,6 +729,12 @@ let length{a}{n: nat}(v: vec(a)(n)): single_nat(n) =
   ; cons{_}{m}(x)(xs) => single_succ{m}(length{a}{m}(xs))
   }
 
+--- Checking this compiles; note irrelevant match not needed.
+let head{a}{n: nat}(v: vec(a)(succ(n))): a =
+  match v with
+  { cons{_}{k}(x)(xs) => x
+  }
+
 let main: int =
   let n3_single =
     single_succ{succ(succ(zero))}
@@ -736,6 +742,7 @@ let main: int =
         (single_succ{zero}(single_zero))) in
   let v = replicate{int}{succ(succ(succ(zero)))}(42)(n3_single) in
   let l = length{int}{succ(succ(succ(zero)))}(v) in
+  let h = head{int}{succ(succ(zero))}(v) in
   to_int{succ(succ(succ(zero)))}(l)
   |};
 
@@ -1052,7 +1059,7 @@ data list: type -> type where
   ; cons: {a} a -> list(a) -> list(a)
   }
 
-data dlist: type -> type where
+data lin dlist: type -> type where
   { mk: {a} lack(list(a))(dest(list(a))) -> dlist(a)
   }
 
@@ -1154,36 +1161,36 @@ data list: type -> type where
 
 type dlist(a: type) = lack(list(a))(dest(list(a)))
 
-let mk_empty{a}(_: unit): dlist(a) =
+let mk_empty{lin a}(_: unit): dlist(a) =
   alloc{list(a)}()
 
-let append{a}(x: a)(xs: dlist(a)): dlist(a) =
+let append{lin a}(x: a)(xs: dlist(a)): dlist(a) =
   update xs with { (ds) =>
     let (d, ds) = ds @ cons{a} in
     let _ = fill(d)(x) in ds
   }
 
-let concat{a}(xs: dlist(a))(ys: dlist(a)): dlist(a) =
+let concat{lin a}(xs: dlist(a))(ys: dlist(a)): dlist(a) =
   compose(xs)(ys)
 
-let to_list{a}(xs: dlist(a)): list(a) =
+let to_list{lin a}(xs: dlist(a)): list(a) =
   finalize(update xs with { (d) => fill(d)(nil{a}) })
 
 --- Functional (Hood-Melville) queue type.
-data queue: type -> type where
+data lin queue: type -> type where
   { mk_queue: {a} list(a) -> dlist(a) -> queue(a)
   }
 
-let singleton{a}(x: a): queue(a) =
+let singleton{lin a}(x: a): queue(a) =
   mk_queue{a}(cons{a}(x)(nil{a}))(mk_empty{a}())
 
-let enqueue{a}(y: a)(q: queue(a)): queue(a) =
+let enqueue{lin a}(y: a)(q: queue(a)): queue(a) =
   match q with
   { mk_queue{_}(xs)(ys) =>
       mk_queue{a}(xs)(append{a}(y)(ys))
   }
 
-let dequeue{a}(q: queue(a)): option(tuple(a)(queue(a))) =
+let dequeue{lin a}(q: queue(a)): option(tuple(a)(queue(a))) =
   match q with
   { mk_queue{_}(xs)(ys) =>
       match xs with
@@ -1275,7 +1282,7 @@ data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
   }
 
-code stream: type where
+code lin stream: type where
   { uncons: stream -> tuple(dest(tree))(option(stream))
   }
 
@@ -1379,10 +1386,10 @@ let half(x: int)(d: dest(pair)): unit =
 let main: int = 0
     |};
 
-  (* Test 44: Melcore cannot see this one, the Axil check does *)
+  (* Test 44: A polymorphic function may duplicate its argument *)
   run_reject_test
-    ~name: "Reject: destination duplicated by a polymorphic function"
-    ~expected: "usage violation"
+    ~name: "Reject: unrestricted type parameter instantiated with a linear type"
+    ~expected: "cannot be instantiated"
     {|
 data pair: type -> type -> type where
   { mk_pair: {a}{b} a -> b -> pair(a)(b)
@@ -1392,9 +1399,7 @@ let dup{a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
 
 let build(d: dest(int)): pair(dest(int))(dest(int)) = dup{dest(int)}(d)
 
-let main: int =
-  let r = update alloc{int}() with { (d) => build(d) } in
-  0
+let main: int = 0
     |};
 
   (* Test 45: A value consumed by fill is still needed afterwards *)
@@ -1471,7 +1476,7 @@ let main: int = run(100)
     ~name: "Reject: method drops a captured destination"
     ~expected: "not on every path"
     {|
-code cell: type where
+code lin cell: type where
   { get: cell -> dest(int)
   ; skip: cell -> unit
   }
@@ -1482,18 +1487,221 @@ let mk_cell(d: dest(int)): cell =
 let main: int = 0
     |};
 
-  (* Test 48: Melcore cannot see this one, the Axil check does *)
+  (* Test 48: An unrestricted object can be observed any number of times *)
   run_reject_test
-    ~name: "Reject: destination dropped by a polymorphic function"
-    ~expected: "usage violation"
+    ~name: "Reject: destination captured by an unrestricted object"
+    ~expected: "captured by an unrestricted object"
     {|
-let discard{a}(x: a): unit = ()
+code cell: type where
+  { get: cell -> dest(int)
+  }
 
-let build(d: dest(int)): unit = discard{dest(int)}(d)
+let mk_cell(d: dest(int)): cell =
+  new cell { get => d }
 
-let main: int =
-  let r = update alloc{int}() with { (d) => build(d) } in
-  0
+let main: int = 0
+    |};
+
+  (* Test 49: A function that captures a destination can be called once *)
+  run_test
+    ~name: "One-shot function capturing a destination"
+    ~expected: 7
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+code lin once: type -> type -> type where
+  { call: {a}{b} once(a)(b) -> a -> b
+  }
+
+let filler(d: dest(box)): once(box)(unit) =
+  new once(box)(unit) { call(v) => fill(d)(v) }
+
+let run(n: int): int =
+  let r = update alloc{box}() with { (d) =>
+      call{box}{unit}(filler(d))(mk(n))
+    } in
+  match finalize(r) with
+  { mk(i) => i
+  }
+
+let main: int = run(7)
+    |};
+
+  (* Test 50: A lambda is an unrestricted object *)
+  run_reject_test
+    ~name: "Reject: destination captured by a lambda"
+    ~expected: "captured by an unrestricted object"
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+let twice(f: box -> unit)(x: int): unit =
+  let _ = f(mk(x)) in
+  f(mk(x + 1))
+
+let run(d: dest(box))(x: int): unit =
+  twice(fun(v: box) => fill(d)(v))(x)
+
+let main: int = 0
+    |};
+
+  (* Test 51: So is a partially applied definition *)
+  run_reject_test
+    ~name: "Reject: destination captured by a partial application"
+    ~expected: "captured by an unrestricted object"
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+let fill_with(d: dest(box))(v: box): unit = fill(d)(v)
+
+let twice(f: box -> unit)(x: int): unit =
+  let _ = f(mk(x)) in
+  f(mk(x + 1))
+
+let run(d: dest(box))(x: int): unit =
+  twice(fill_with(d))(x)
+
+let main: int = 0
+    |};
+
+  (* Test 52: A linear object is observed exactly once *)
+  run_reject_test
+    ~name: "Reject: linear object observed twice"
+    ~expected: "used more than once"
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+code lin cell: type where
+  { get: cell -> dest(box)
+  }
+
+let both(c: cell)(x: int): unit =
+  let _ = fill(get(c))(mk(x)) in
+  fill(get(c))(mk(x + 1))
+
+let main: int = 0
+    |};
+
+  (* Test 53: Data that holds a destination has to be declared linear *)
+  run_reject_test
+    ~name: "Reject: unrestricted data type with a linear field"
+    ~expected: "declare it with `data lin`"
+    {|
+data wrap: type where
+  { w: dest(int) -> wrap
+  }
+
+let main: int = 0
+    |};
+
+  (* Test 54: Linear data is matched exactly once *)
+  run_reject_test
+    ~name: "Reject: linear data used twice"
+    ~expected: "used more than once"
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data lin wrap: type where
+  { w: dest(box) -> wrap
+  }
+
+let fill_w(p: wrap)(v: box): unit =
+  match p with
+  { w(d) => fill(d)(v)
+  }
+
+let both(p: wrap)(x: int): unit =
+  let _ = fill_w(p)(mk(x)) in
+  fill_w(p)(mk(x + 1))
+
+let main: int = 0
+    |};
+
+  (* Test 55: An incomplete value is linear, like its destination *)
+  run_reject_test
+    ~name: "Reject: lack used twice"
+    ~expected: "used more than once"
+    {|
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
+
+let dup(z: lack(int)(dest(int))): pair(lack(int)(dest(int)))(lack(int)(dest(int))) =
+  mk_pair{lack(int)(dest(int))}{lack(int)(dest(int))}(z)(z)
+
+let main: int = 0
+    |};
+
+  (* Test 56: A linear type parameter can be instantiated at any type *)
+  run_test
+    ~name: "Linear type parameter"
+    ~expected: 7
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+let id{lin a}(x: a): a = x
+
+let run(n: int): int =
+  let r = update alloc{box}() with { (d) =>
+      fill(id{dest(box)}(d))(mk(id{int}(n)))
+    } in
+  match finalize(r) with
+  { mk(i) => i
+  }
+
+let main: int = run(7)
+    |};
+
+  (* Test 57: Its values are used exactly once *)
+  run_reject_test
+    ~name: "Reject: value of a linear type parameter used twice"
+    ~expected: "used more than once"
+    {|
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
+
+let dup{lin a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
+
+let main: int = 0
+    |};
+
+  (* Test 58: A value of an erased type can be passed on but not used *)
+  run_test
+    ~name: "Erased type"
+    ~expected: 3
+    {|
+data era token: type where
+  { tok: token
+  }
+
+let guarded(t: token)(n: int): int = n
+
+let main: int = guarded(tok)(3)
+    |};
+
+  run_reject_test
+    ~name: "Reject: value of an erased type used"
+    ~expected: "must not be used"
+    {|
+data era token: type where
+  { tok: token
+  }
+
+let leak(t: token): token = t
+
+let main: int = 0
     |};
 
   (* Final Summary *)

@@ -53,6 +53,7 @@ module MelcoreTypes = struct
   let lack_dec =
     { name = Prim.lack_sym
     ; data_sort = Data
+    ; usage = Lin
     ; param_kinds = [Base MelcoreBase.Typ; Base MelcoreBase.Typ]
     ; type_args = []  (* Uninstantiated *)
     ; xtors = [lack_ctor]

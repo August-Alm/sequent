@@ -65,6 +65,7 @@ let convert_xtor (x: FTy.xtor) : ATy.xtor =
 let convert_dec (d: FTy.dec) : ATy.dec =
   { ATy.name = d.FTy.name
   ; data_sort = d.data_sort
+  ; usage = d.usage
   ; param_kinds = List.map convert_typ d.param_kinds
   ; type_args = List.map convert_typ d.type_args
   ; xtors = List.map convert_xtor d.xtors

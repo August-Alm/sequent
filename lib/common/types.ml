@@ -128,10 +128,28 @@ module TypeSystem(Base: BASE) = struct
   type dec =
     { name: Path.t
     ; data_sort: data_sort
+    ; usage: use  (* Declared usage of the values of this type *)
     ; param_kinds: typ list
     ; type_args: typ list  (* Instantiation arguments, empty for uninstantiated *)
     ; xtors: xtor list
     }
+
+  (* Usage of the values of a type. Destinations are linear, a declared type
+     has its declared usage, and a type variable the usage it is bound by.
+     Data holds its type arguments, so it is linear if one of them is. *)
+  let rec typ_usage (decs: dec Path.tbl) (var_use: Ident.t -> use) (t: typ)
+      : use =
+    match t with
+      Dest _ -> Lin
+    | TVar v -> var_use v
+    | Sgn (name, args) ->
+        (match Path.find_opt name decs with
+          None -> Unr
+        | Some dec ->
+            if dec.data_sort = Data
+              && List.exists (fun a -> typ_usage decs var_use a = Lin) args
+            then Lin else dec.usage)
+    | _ -> Unr
 
   (* Promoted constructor info *)
   type promoted_ctor_info =
@@ -639,6 +657,7 @@ module TypeSystem(Base: BASE) = struct
     in
     { name = dec.name
     ; data_sort = dec.data_sort
+    ; usage = dec.usage
     ; param_kinds = []  (* No more params after instantiation *)
     ; type_args = type_args  (* Store the instantiation arguments *)
     ; xtors = reachable_xtors
@@ -659,6 +678,7 @@ module TypeSystem(Base: BASE) = struct
   let unit_dec =
     { name = Prim.unit_sym
     ; data_sort = Data
+    ; usage = Unr
     ; param_kinds = []
     ; type_args = []
     ; xtors = [unit_ctor]
@@ -690,6 +710,7 @@ module TypeSystem(Base: BASE) = struct
   let fun_dec =
     { name = Prim.fun_sym
     ; data_sort = Codata
+    ; usage = Unr
     ; param_kinds = [as_typ Base.data_polarity; as_typ Base.code_polarity]
     ; type_args = []  (* Uninstantiated *)
     ; xtors = [ apply_xtor ]
@@ -712,6 +733,7 @@ module TypeSystem(Base: BASE) = struct
   let raise_dec =
     { name = Prim.raise_sym
     ; data_sort = Data
+    ; usage = Unr
     ; param_kinds = [as_typ Base.code_polarity]
     ; type_args = []  (* Uninstantiated *)
     ; xtors = [ thunk_xtor ]
@@ -734,6 +756,7 @@ module TypeSystem(Base: BASE) = struct
   let lower_dec =
     { name = Prim.lower_sym
     ; data_sort = Codata
+    ; usage = Unr
     ; param_kinds = [as_typ Base.data_polarity]
     ; type_args = []  (* Uninstantiated *)
     ; xtors = [ return_xtor ]

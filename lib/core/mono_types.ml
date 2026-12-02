@@ -230,6 +230,7 @@ let generate_codata_for_def
   let dec = 
     { name = codata_path
     ; data_sort = Codata
+    ; usage = Unr
     ; param_kinds = []
     ; type_args = []
     ; xtors

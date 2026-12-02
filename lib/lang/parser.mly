@@ -4,6 +4,7 @@
 
 (* Token declarations *)
 %token KW_FUN KW_LET KW_IN KW_MATCH KW_WITH KW_NEW KW_DATA KW_CODE KW_WHERE KW_END KW_TYPE
+%token KW_LIN KW_UNR KW_ERA
 %token KW_IFZ KW_THEN KW_ELSE
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
@@ -169,6 +170,19 @@ type_param:
   | x = IDENT { (x, None) }
   | x = IDENT COLON k = kind { (x, Some k) }
 
+(* Usage: lin (exactly once), era (never), unr (any number, the default) *)
+usage:
+  | { Common.Uses.Unr }
+  | KW_LIN { Common.Uses.Lin }
+  | KW_UNR { Common.Uses.Unr }
+  | KW_ERA { Common.Uses.Era }
+
+(* Type parameters for definitions: {a}, {a: k}, {lin a}, {lin a: k} *)
+def_type_args:
+  | { [] }
+  | LBRACE u = usage param = type_param RBRACE rest = def_type_args
+    { (param, u) :: rest }
+
 (* Term parameters for lambdas *)
 term_args:
   | { [] }
@@ -210,12 +224,12 @@ type_def:
   (* type t(a: k)(b: k') = ty *)
   | KW_TYPE name = IDENT ty_args = type_alias_args EQUAL ty = typ
     { AST_TyAlias (name, ty_args, ty) }
-  (* data t: k where { xtor1; ...; xtorN } *)
-  | KW_DATA name = IDENT COLON k = kind KW_WHERE LBRACE xtors = separated_list(SEMICOLON, xtor_decl) RBRACE
-    { AST_TyData { name = name; kind = k; clauses = xtors } }
-  (* code t: k where { xtor1; ...; xtorN } *)
-  | KW_CODE name = IDENT COLON k = kind KW_WHERE LBRACE xtors = separated_list(SEMICOLON, xtor_decl) RBRACE
-    { AST_TyCode { name = name; kind = k; clauses = xtors } }
+  (* data [lin|unr|era] t: k where { xtor1; ...; xtorN } *)
+  | KW_DATA u = usage name = IDENT COLON k = kind KW_WHERE LBRACE xtors = separated_list(SEMICOLON, xtor_decl) RBRACE
+    { AST_TyData { name = name; usage = u; kind = k; clauses = xtors } }
+  (* code [lin|unr|era] t: k where { xtor1; ...; xtorN } *)
+  | KW_CODE u = usage name = IDENT COLON k = kind KW_WHERE LBRACE xtors = separated_list(SEMICOLON, xtor_decl) RBRACE
+    { AST_TyCode { name = name; usage = u; kind = k; clauses = xtors } }
 
 (* Constructor/destructor declaration: xtor: {a0: k0} ... {aM: kM} t0 -> .. -> tN *)
 xtor_decl:
@@ -233,8 +247,11 @@ xtor_return_type:
 
 (* Term definitions: let f {a0: k0} ... {aM: kM} (x0: t0) ... (xN: tN) : ty = t *)
 term_def:
-  | KW_LET name = IDENT ty_args = type_args tm_args = term_def_args COLON ret = typ EQUAL body = expr
-    { { name = name; type_args = ty_args; term_args = tm_args; return_type = ret; body = body } }
+  | KW_LET name = IDENT ty_args = def_type_args tm_args = term_def_args COLON ret = typ EQUAL body = expr
+    { { name = name
+      ; type_args = List.map fst ty_args
+      ; type_uses = List.map snd ty_args
+      ; term_args = tm_args; return_type = ret; body = body } }
 
 term_def_args:
   | { [] }

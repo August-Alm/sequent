@@ -24,6 +24,9 @@ let keywords = [
   ("where", KW_WHERE);
   ("end", KW_END);
   ("type", KW_TYPE);
+  ("lin", KW_LIN);
+  ("unr", KW_UNR);
+  ("era", KW_ERA);
   ("ifz", KW_IFZ);
   ("then", KW_THEN);
   ("else", KW_ELSE);

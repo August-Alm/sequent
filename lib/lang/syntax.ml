@@ -84,6 +84,7 @@ type ast_xtor =
 
 type ast_type_dec =
   { name: string
+  ; usage: Common.Uses.use
   ; kind: ast_kind
   ; clauses: ast_xtor list
   }
@@ -110,6 +111,7 @@ type ast_type_def =
 type ast_term_def =
   { name: string
   ; type_args: type_args
+  ; type_uses: Common.Uses.use list  (* usage bound of each type argument *)
   ; term_args: (string * ast_typ) list
   ; return_type: ast_typ
   ; body: ast
