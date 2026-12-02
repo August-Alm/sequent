@@ -21,7 +21,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 1. **Surface Language (Lang)**
 2. **Melcore** Desugared and fully type annotated 
 3. **Core** Polarized sequent calculus
-4. Monomorphization (including higher rank)
+4. **Monomorphization (including higher rank)
 5. **Focused** Normalized ("focused") representation
 6. **Axil** Linearized and monomorphized representation
 7. **ASM** Currently only AArch64/Arm64
