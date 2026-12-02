@@ -238,6 +238,22 @@ let fresh_var (st: state) (base: Common.Identifiers.Ident.t) : Common.Identifier
   Returns: (substitution, new_ctx after substitution but before consumption, copy_map)
   where copy_map maps original var -> copy var for vars that were contracted
 *)
+
+(* A variable consumed more than once gets a fresh name per further occurrence *)
+let distinct_targets (st: state) (consumed: Common.Identifiers.Ident.t list)
+    : (Common.Identifiers.Ident.t * Common.Identifiers.Ident.t) list =
+  let rec go seen = function
+      [] -> []
+    | v :: rest when VarSet.mem v seen -> (fresh_var st v, v) :: go seen rest
+    | v :: rest -> (v, v) :: go (VarSet.add v seen) rest
+  in
+  go VarSet.empty consumed
+
+(* The names of the consumed variables after the reordering *)
+let consumed_names (consumed: Common.Identifiers.Ident.t list)
+    (subst: (Common.Identifiers.Ident.t * Common.Identifiers.Ident.t) list) =
+  List.filteri (fun i _ -> i < List.length consumed) (List.map fst subst)
+
 let build_reordering_with_contraction
     (st: state)
     (current_ctx: Common.Identifiers.Ident.t list)
@@ -262,7 +278,7 @@ let build_reordering_with_contraction
   in
   
   (* Build consumed part - these go at head and will be consumed *)
-  let consumed_pairs = List.map (fun v -> (v, v)) consumed in
+  let consumed_pairs = distinct_targets st consumed in
   
   (* Build tail part:
     1. First, copies of consumed vars that are also needed in continuation
@@ -284,7 +300,7 @@ let build_reordering_with_contraction
 (* Simple build_reordering without contraction - for commands where consumed vars
   don't need to survive (like Let args, Invoke args, etc.) *)
 let build_reordering 
-    (_st: state)
+    (st: state)
     (current_ctx: Common.Identifiers.Ident.t list)
     (consumed: Common.Identifiers.Ident.t list)
     (fv: int VarMap.t)
@@ -292,7 +308,7 @@ let build_reordering
   let consumed_set = VarSet.of_list consumed in
   
   (* Build consumed part *)
-  let consumed_pairs = List.map (fun v -> (v, v)) consumed in
+  let consumed_pairs = distinct_targets st consumed in
   
   (* Build tail part *)
   let tail_pairs = List.filter_map (fun v ->
@@ -339,6 +355,11 @@ let apply_rename (rename_map: Common.Identifiers.Ident.t VarMap.t) (v: Common.Id
 let apply_rename_list (rename_map: Common.Identifiers.Ident.t VarMap.t) (vs: Common.Identifiers.Ident.t list) =
   List.map (apply_rename rename_map) vs
 
+(* Names that resolved to a copied variable now resolve to its copy *)
+let redirect_renames (copy_map: Common.Identifiers.Ident.t VarMap.t)
+    (rename_map: Common.Identifiers.Ident.t VarMap.t) =
+  VarMap.fold VarMap.add copy_map (VarMap.map (apply_rename copy_map) rename_map)
+
 (* ========================================================================= *)
 (* Command Translation                                                       *)
 (* ========================================================================= *)
@@ -377,12 +398,10 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       ) (VarMap.remove v body_fv_ftm) VarMap.empty in
       (* Use contraction if any arg is also needed in continuation *)
       let (subst, new_ctx, copy_map) = build_reordering_with_contraction st ctx actual_args continuation_fv in
-      (* Extend rename_map with copy_map for body (maps FTm orig -> actual copy) *)
-      let body_rename_map = VarMap.fold (fun orig copy acc ->
-        VarMap.add orig copy acc
-      ) copy_map rename_map in
+      let body_rename_map = redirect_renames copy_map rename_map in
       (* SPLIT CONTEXT: captured = args, remaining = what's left *)
-      let args_set = VarSet.of_list actual_args in
+      let captured_ctx = consumed_names actual_args subst in
+      let args_set = VarSet.of_list captured_ctx in
       let remaining_ctx = List.filter (fun x -> not (VarSet.mem x args_set)) new_ctx in
       let body_ctx = v :: remaining_ctx in
       let body' = linearize_cmd st body_ctx body_rename_map body in
@@ -390,7 +409,7 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
         { v
         ; dec = convert_dec dec
         ; xtor
-        ; captured_ctx = actual_args
+        ; captured_ctx
         ; remaining_ctx
         ; body = body'
         })
@@ -400,12 +419,21 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
     Each branch gets its bound vars prepended to remaining context *)
   | FTm.Switch (v, dec, branches) ->
       let actual_v = apply_rename rename_map v in
-      let (subst, new_ctx) = build_reordering st ctx [actual_v] fv in
+      (* v is consumed; a branch that still needs it gets a copy *)
+      let branch_fv = VarMap.fold (fun x count acc ->
+        VarMap.add (apply_rename rename_map x) count acc
+      ) (List.fold_left (fun acc br ->
+          merge_counts acc (free_vars_branch br)) VarMap.empty branches)
+        VarMap.empty in
+      let (subst, new_ctx, copy_map) =
+        build_reordering_with_contraction st ctx [actual_v] branch_fv in
+      let branch_rename_map = redirect_renames copy_map rename_map in
       (* After consuming v, branches get term_vars prepended to remaining *)
       let remaining_ctx = List.filter (fun x ->
         not (Common.Identifiers.Ident.equal x actual_v)
       ) new_ctx in
-      let branches' = List.map (linearize_branch st remaining_ctx rename_map) branches in
+      let branches' =
+        List.map (linearize_branch st remaining_ctx branch_rename_map) branches in
       wrap_with_reordering ctx subst (ATm.Switch (actual_v, convert_dec dec, branches'))
 
   (* new v = { branches }; s
@@ -453,10 +481,7 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let (subst, new_ctx, copy_map) = 
         build_reordering_with_contraction st ctx captured_ctx body_fvs_renamed in
       
-      (* Extend rename_map with copy_map for body (maps FTm orig -> actual copy) *)
-      let body_rename_map = VarMap.fold (fun orig copy acc ->
-        VarMap.add orig copy acc
-      ) copy_map rename_map in
+      let body_rename_map = redirect_renames copy_map rename_map in
       
       (* remaining_ctx = vars free in body (after applying copy_map) *)
       let remaining_ctx = List.filter (fun x ->
@@ -490,13 +515,16 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let actual_args = apply_rename_list rename_map args in
       let consumed = [actual_v] @ actual_args in
       let (subst, _) = build_reordering st ctx consumed fv in
-      wrap_with_reordering ctx subst (ATm.Invoke (actual_v, convert_dec dec, xtor, actual_args))
+      let names = consumed_names consumed subst in
+      wrap_with_reordering ctx subst
+        (ATm.Invoke (List.hd names, convert_dec dec, xtor, List.tl names))
 
   (* jump l(args) - terminal, consumes args *)
   | FTm.Jump (label, args) ->
       let actual_args = apply_rename_list rename_map args in
       let (subst, _) = build_reordering st ctx actual_args fv in
-      wrap_with_reordering ctx subst (ATm.Jump (label, actual_args))
+      wrap_with_reordering ctx subst
+        (ATm.Jump (label, consumed_names actual_args subst))
 
   | FTm.Axiom (ty, v, k) ->
       let actual_v = apply_rename rename_map v in
@@ -563,11 +591,11 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       wrap_with_reordering ctx subst (ATm.Rem (actual_x, actual_y, r, body'))
 
   (* NewInt(k, v, branch, cont) - integer continuation
-     Similar to New, we need contraction for vars used in both branch and cont
-     with move semantics.
-     - branch captures vars free in branch body (stored in closure)
-     - cont continues with remaining vars + k
-     - If a var is free in both, we duplicate via contraction *)
+    Similar to New, we need contraction for vars used in both branch and cont
+    with move semantics.
+    - branch captures vars free in branch body (stored in closure)
+    - cont continues with remaining vars + k
+    - If a var is free in both, we duplicate via contraction *)
   | FTm.NewInt (k, v, branch, cont) ->
       (* Compute FVs of branch (excluding v which is bound) *)
       let branch_fvs_ftm = VarMap.remove v (free_vars_cmd branch) in
@@ -590,10 +618,7 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let (subst, new_ctx, copy_map) = 
         build_reordering_with_contraction st ctx captured_ctx cont_fvs_renamed in
       
-      (* Extend rename_map with copy_map for cont *)
-      let cont_rename_map = VarMap.fold (fun orig copy acc ->
-        VarMap.add orig copy acc
-      ) copy_map rename_map in
+      let cont_rename_map = redirect_renames copy_map rename_map in
       
       (* Remaining = vars free in cont (including copies) *)
       let remaining_ctx = List.filter (fun x ->
@@ -628,7 +653,7 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       wrap_with_reordering ctx subst (ATm.Ifz (actual_v, then', else'))
 
   (* NewDest(k, d, ty, branch, cont) - destination continuation
-     Like NewInt but for dest(ty) type. *)
+    Like NewInt but for dest(ty) type. *)
   | FTm.NewDest (k, d, ty, branch, cont) ->
       (* Compute FVs of branch (excluding d which is bound) *)
       let branch_fvs_ftm = VarMap.remove d (free_vars_cmd branch) in
@@ -651,10 +676,7 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let (subst, new_ctx, copy_map) = 
         build_reordering_with_contraction st ctx captured_ctx cont_fvs_renamed in
       
-      (* Extend rename_map with copy_map for cont *)
-      let cont_rename_map = VarMap.fold (fun orig copy acc ->
-        VarMap.add orig copy acc
-      ) copy_map rename_map in
+      let cont_rename_map = redirect_renames copy_map rename_map in
       
       (* Remaining = vars free in cont (including copies) *)
       let remaining_ctx = List.filter (fun x ->
@@ -697,11 +719,7 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       ) (free_vars_cmd body) VarMap.empty in
       let (subst, new_ctx, copy_map) =
         build_reordering_with_contraction st ctx consumed body_fv in
-      (* Names that resolved to a consumed variable now resolve to its copy *)
-      let redirect x =
-        match VarMap.find_opt x copy_map with Some c -> c | None -> x in
-      let body_rename_map =
-        VarMap.fold VarMap.add copy_map (VarMap.map redirect rename_map) in
+      let body_rename_map = redirect_renames copy_map rename_map in
       let consumed_set = VarSet.of_list consumed in
       let remaining_ctx = List.filter (fun x ->
         not (VarSet.mem x consumed_set)

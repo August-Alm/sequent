@@ -487,6 +487,15 @@ let find_xtor (dec: dec) (xtor_name: Path.t) : xtor option =
 (** Create a fresh type metavariable *)
 let fresh_meta () : typ = TMeta (Ident.fresh ())
 
+let rec metas_of (t: typ) : Ident.t list =
+  match t with
+    TMeta m -> [m]
+  | Arrow (a, b) -> metas_of a @ metas_of b
+  | Forall (_, k, body) -> metas_of k @ metas_of body
+  | Sgn (_, args) | PromotedCtor (_, _, args) -> List.concat_map metas_of args
+  | Dest a -> metas_of a
+  | _ -> []
+
 (** Unify two types, returning updated substitution or error *)
 let unify_or_error
     (t1: typ) (t2: typ) (sbs: subst) : (subst, check_error) result =
@@ -1184,7 +1193,17 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
               ) Ident.emptytbl fresh_metas in
               let body' = subst_type_in_typed_term meta_to_tvar body' in
               let clause = (xtor_name, ty_vars, tm_vars, body') in
-              (* Use original sbs for next branch, not branch_sbs with GADT refinements *)
+              (* GADT refinements stay in this branch, but a meta of the result
+                 type that the branch solved stays solved for the other branches *)
+              let scrut_metas = List.concat_map (fun t ->
+                metas_of (apply_subst sbs t)) type_args in
+              let sbs = List.fold_left (fun s m ->
+                if List.exists (Ident.equal m) scrut_metas then s
+                else match apply_subst branch_sbs (TMeta m) with
+                    TMeta m' when Ident.equal m m' -> s
+                  | solution ->
+                      Ident.add m (apply_fresh_subst meta_to_tvar solution) s
+              ) sbs (metas_of (apply_subst sbs result_ty)) in
               go sbs (clause :: acc) rest)
   in
   go sbs [] branches

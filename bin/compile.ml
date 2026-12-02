@@ -55,14 +55,14 @@ let compile_source (source: string) (output_name: string)
     Pipe.FocusedStage.reduce focused_main focused_defs in
   
   (* Stage 8: Focused type-check *)
-  let* _ = Pipe.FocusedStage.type_check focused_decs reduced_defs in
+  let* _ = Pipe.FocusedStage.type_check focused_decs reduced_main reduced_defs in
   
   (* Stage 9: Linearize to Axil *)
   let* (axil_decs, axil_main, axil_defs) = 
     Pipe.AxilStage.linearize focused_decs reduced_main reduced_defs in
   
   (* Stage 10: Axil type-check *)
-  let* _ = Pipe.AxilStage.type_check axil_decs axil_defs in
+  let* _ = Pipe.AxilStage.type_check axil_decs axil_main axil_defs in
   
   (* Stage 11: Compile to Aarch64 *)
   let* asm_string = 

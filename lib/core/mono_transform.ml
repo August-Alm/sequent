@@ -210,6 +210,27 @@ let generate_inline_for_codata
   ; xtors
   }
 
+(** The declaration of a thunk whose forall content became a For-codata *)
+let thunk_dec (dec: dec) (inner: T.term) : dec =
+  match inner with
+    T.Comatch (for_dec, _) ->
+      let for_typ = Sgn (for_dec.name, []) in
+      { name = Prim.raise_sym
+      ; data_sort = Data
+      ; usage = Unr
+      ; param_kinds = [for_typ]
+      ; type_args = [for_typ]
+      ; xtors =
+          [{ name = Prim.thunk_sym
+           ; quantified = []
+           ; existentials = []
+           ; argument_types = [prd for_typ]
+           ; main = Sgn (Prim.raise_sym, [for_typ])
+           ; original_index = 0
+           }]
+      }
+  | _ -> dec
+
 (* ========================================================================= *)
 (* Term and Command Transformation                                           *)
 (* ========================================================================= *)
@@ -220,8 +241,8 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
     T.Var _ | T.Lit _ -> Ok tm
   
   (* Special case: raise.thunk{∀...}(NewForall(a, k, body_ty, cont, cmd))
-     When the cmd calls a monomorphized function foo with type var a,
-     transform to: comatch foo.For { ... } *)
+    When the cmd calls a monomorphized function foo with type var a,
+    transform to: comatch foo.For { ... } *)
   | T.Ctor (dec, xtor, [T.NewForall (tvar, _kind, _body_ty, _cont, cmd)])
       when Path.equal xtor Prim.thunk_sym ->
       (match find_called_function_in_newforall tvar cmd with
@@ -244,11 +265,11 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
           | None ->
               (* Not monomorphized, transform the NewForall normally *)
               let* inner' = transform_term ctx (T.NewForall (tvar, _kind, _body_ty, _cont, cmd)) in
-              Ok (T.Ctor (dec, xtor, [inner'])))
+              Ok (T.Ctor (thunk_dec dec inner', xtor, [inner'])))
       | None ->
           (* Couldn't identify called function, transform normally *)
           let* inner' = transform_term ctx (T.NewForall (tvar, _kind, _body_ty, _cont, cmd)) in
-          Ok (T.Ctor (dec, xtor, [inner'])))
+          Ok (T.Ctor (thunk_dec dec inner', xtor, [inner'])))
   
   | T.Ctor (dec, xtor, args) ->
       let* args' = traverse_result (List.map (transform_term ctx) args) in
@@ -261,7 +282,7 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
       Ok (T.Match (dec, branches'))
   | T.Comatch (dec, branches) ->
       (* For comatch, we need to substitute existential type variables in branches
-         based on the solved flow constraints for each destructor *)
+        based on the solved flow constraints for each destructor *)
       let* branches' = traverse_result (List.map (transform_comatch_branch ctx dec) branches) in
       Ok (T.Comatch (dec, branches'))
   | T.MuPrd (typ, var, cmd) ->
@@ -344,8 +365,8 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
             Ok (T.NewForall (tvar, _kind, body_typ, cont, cmd'))
           end else begin
             (* Has instantiations but no mono calls - this is an inline polymorphic lambda.
-               Look for a pre-generated inline For-codata with matching instantiations,
-               or generate a fresh one. *)
+              Look for a pre-generated inline For-codata with matching instantiations,
+              or generate a fresh one. *)
             let inst_list = List.sort compare (List.map (fun t -> [t]) inst_types) in
             let matching_inline = List.find_opt (fun (_dec, insts) ->
               List.sort compare insts = inst_list
@@ -570,7 +591,7 @@ and transform_command (ctx: transform_ctx) (cmd: T.command): T.command mono_chec
       
       | Some info ->
           (* Separate type args into inhabitable-kind (need concrete types for monomorphization)
-             and data-kind (pass through as existentials, TVars are OK) *)
+            and data-kind (pass through as existentials, TVars are OK) *)
           let paired = List.combine type_args info.type_params in
           let inhabitable_type_args = List.filter_map (fun (ty_arg, (_var, kind)) ->
             if Mono_spec.is_inhabitable_kind ctx.types_ctx kind then Some ty_arg else None
@@ -580,8 +601,8 @@ and transform_command (ctx: transform_ctx) (cmd: T.command): T.command mono_chec
           ) paired in
           
           (* Check if any INHABITABLE-kind type argument uses forall-bound type variables
-             or has ANY type variable. Data-kind type args with TVars are fine - they
-             pass through as existentials on the destructor. *)
+            or has ANY type variable. Data-kind type args with TVars are fine - they
+            pass through as existentials on the destructor. *)
           if List.exists (typ_uses_vars ctx.forall_bound) inhabitable_type_args 
              || List.exists typ_has_tvar inhabitable_type_args then begin
             (* Keep call as-is, but transform term arguments *)

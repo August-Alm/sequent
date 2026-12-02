@@ -162,10 +162,11 @@ module FocusedStage = struct
       : (FTerms.definition * FTerms.definition Path.tbl) =
     (FReduce.reduce_def main, FReduce.reduce_defs defs)
 
-  let type_check (decs: FTypes.dec Path.tbl) (defs: FTerms.definition Path.tbl)
+  let type_check (decs: FTypes.dec Path.tbl) (main: FTerms.definition)
+      (defs: FTerms.definition Path.tbl)
       : (FTerms.definition Path.tbl, string) result =
     let ctx = FTerms.make_tc_context decs defs in
-    Path.to_list defs
+    Path.to_list (Path.add main.path main defs)
     |> List.fold_left (fun acc (path, def) ->
       match acc with
         Error _ -> acc  (* Short-circuit on first error *)
@@ -215,10 +216,11 @@ module AxilStage = struct
     with e ->
       Error (Printf.sprintf "Linearization error: %s" (Printexc.to_string e))
 
-  let type_check (decs: ATypes.dec Path.tbl) (defs: ATerms.definition Path.tbl)
+  let type_check (decs: ATypes.dec Path.tbl) (main: ATerms.definition)
+      (defs: ATerms.definition Path.tbl)
       : (ATerms.definition Path.tbl, string) result =
     let ctx = ATerms.make_tc_context decs defs in
-    Path.to_list defs
+    Path.to_list (Path.add main.path main defs)
     |> List.fold_left (fun acc (path, def) ->
       match acc with
         Error _ -> acc

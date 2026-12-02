@@ -134,7 +134,7 @@ let run_test ?(trace=false) ?(print_asm=false) ~name ~expected (source: string) 
       ) reduced_def_list
     end;
     
-    let* _ = Pipe.FocusedStage.type_check focused_decs reduced_defs in
+    let* _ = Pipe.FocusedStage.type_check focused_decs reduced_main reduced_defs in
     print_endline "8. Focused type-check: OK";
     
     (* Stage 9: Linearize to Axil *)
@@ -155,7 +155,7 @@ let run_test ?(trace=false) ?(print_asm=false) ~name ~expected (source: string) 
       ) axil_def_list
     end;
     
-    let* _ = Pipe.AxilStage.type_check axil_decs axil_defs in
+    let* _ = Pipe.AxilStage.type_check axil_decs axil_main axil_defs in
     print_endline "10. Axil type-check: OK";
     
     (* Stage 11: Compile to Aarch64 *)
@@ -215,10 +215,10 @@ let run_reject_test ~name ~expected (source: string) =
       Pipe.CoreStage.focus types_ctx mono_result in
     let (reduced_main, reduced_defs) =
       Pipe.FocusedStage.reduce focused_main focused_defs in
-    let* _ = Pipe.FocusedStage.type_check focused_decs reduced_defs in
-    let* (axil_decs, _, axil_defs) =
+    let* _ = Pipe.FocusedStage.type_check focused_decs reduced_main reduced_defs in
+    let* (axil_decs, axil_main, axil_defs) =
       Pipe.AxilStage.linearize focused_decs reduced_main reduced_defs in
-    let* _ = Pipe.AxilStage.type_check axil_decs axil_defs in
+    let* _ = Pipe.AxilStage.type_check axil_decs axil_main axil_defs in
     Ok ()
   in
   (match result with
@@ -1700,6 +1700,243 @@ data era token: type where
   }
 
 let leak(t: token): token = t
+
+let main: int = 0
+    |};
+
+  (* Test 60: The third use needs a copy of a copy *)
+  run_test
+    ~name: "Variable consumed by three constructors"
+    ~expected: 7
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data w: type where
+  { wrap: box -> w
+  }
+
+data three: type where
+  { mk3: w -> w -> w -> three
+  }
+
+let build(b: box): three =
+  let w1 = wrap(b) in
+  let w2 = wrap(b) in
+  let w3 = wrap(b) in
+  mk3(w1)(w2)(w3)
+
+let get(t: three): int =
+  match t with
+  { mk3(a)(b)(c) =>
+      match c with { wrap(x) => match x with { mk(n) => n } }
+  }
+
+let main: int = get(build(mk(7)))
+    |};
+
+  (* Test 61: A match consumes its scrutinee *)
+  run_test
+    ~name: "Scrutinee used again in its branch"
+    ~expected: 632
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let sum(xs: list(int)): int =
+  match xs with
+  { nil{_} => 0
+  ; cons{_}(x)(rest) => x + sum(rest)
+  }
+
+let len(xs: list(int)): int =
+  match xs with
+  { nil{_} => 0
+  ; cons{_}(x)(rest) => 1 + len(rest)
+  }
+
+let both(xs: list(int)): int =
+  match xs with
+  { nil{_} => 0
+  ; cons{_}(x)(rest) => (sum(xs) * 100) + (len(xs) * 10) + len(rest)
+  }
+
+let main: int = both(cons{int}(1)(cons{int}(2)(cons{int}(3)(nil{int}))))
+    |};
+
+  (* Test 62: Both arguments need their own name *)
+  run_test
+    ~name: "Constructor applied to the same variable twice"
+    ~expected: 77
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
+
+let unbox(b: box): int = match b with { mk(n) => n }
+
+let dup(b: box): pair(box)(box) = mk_pair{box}{box}(b)(b)
+
+let main: int =
+  match dup(mk(7)) with
+  { mk_pair{_}{_}(x)(y) => unbox(x) + (unbox(y) * 10)
+  }
+    |};
+
+  (* Test 63: The destination of the last field is not the root destination *)
+  run_test
+    ~name: "Unfold a three-field constructor"
+    ~expected: 321
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data three: type where
+  { mk3: box -> box -> box -> three
+  }
+
+let fill3(x: box)(d: dest(three)): unit =
+  let (d1, d2, d3) = d @ mk3 in
+  let _ = fill(d1)(mk(1)) in
+  let _ = fill(d2)(mk(2)) in
+  fill(d3)(x)
+
+let run(n: int): int =
+  let r = update alloc{three}() with { (d) => fill3(mk(n))(d) } in
+  match finalize(r) with
+  { mk3(a)(b)(c) =>
+      match a with { mk(i) => match b with { mk(j) => match c with { mk(k) =>
+        i + (j * 10) + (k * 100) } } }
+  }
+
+let main: int = run(3)
+    |};
+
+  (* Test 64: The same below the root *)
+  run_test
+    ~name: "Unfold a three-field constructor recursively"
+    ~expected: 78
+    {|
+data tri: type where
+  { tip: int -> tri
+  ; fork: tri -> tri -> tri -> tri
+  }
+
+let build(n: int)(d: dest(tri)): unit =
+  ifz(n) then fill(d)(tip(1))
+  else
+    let (d1, d2, d3) = d @ fork in
+    let _ = build(n - 1)(d1) in
+    let _ = fill(d2)(tip(10)) in
+    build(n - 1)(d3)
+
+let sum(t: tri): int =
+  match t with
+  { tip(n) => n
+  ; fork(a)(b)(c) => sum(a) + sum(b) + sum(c)
+  }
+
+let run(n: int): int =
+  let r = update alloc{tri}() with { (d) => build(n)(d) } in
+  sum(finalize(r))
+
+let main: int = run(3)
+    |};
+
+  (* Test 65: A boxed last field is not a filled root destination *)
+  run_test
+    ~name: "Three-field constructor matched inside a definition"
+    ~expected: 1322
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data w: type where
+  { wrap: box -> w
+  }
+
+data three: type where
+  { mk3: w -> w -> w -> three
+  }
+
+let unw(x: w): int = match x with { wrap(b) => match b with { mk(n) => n } }
+
+let get(t: three)(z: int): int =
+  let y = z + 1 in
+  match t with
+  { mk3(a)(b)(c) => y + unw(a) + (unw(b) * 10) + (unw(c) * 100)
+  }
+
+let main: int = get(mk3(wrap(mk(1)))(wrap(mk(2)))(wrap(mk(3))))(1000)
+    |};
+
+  (* Test 66: The block of a filled root destination can be shared *)
+  run_test
+    ~name: "Finalized value used three times"
+    ~expected: 444
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+let unbox(b: box): int = match b with { mk(n) => n }
+
+let run(x: int): int =
+  let r = update alloc{box}() with { (d) => fill(d)(mk(x)) } in
+  let b = finalize(r) in
+  unbox(b) + (unbox(b) * 10) + (unbox(b) * 100)
+
+let main: int = run(4)
+    |};
+
+  (* Test 67: The type of the match is only known from its branches *)
+  run_test
+    ~name: "Match bound by a let"
+    ~expected: 1
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data lin wrap: type where
+  { w: dest(box) -> wrap
+  }
+
+let run(x: int): int =
+  let r = update alloc{box}() with { (d) =>
+      let p = w(d) in
+      let _ = match p with { w(d1) => fill(d1)(mk(x)) } in
+      ()
+    } in
+  match finalize(r) with
+  { mk(n) => n
+  }
+
+let main: int = run(1)
+    |};
+
+  (* Test 68: Its branches have to agree on that type *)
+  run_reject_test
+    ~name: "Reject: match branches of different types"
+    ~expected: "unification failed"
+    {|
+data bool: type where
+  { tt: bool
+  ; ff: bool
+  }
+
+let f(b: bool): int =
+  let x = match b with { tt => 1 ; ff => () } in
+  0
 
 let main: int = 0
     |};

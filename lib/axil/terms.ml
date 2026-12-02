@@ -696,13 +696,14 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
     The only place where weakening, contraction, and exchange can occur.
     Creates a new ordered context Γ' with the substituted bindings for s. *)
   | Substitute (mapping, body) ->
-      (* Contraction and weakening must respect the usage of each binding *)
+      (* A linear binding is neither copied nor dropped. An erased one is
+         only checked in Melcore: here every value is named and passed on. *)
       let* () = List.fold_left (fun acc (v, ct) ->
         let* () = acc in
         let declared = binding_use ctx ct in
         let uses = Use.of_count (List.length
           (List.filter (fun (_, src) -> Ident.equal src v) mapping)) in
-        if Use.leq declared uses then Ok ()
+        if declared <> Lin || uses = Lin then Ok ()
         else Error (UsageViolation { var = v; declared; uses })
       ) (Ok ()) (Ident.to_list ctx.term_vars) in
       (* Build new ordered context from the substitution mapping.
