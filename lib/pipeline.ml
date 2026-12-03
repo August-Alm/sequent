@@ -40,6 +40,7 @@ module MelcoreStage = struct
 
   let type_check (decs: MTypes.dec list) (defs: MTerms.definitions)
       : ((MTypes.dec list * MTerms.typed_definitions), string) result =
+    Melcore.Promote.register decs defs;
     let ctx = MTerms.make_tc_context decs defs in
     let decs_ok = List.fold_left (fun acc (dec: MTypes.dec) ->
       match acc, MTerms.check_declaration ctx dec with

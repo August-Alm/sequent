@@ -42,6 +42,7 @@ let rec typ_uses_vars (vars: Ident.t list) (ty: typ): bool =
   | Forall (_, k, b) -> typ_uses_vars vars k || typ_uses_vars vars b
   | Arrow (a, b) -> typ_uses_vars vars a || typ_uses_vars vars b
   | PromotedCtor (_, _, args) -> List.exists (typ_uses_vars vars) args
+  | PromotedFun (_, args) -> List.exists (typ_uses_vars vars) args
   | Dest t -> typ_uses_vars vars t
 
 (** Check if a type contains a free type variable (TVar); the variable of a
@@ -55,6 +56,7 @@ let typ_has_tvar (ty: typ): bool =
     | Forall (v, k, b) -> go bound k || go (v :: bound) b
     | Arrow (a, b) -> go bound a || go bound b
     | PromotedCtor (_, _, args) -> List.exists (go bound) args
+    | PromotedFun (_, args) -> List.exists (go bound) args
     | Dest t -> go bound t
   in
   go [] ty
@@ -126,6 +128,7 @@ and translate_typ (ctx: transform_ctx) (ty: typ): typ =
   | Sgn (name, args) -> Sgn (name, List.map (translate_typ ctx) args)
   | PromotedCtor (data, ctor, args) ->
       PromotedCtor (data, ctor, List.map (translate_typ ctx) args)
+  | PromotedFun (f, args) -> PromotedFun (f, List.map (translate_typ ctx) args)
   | Arrow (t1, t2) -> Arrow (translate_typ ctx t1, translate_typ ctx t2)
   | Dest t -> Dest (translate_typ ctx t)
   | TVar _ | TMeta _ | Base _ | Ext _ -> ty

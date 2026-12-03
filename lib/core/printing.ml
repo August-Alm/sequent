@@ -79,6 +79,8 @@ and pp_typ ?(nested=false) (t: typ) : string =
   | PromotedCtor (dec, ctor, args) ->
       let args_str = comma_sep (List.map (pp_typ ~nested:false) args) in
       "'" ^ pp_sym dec ^ "." ^ pp_sym ctor ^ parens args_str
+  | PromotedFun (f, args) ->
+      pp_sym f ^ parens (comma_sep (List.map (pp_typ ~nested:false) args))
   | Forall (v, k, body) ->
       let inner = "∀" ^ pp_var v ^ ":" ^ pp_kind k ^ "." ^ pp_typ ~nested:false body in
       if nested then parens inner else inner
@@ -393,6 +395,8 @@ let rec pp_ground_arg (arg: Mono_spec.ground_arg) : string =
   | Mono_spec.GroundPromoted (_, ctor, []) -> "'" ^ Path.name ctor
   | Mono_spec.GroundPromoted (_, ctor, args) ->
       "'" ^ Path.name ctor ^ parens (comma_sep (List.map pp_ground_arg args))
+  | Mono_spec.GroundCall (f, args) ->
+      Path.name f ^ parens (comma_sep (List.map pp_ground_arg args))
   | Mono_spec.GroundRigid v -> Ident.name v
   | Mono_spec.GroundForall (_, body) -> "∀. " ^ pp_ground_arg body
   | Mono_spec.GroundBound i -> "#" ^ string_of_int i

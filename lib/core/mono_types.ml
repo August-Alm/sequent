@@ -80,6 +80,8 @@ let ground_arg_to_typ (arg: Mono_spec.ground_arg): typ =
         Dest (convert bound t)
     | Mono_spec.GroundPromoted (data, ctor, args) ->
         PromotedCtor (data, ctor, List.map (convert bound) args)
+    | Mono_spec.GroundCall (f, args) ->
+        PromotedFun (f, List.map (convert bound) args)
     | Mono_spec.GroundRigid v -> TVar v
     | Mono_spec.GroundForall (kind, body) ->
         let v = Ident.fresh () in
@@ -107,7 +109,7 @@ let rec contains_forall (t: typ): bool =
   | Sgn (_, args) -> List.exists contains_forall args
   | Arrow (t1, t2) -> contains_forall t1 || contains_forall t2
   | Dest t -> contains_forall t
-  | TVar _ | TMeta _ | Ext _ | Base _ | PromotedCtor _ -> false
+  | TVar _ | TMeta _ | Ext _ | Base _ | PromotedCtor _ | PromotedFun _ -> false
 
 (** Extract the forall-bound variable from a higher-rank type.
     For raise(∀c:k. body), returns Some c *)

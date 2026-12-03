@@ -9,6 +9,7 @@
   - Generalized algebraic data types
   - Generalized algebraic codata types
   - Algebraic data types automatically promoted to the kind level
+  - Definitions over promoted data types that can be called in types
 *)
 
 open External
@@ -28,6 +29,31 @@ module Prim = struct
   let lack_ctor_sym = Path.access lack_sym "mk"
   let boxed_sym = Path.of_primitive 6 "boxed"
   let boxed_ctor_sym = Path.access boxed_sym "mk"
+end
+
+(* Definitions usable in types. The types of all stages share one table,
+  since unification has no context to carry them. *)
+module Promoted = struct
+  (* A closed kind: a promoted data type applied to kinds *)
+  type kind = Kind of Path.t * kind list
+
+  type tree =
+      Var of Ident.t
+    (* data type, constructor, type arguments, arguments *)
+    | Ctor of Path.t * Path.t * kind list * tree list
+    | Call of Path.t * tree list
+    (* matched variable; constructor, bound variables and body per branch *)
+    | Match of Ident.t * (Path.t * Ident.t list * tree) list
+
+  type fn = { params: (Ident.t * kind) list; result: kind; body: tree }
+
+  (* Error is the reason why a definition cannot be used in types *)
+  let table : (fn, string) result Path.tbl ref = ref Path.emptytbl
+
+  let reset () = table := Path.emptytbl
+  let add (name: Path.t) (entry: (fn, string) result) =
+    table := Path.add name entry !table
+  let find (name: Path.t) = Path.find_opt name !table
 end
 
 module type BASE = sig
@@ -67,6 +93,7 @@ module TypeSystem(Base: BASE) = struct
     | TMeta of Ident.t
     | Sgn of Path.t * typ list (* Signatures; applied data or codata type *)
     | PromotedCtor of Path.t * Path.t * typ list
+    | PromotedFun of Path.t * typ list (* Call of a promoted definition *)
     | Forall of Ident.t * typ * typ (* ∀(x: k). body, has kind - when x: k implies body: - *)
     | Dest of typ (* Destination type *)
 
@@ -166,6 +193,7 @@ module TypeSystem(Base: BASE) = struct
     | Unbound_meta_variable of Ident.t
     | Unknown_data_type of Path.t
     | Unknown_promoted_ctor of Path.t * Path.t
+    | Not_a_type_function of Path.t * string
     | Not_a_promoted_type of Path.t
     | Invalid_kind of typ
     | Kind_mismatch of { expected: typ; actual: typ; in_type: typ }
@@ -207,10 +235,13 @@ module TypeSystem(Base: BASE) = struct
     | Sgn (name, args) -> Sgn (name, List.map (apply_subst sbs) args)
     | PromotedCtor (data_name, ctor_name, args) ->
         PromotedCtor (data_name, ctor_name, List.map (apply_subst sbs) args)
+    | PromotedFun (f, args) -> PromotedFun (f, List.map (apply_subst sbs) args)
     | Dest t' -> Dest (apply_subst sbs t')
     | _ -> t
 
-  let rec occurs v t =
+  (* With ~calls:false, an occurrence in an argument of a call does not count *)
+  let rec occurs ?(calls=true) v t =
+    let occurs = occurs ~calls in
     match t with
       TVar v' -> Ident.equal v v'
     | TMeta v' -> Ident.equal v v'
@@ -218,6 +249,7 @@ module TypeSystem(Base: BASE) = struct
     | Forall (x, k, body) -> occurs v k || (not (Ident.equal v x) && occurs v body)
     | Sgn (_, args) -> List.exists (occurs v) args
     | PromotedCtor (_, _, args) -> List.exists (occurs v) args
+    | PromotedFun (_, args) -> calls && List.exists (occurs v) args
     | Dest t' -> occurs v t'
     | _ -> false
 
@@ -233,6 +265,8 @@ module TypeSystem(Base: BASE) = struct
         Sgn (name, List.map (apply_fresh_subst sbs) args)
     | PromotedCtor (d, c, args) ->
         PromotedCtor (d, c, List.map (apply_fresh_subst sbs) args)
+    | PromotedFun (f, args) ->
+        PromotedFun (f, List.map (apply_fresh_subst sbs) args)
     | Forall (x, k, body) ->
         (* Avoid capture: if x is in sbs, we need to rename *)
         if Ident.contains_key x sbs then
@@ -244,7 +278,109 @@ module TypeSystem(Base: BASE) = struct
     | Dest t' -> Dest (apply_fresh_subst sbs t')
     | _ -> t
 
-  let rec unify t1 t2 sbs =
+  let rec of_kind (Promoted.Kind (name, args)) : typ =
+    Sgn (name, List.map of_kind args)
+
+  (* Unfold a call. Error has the matched argument that is not a constructor,
+     if the definition is known. *)
+  let rec unfold (f: Path.t) (args: typ list) : (typ, typ option) result =
+    match Promoted.find f with
+      Some (Ok fn) when List.length fn.params = List.length args ->
+        let env = List.fold_left2 (fun env (x, _) arg -> Ident.add x arg env)
+          Ident.emptytbl fn.params args in
+        eval env fn.body
+    | _ -> Error None
+
+  and eval (env: typ Ident.tbl) (tree: Promoted.tree)
+      : (typ, typ option) result =
+    let eval_all trees =
+      List.fold_right (fun tree acc ->
+        let* rest = acc in
+        let* t = eval env tree in
+        Ok (t :: rest)
+      ) trees (Ok [])
+    in
+    match tree with
+      Promoted.Var x -> Ok (Ident.find x env)
+    | Promoted.Ctor (data, ctor, kinds, args) ->
+        let* args = eval_all args in
+        Ok (PromotedCtor (data, ctor, List.map of_kind kinds @ args))
+    | Promoted.Call (f, args) ->
+        let* args = eval_all args in
+        Ok (PromotedFun (f, args))
+    | Promoted.Match (x, branches) ->
+        let scrutinee = whnf (Ident.find x env) in
+        (match scrutinee with
+          PromotedCtor (_, ctor, args) ->
+            let branch = List.find_opt (fun (c, vars, _) ->
+              Path.equal c ctor && List.length vars <= List.length args
+            ) branches in
+            (match branch with
+              Some (_, vars, body) ->
+                (* The arguments start with the type arguments *)
+                let skip = List.length args - List.length vars in
+                let fields = List.filteri (fun i _ -> i >= skip) args in
+                let env = List.fold_left2 (fun env x t -> Ident.add x t env)
+                  env vars fields in
+                eval env body
+            | None -> Error (Some scrutinee))
+        | _ -> Error (Some scrutinee))
+
+  (* Head normal form: calls are unfolded until one waits for an argument *)
+  and whnf (t: typ) : typ =
+    match t with
+      PromotedFun (f, args) ->
+        (match unfold f args with Ok t' -> whnf t' | Error _ -> t)
+    | _ -> t
+
+  let rec normal_form (t: typ) : typ =
+    match whnf t with
+      Arrow (t1, t2) -> Arrow (normal_form t1, normal_form t2)
+    | Sgn (name, args) -> Sgn (name, List.map normal_form args)
+    | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map normal_form args)
+    | PromotedFun (f, args) -> PromotedFun (f, List.map normal_form args)
+    | Forall (x, k, body) -> Forall (x, normal_form k, normal_form body)
+    | Dest t' -> Dest (normal_form t')
+    | t' -> t'
+
+  (* The variable that the first stuck call in a type waits for *)
+  let rec waits_for (t: typ) : Ident.t option =
+    match whnf t with
+      PromotedFun (f, args) ->
+        (match unfold f args with
+          Error (Some (TVar v | TMeta v)) -> Some v
+        | Error (Some arg) -> waits_for arg
+        | _ -> List.find_map waits_for args)
+    | Sgn (_, args) | PromotedCtor (_, _, args) -> List.find_map waits_for args
+    | _ -> None
+
+  (* Equal as they stand, with nothing left to solve *)
+  let rec identical (t1: typ) (t2: typ) : bool =
+    let all ts1 ts2 =
+      List.length ts1 = List.length ts2 && List.for_all2 identical ts1 ts2 in
+    match whnf t1, whnf t2 with
+      TVar v1, TVar v2 | TMeta v1, TMeta v2 -> Ident.equal v1 v2
+    | Sgn (n1, ts1), Sgn (n2, ts2) -> Path.equal n1 n2 && all ts1 ts2
+    | PromotedCtor (_, c1, ts1), PromotedCtor (_, c2, ts2) ->
+        Path.equal c1 c2 && all ts1 ts2
+    | PromotedFun (f1, ts1), PromotedFun (f2, ts2) ->
+        Path.equal f1 f2 && all ts1 ts2
+    | _ -> false
+
+  (* Set while checking code that runs only if an undecided equation holds.
+     What follows from the equation is not derived; instead, type-level
+     values that differ are let through. *)
+  let assuming = ref false
+
+  let assume (check: unit -> 'a) : 'a =
+    let outer = !assuming in
+    assuming := true;
+    Fun.protect ~finally:(fun () -> assuming := outer) check
+
+  (* An equation with a stuck call can be neither solved nor refuted:
+     undecided says if it may pass, and nothing is learned from it. *)
+  let rec unify_with (undecided: typ -> typ -> bool) t1 t2 sbs =
+    let unify = unify_with undecided in
     let rec fold_zip acc = function
       | [], [] -> acc
       | x :: xs, y :: ys ->
@@ -252,13 +388,18 @@ module TypeSystem(Base: BASE) = struct
             fold_zip (unify x y subst') (xs, ys))
       | _ -> None
     in
-    let t1 = apply_subst sbs t1 in
-    let t2 = apply_subst sbs t2 in
-    match t1, t2 with
+    let t1 = whnf (apply_subst sbs t1) in
+    let t2 = whnf (apply_subst sbs t2) in
+    let pass () = if undecided t1 t2 then Some sbs else None in
+    let result = match t1, t2 with
       TVar v1, TVar v2 when Ident.equal v1 v2 -> Some sbs
     | TMeta v1, TMeta v2 when Ident.equal v1 v2 -> Some sbs
     | TMeta v, t | t, TMeta v ->
-        if occurs v t then None else Some (Ident.add v t sbs)
+        if not (occurs v t) then Some (Ident.add v t sbs)
+        else if occurs ~calls:false v t then None
+        else pass ()
+    | PromotedFun _, PromotedFun _ when identical t1 t2 -> Some sbs
+    | PromotedFun _, _ | _, PromotedFun _ -> pass ()
     | TVar _, _ | _, TVar _ -> None
     | Arrow (a1, b1), Arrow (a2, b2) ->
         Option.bind (unify a1 a2 sbs) (unify b1 b2)
@@ -279,6 +420,13 @@ module TypeSystem(Base: BASE) = struct
         fold_zip (Some sbs) (args1, args2)
     | Dest t1', Dest t2' -> unify t1' t2' sbs
     | _ -> None
+    in
+    match result, t1, t2 with
+      None, (PromotedCtor _ | PromotedFun _), _
+    | None, _, (PromotedCtor _ | PromotedFun _) when !assuming -> Some sbs
+    | _ -> result
+
+  let unify t1 t2 sbs = unify_with (fun _ _ -> false) t1 t2 sbs
 
   let equiv sbs t1 t2 =
     match unify t1 t2 sbs with Some _ -> true | None -> false
@@ -338,6 +486,27 @@ module TypeSystem(Base: BASE) = struct
       [], [] -> Ok ()
     | x :: xs', y :: ys' -> let* _ = f x y in check_all2 f xs' ys'
     | _ -> Error (Arity_mismatch { kind = None; num_args = 0 })
+
+  (* The promoted definition that a call in a type refers to *)
+  let promoted_fn (f: Path.t) (num_args: int)
+      : (Promoted.fn, kind_error) result =
+    match Promoted.find f with
+      Some (Ok fn) when List.length fn.params = num_args -> Ok fn
+    | Some (Ok fn) ->
+        Error (Arity_mismatch { kind = Some (of_kind fn.result); num_args })
+    | Some (Error reason) -> Error (Not_a_type_function (f, reason))
+    | None -> Error (Not_a_type_function (f, "it is not a definition"))
+
+  (* Every call in a type is the call of a promoted definition *)
+  let rec check_calls (t: typ) : (unit, kind_error) result =
+    match t with
+      PromotedFun (f, args) ->
+        let* _ = promoted_fn f (List.length args) in
+        check_all check_calls args
+    | Sgn (_, args) | PromotedCtor (_, _, args) -> check_all check_calls args
+    | Arrow (t1, t2) | Forall (_, t1, t2) -> check_all check_calls [t1; t2]
+    | Dest t' -> check_calls t'
+    | Base _ | Ext _ | TVar _ | TMeta _ -> Ok ()
 
   (* Check if a type is a valid kind (can classify types) *)
   let rec valid_kind (ctx: context) (t: typ) : (unit, kind_error) result =
@@ -423,6 +592,12 @@ module TypeSystem(Base: BASE) = struct
           ) subst_arg_kinds kind_args in
           let subst_result = apply_fresh_subst ty_subst info.result_kind in
           Ok subst_result
+    | PromotedFun (f, args) ->
+        let* fn = promoted_fn f (List.length args) in
+        let* _ = check_all2 (fun (_, kind) arg ->
+          check_kind ctx arg (of_kind kind)
+        ) fn.params args in
+        Ok (of_kind fn.result)
     | Dest tty ->
         infer_kind ctx tty
 
@@ -540,13 +715,14 @@ module TypeSystem(Base: BASE) = struct
     if not all_valid then None
     else Some temp_ctx
 
-  (* Check if a constructor is reachable given scrutinee type arguments *)
+  (* Check if a constructor is reachable given scrutinee type arguments.
+     It is, as long as a stuck call leaves that open. *)
   let is_xtor_reachable (_ctx: context) (dec: dec) (xtor: xtor) (scrutinee_args: typ list)
       : subst option =
     let _, fresh_subst = freshen_meta xtor.quantified in
     let fresh_result = apply_fresh_subst fresh_subst xtor.main in
     let scrutinee_type = Sgn (dec.name, scrutinee_args) in
-    unify fresh_result scrutinee_type Ident.emptytbl
+    unify_with (fun _ _ -> true) fresh_result scrutinee_type Ident.emptytbl
 
   (* Check exhaustivity: all reachable constructors must be covered *)
   let check_exhaustive
@@ -578,6 +754,7 @@ module TypeSystem(Base: BASE) = struct
       | Arrow (t1, t2) -> collect_metas (collect_metas acc t1) t2
       | Sgn (_, args) -> List.fold_left collect_metas acc args
       | PromotedCtor (_, _, args) -> List.fold_left collect_metas acc args
+      | PromotedFun (_, args) -> List.fold_left collect_metas acc args
       | Forall (_, k, body) -> collect_metas (collect_metas acc k) body
       | Dest t -> collect_metas acc t
     in
@@ -628,6 +805,7 @@ module TypeSystem(Base: BASE) = struct
       | Arrow (t1, t2) -> Arrow (typ_vars_to_metas t1, typ_vars_to_metas t2)
       | Sgn (n, args) -> Sgn (n, List.map typ_vars_to_metas args)
       | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map typ_vars_to_metas args)
+      | PromotedFun (f, args) -> PromotedFun (f, List.map typ_vars_to_metas args)
       | Forall (x, k, body) -> Forall (x, typ_vars_to_metas k, typ_vars_to_metas body)
       | _ -> t
     in
@@ -645,7 +823,9 @@ module TypeSystem(Base: BASE) = struct
         let fresh_quant_metas = List.filteri (fun i _ -> i < List.length xtor.quantified) fresh_all_metas in
         let fresh_exist_metas = List.filteri (fun i _ -> i >= List.length xtor.quantified) fresh_all_metas in
         let fresh_main = apply_fresh_subst fresh_subst xtor.main in
-        let result = unify fresh_main meta_scrutinee Ident.emptytbl in
+        (* A constructor that a stuck call neither admits nor excludes stays *)
+        let result =
+          unify_with (fun _ _ -> true) fresh_main meta_scrutinee Ident.emptytbl in
         match result with
           Some unified_subst -> 
             (* Compose: fresh_subst maps original vars to metas,

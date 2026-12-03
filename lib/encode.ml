@@ -48,6 +48,8 @@ let rec encode_type (sorts: data_sort Path.tbl) (t: MTy.typ) : CTy.typ =
       | Codata -> raise (CTy.Sgn (p, List.map (encode_type sorts) args)))
   | MTy.PromotedCtor (d, c, args) ->
       CTy.PromotedCtor (d, c, List.map (encode_type sorts) args)
+  | MTy.PromotedFun (f, args) ->
+      CTy.PromotedFun (f, List.map (encode_type sorts) args)
   | MTy.Forall (x, k, body) ->
       (* Forall is codata/negative, so wrap result in raise.
         Body type is positive (like all types now), keep it as-is.

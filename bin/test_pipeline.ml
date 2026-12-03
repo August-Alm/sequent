@@ -2241,6 +2241,98 @@ let grow(g: {c} c -> int)(x: int): int =
 let main: int = grow(fun{c}(z: c) => 1)(0)
     |};
 
+  (* Test 81: add is called in types; head needs add(1)(1) to be a successor *)
+  run_test
+    ~name:"Promoted function (append)"
+    ~expected:42
+    {|
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data vec: type -> nat -> type where
+  { nil: {a} vec(a)(zero)
+  ; cons: {a}{n: nat} a -> vec(a)(n) -> vec(a)(succ(n))
+  }
+
+let add(m: nat)(n: nat): nat =
+  match m with
+  { zero => n
+  ; succ(k) => succ(add(k)(n))
+  }
+
+let append{a}{m: nat}{n: nat}(xs: vec(a)(m))(ys: vec(a)(n)): vec(a)(add(m)(n)) =
+  match xs with
+  { nil{_} => ys
+  ; cons{_}{k}(x)(rest) => cons{a}{add(k)(n)}(x)(append{a}{k}{n}(rest)(ys))
+  }
+
+let head{a}{n: nat}(v: vec(a)(succ(n))): a =
+  match v with
+  { cons{_}{_}(x)(rest) => x
+  }
+
+let main: int =
+  let xs = cons{int}{zero}(42)(nil{int}) in
+  let ys = cons{int}{zero}(7)(nil{int}) in
+  head{int}{succ(zero)}(append{int}{succ(zero)}{succ(zero)}(xs)(ys))
+    |};
+
+  (* Test 82: add(m)(n) is a successor or not, depending on m *)
+  run_reject_test
+    ~name: "Reject: match on a value whose index is a stuck call"
+    ~expected: "indexed by m first"
+    {|
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data vec: type -> nat -> type where
+  { nil: {a} vec(a)(zero)
+  ; cons: {a}{n: nat} a -> vec(a)(n) -> vec(a)(succ(n))
+  }
+
+let add(m: nat)(n: nat): nat =
+  match m with
+  { zero => n
+  ; succ(k) => succ(add(k)(n))
+  }
+
+let empty{a}{m: nat}{n: nat}(v: vec(a)(add(m)(n))): int =
+  match v with
+  { nil{_} => 1
+  ; cons{_}{k}(x)(rest) => 0
+  }
+
+let main: int = 0
+    |};
+
+  (* Test 83: Matching could never tell if such a constructor applies *)
+  run_reject_test
+    ~name: "Reject: call in the result type of a constructor"
+    ~expected: "result type of join must not call a definition"
+    {|
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data rope: nat -> type where
+  { leaf: rope(succ(zero))
+  ; join: {m: nat}{n: nat} rope(m) -> rope(n) -> rope(add(m)(n))
+  }
+
+let add(m: nat)(n: nat): nat =
+  match m with
+  { zero => n
+  ; succ(k) => succ(add(k)(n))
+  }
+
+let main: int = 0
+    |};
+
   (* Final Summary *)
   print_endline "════════════════════════════════════════════════════════════════";
   Printf.printf "Results: %d/%d tests passed\n" !pass_count !test_count;

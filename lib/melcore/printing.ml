@@ -95,6 +95,9 @@ and pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
       let base = "'" ^ pp_path dec ^ "." ^ pp_path ctor in
       let args_str = List.map (fun a -> parens (pp_typ ~cfg ~nested:false a)) args in
       base ^ String.concat "" args_str
+  | PromotedFun (f, args) ->
+      let args_str = List.map (fun a -> parens (pp_typ ~cfg ~nested:false a)) args in
+      pp_path f ^ String.concat "" args_str
   | Forall (x, k, body) ->
       (* Depolarize body to show user-level type *)
       let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg k else "" in
@@ -113,7 +116,8 @@ and pp_typ_base ?(cfg=default_config) (t: typ) : string =
    Only Fun and Forall need parens since they use infix/prefix syntax. *)
 and pp_typ_atom ?(cfg=default_config) (t: typ) : string =
   match t with
-    Base _ | Ext _ | TVar _ | TMeta _ | Sgn _ | PromotedCtor _ | Arrow _ -> pp_typ ~cfg t
+    Base _ | Ext _ | TVar _ | TMeta _ | Sgn _ | PromotedCtor _ | PromotedFun _
+  | Arrow _ -> pp_typ ~cfg t
   | Forall _ -> parens (pp_typ ~cfg t)
   | Dest t -> "dest" ^ parens (pp_typ ~cfg t)
 
@@ -494,6 +498,8 @@ let pp_kind_error ?(cfg=default_config) (err: Types.MelcoreTypes.kind_error) : s
       "unknown data type: " ^ pp_path p
   | Unknown_promoted_ctor (dec, ctor) ->
       "unknown promoted constructor: '" ^ pp_path dec ^ "." ^ pp_path ctor
+  | Not_a_type_function (f, reason) ->
+      pp_path f ^ " cannot be used in a type: " ^ reason
   | Not_a_promoted_type p ->
       "not a promoted type: " ^ pp_path p
   | Invalid_kind k ->
@@ -552,6 +558,14 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       ": missing " ^ String.concat ", " (List.map pp_path missing)
   | UnificationFailed (t1, t2) ->
       "unification failed: " ^ pp_typ ~cfg t1 ^ " ≠ " ^ pp_typ ~cfg t2
+  | StuckMatch { xtor; left; right } ->
+      let waits_for = Types.MelcoreTypes.waits_for in
+      let hint = match waits_for left, waits_for right with
+          Some v, _ | None, Some v ->
+            "; match on a value whose type is indexed by " ^ pp_ident v ^ " first"
+        | None, None -> "" in
+      "cannot tell whether " ^ pp_path xtor ^ " applies: " ^
+      pp_typ ~cfg left ^ " = " ^ pp_typ ~cfg right ^ " is undecided" ^ hint
   | EscapingTypeVar { var; typ } ->
       "inferred type " ^ pp_typ ~cfg typ ^ " mentions type variable " ^
       pp_ident var ^ ", which is bound by a pattern and unknown outside \

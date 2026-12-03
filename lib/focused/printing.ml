@@ -69,6 +69,8 @@ let rec pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
   | PromotedCtor (dec, ctor, args) ->
       let args_str = comma_sep (List.map (pp_typ ~cfg ~nested:false) args) in
       "'" ^ pp_sym dec ^ "." ^ pp_sym ctor ^ brackets args_str
+  | PromotedFun (f, args) ->
+      pp_sym f ^ parens (comma_sep (List.map (pp_typ ~cfg ~nested:false) args))
   | Forall (id, k, body) ->
       let binder = 
         if cfg.show_types 

@@ -21,7 +21,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 1. **Surface Language (Lang)**
 2. **Melcore** Desugared and fully type annotated 
 3. **Core** Polarized sequent calculus
-4. **Monomorphization (including higher rank)
+4. **Monomorphized Core** (including higher rank)
 5. **Focused** Normalized ("focused") representation
 6. **Axil** Linearized and monomorphized representation
 7. **ASM** Currently only AArch64/Arm64
@@ -45,18 +45,22 @@ let ints_from(i: int): stream(int) =
       ; next => some{stream(int)}(ints_from(i + 1))
       }
 ```
+
 Here is an example making use of GADT and data kind features:
+
 ```
 data nat: type where
   { zero: nat
   ; succ: nat -> nat
   }
 
+--- Here `nat` in the signature is a kind. Promotion is automatic.
 data single_nat: nat -> type where
   { single_zero: single_nat(zero)
   ; single_succ: {n: nat} single_nat(n) -> single_nat(succ(n))
   }
 
+--- Again, `nat` as a kind.
 data vec: type -> nat -> type where
   { nil: {a} vec(a)(zero)
   ; cons: {a}{n: nat} a -> vec(a)(n) -> vec(a)(succ(n))
@@ -73,8 +77,29 @@ let length{a}{n: nat}(v: vec(a)(n)): single_nat(n) =
   { nil{_} => single_zero
   ; cons{_}{m}(x)(xs) => single_succ{m}(length{a}{m}(xs))
   }
+
+let add(m: nat)(n: nat): nat =
+  match m with
+  { zero => n
+  ; succ(k) => succ(add(k)(n))
+  }
+
+--- The `add` function has been promoted to the type level!
+let append{a}{m: nat}{n: nat}(xs: vec(a)(m))(ys: vec(a)(n)): vec(a)(add(m)(n)) =
+  match xs with
+  { nil{_} => ys
+  ; cons{_}{k}(x)(rest) => cons{a}{add(k)(n)}(x)(append{a}{k}{n}(rest)(ys))
+  }
+
+--- Note that the compiler knows that this is safe (exhaustive).
+let head{a}{n: nat}(v: vec(a)(succ(n))): a =
+  match v with
+  { cons{_}{_}(x)(rest) => x
+  }
 ```
+
 This example shows destinations in action, defining an optimized (tail-recursive, O(1) memory) list map function. The destination types are examples of linear types.
+
 ```
 data list: type -> type where
   { nil: {a} list(a)
@@ -95,7 +120,9 @@ let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
   let r = update init with { (ds) => map_dsp{a}{b}(f)(xs)(ds) } in
   finalize(r)
 ```
+
 Usage annotations say how often the values of a type are used: `lin` exactly once, `era` never, and `unr` (the default) any number of times. They go on data and codata declarations and on type parameters:
+
 ```
 --- A ticket has to be used exactly once
 data lin ticket: type where
@@ -119,6 +146,7 @@ let admit(p: permit)(t: ticket): int = redeem(pass{ticket}(t))
 
 let main: int = admit(granted)(issue(42))
 ```
+
 The type checker rejects `redeem(t) + redeem(t)` (used more than once), a function that ignores its ticket (never used), a function that returns its permit (erased variable used), and `pass{ticket}` if `a` is declared without `lin`.
 
 ## Building and Running

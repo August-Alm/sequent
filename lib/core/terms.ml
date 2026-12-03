@@ -394,6 +394,13 @@ let check_branch
         let inst_args =
           List.map (chiral_map (apply_fresh_subst exist_subst)) xtor.argument_types
         in
+        (* The refinement speaks of the existentials: they are these type vars *)
+        let branch_subs =
+          List.fold_left2 (fun s (old_v, _) new_v ->
+            if Ident.equal old_v new_v then s
+            else Ident.add new_v (TMeta old_v) s
+          ) branch_subs xtor.existentials type_vars
+        in
         (* Extend context with existential type vars and term vars *)
         let ctx' =
           List.fold_left2 (fun c new_v (_, k) -> extend_tyvar c new_v k)

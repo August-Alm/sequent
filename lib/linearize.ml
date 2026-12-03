@@ -81,6 +81,8 @@ let rec convert_typ (t: FTy.typ) : ATy.typ =
   | FTy.Sgn (p, args) -> ATy.Sgn (p, List.map convert_typ args)
   | FTy.PromotedCtor (d, c, args) -> 
       ATy.PromotedCtor (d, c, List.map convert_typ args)
+  | FTy.PromotedFun (f, args) ->
+      ATy.PromotedFun (f, List.map convert_typ args)
   | FTy.Forall (v, k, body) -> 
       ATy.Forall (v, convert_typ k, convert_typ body)
   | FTy.Dest t ->

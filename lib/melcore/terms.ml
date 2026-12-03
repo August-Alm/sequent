@@ -442,6 +442,8 @@ type check_error =
   | TypeArgArityMismatch of { xtor: sym; expected: int; got: int }
   | NonExhaustive of { dec: sym; missing: sym list }
   | UnificationFailed of typ * typ
+  (* The two types are equal or not depending on a stuck call *)
+  | StuckMatch of { xtor: sym; left: typ; right: typ }
   | EscapingTypeVar of { var: var; typ: typ }
   | RefinedTypeEscapes of { var: var; refined: typ; typ: typ }
   | UnresolvedType of typ
@@ -499,7 +501,8 @@ let rec metas_of (t: typ) : Ident.t list =
     TMeta m -> [m]
   | Arrow (a, b) -> metas_of a @ metas_of b
   | Forall (_, k, body) -> metas_of k @ metas_of body
-  | Sgn (_, args) | PromotedCtor (_, _, args) -> List.concat_map metas_of args
+  | Sgn (_, args) | PromotedCtor (_, _, args) | PromotedFun (_, args) ->
+      List.concat_map metas_of args
   | Dest a -> metas_of a
   | _ -> []
 
@@ -513,6 +516,7 @@ let rec resolve_metas (sbs: subst) (t: typ) : typ =
   | Forall (x, k, body) -> Forall (x, go k, go body)
   | Sgn (name, args) -> Sgn (name, List.map go args)
   | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map go args)
+  | PromotedFun (f, args) -> PromotedFun (f, List.map go args)
   | Dest a -> Dest (go a)
   | _ -> t
 
@@ -522,7 +526,7 @@ let rec contains (part: typ) (t: typ) : bool =
   (match t with
     Arrow (a, b) -> contains part a || contains part b
   | Forall (_, k, body) -> contains part k || contains part body
-  | Sgn (_, args) | PromotedCtor (_, _, args) ->
+  | Sgn (_, args) | PromotedCtor (_, _, args) | PromotedFun (_, args) ->
       List.exists (contains part) args
   | Dest a -> contains part a
   | _ -> false)
@@ -532,7 +536,9 @@ let unify_or_error
     (t1: typ) (t2: typ) (sbs: subst) : (subst, check_error) result =
   match unify t1 t2 sbs with
     Some sbs' -> Ok sbs'
-  | None -> Error (UnificationFailed (apply_subst sbs t1, apply_subst sbs t2))
+  | None ->
+      let shown t = normal_form (apply_subst sbs t) in
+      Error (UnificationFailed (shown t1, shown t2))
 
 (* ========================================================================= *)
 (* Type Extraction Helpers                                                   *)
@@ -685,6 +691,10 @@ let check_annotation (ctx: tc_context) (ty: typ)
     : (unit, check_error) result =
   Result.map_error (fun e -> KindError e)
     (check_kind ctx.tyctx ty (Base Types.MelcoreBase.Typ))
+
+(** Type arguments are not kind-checked, but what they call must be promoted *)
+let check_type_args (tys: typ list) : (unit, check_error) result =
+  Result.map_error (fun e -> KindError e) (check_all check_calls tys)
 
 (** An unrestricted or erased data type may not have a field of linear type *)
 let check_declaration (ctx: tc_context) (dec: dec)
@@ -960,6 +970,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
               ; got = List.length term_args })
           else
             let inst_args, inst_main = instantiate_ctor xtor type_args in
+            let* () = check_type_args type_args in
             let* () = check_ctor_instance ctx sbs xtor type_args inst_main in
             let* (typed_args, sbs) = check_args ctx sbs inst_args term_args in
             Ok (TypedCtor (dec_name, xtor_name, type_args, typed_args, inst_main), inst_main, sbs))
@@ -986,6 +997,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
               Expected types = [main; argN; ...; arg1] = main :: (reverse (tail argument_types))
               Result type = arg0 = head of argument_types *)
             let inst_args, inst_main = instantiate_dtor xtor type_args in
+            let* () = check_type_args type_args in
             (* A method is checked with its own type parameters unrestricted *)
             let* () = check_instances ctx sbs xtor.existentials
               (List.filteri (fun i _ -> i >= List.length xtor.quantified) type_args) in
@@ -1007,6 +1019,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
   
   (* alloc{a}() : [1] lack(a)(dest(a)) *)
   | Alloc a ->
+      let* () = check_type_args [a] in
       let result_ty = lack_sgn a (Dest a) in
       Ok (TypedAlloc (a, result_ty), result_ty, sbs)
 
@@ -1088,6 +1101,7 @@ and infer_unfold (ctx: tc_context) (sbs: subst) (dvars: var list) (d: term)
     None -> Error (UnboundXtor (dec_name, xtor_name))
   | Some xtor ->
       let inst_args, inst_main = instantiate_ctor xtor type_args in
+      let* () = check_type_args type_args in
       let* () = check_ctor_instance ctx sbs xtor type_args inst_main in
       let* (d', _, sbs) = check ctx sbs d (Dest inst_main) in
       if List.length dvars <> List.length inst_args then
@@ -1234,8 +1248,20 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
 
               (* Unify the xtor's main type with the scrutinee type (using metas).
                 For GADT: nil's main is vec(?a)(zero), unified with vec(?a')(?k')
-                produces ?k' = zero, enabling type refinement. *)
-              let* branch_sbs = unify_or_error inst_main (Sgn (dec.name, meta_type_args)) sbs in
+                produces ?k' = zero, enabling type refinement.
+                Whether the xtor applies must not hinge on a stuck call. *)
+              let scrut_ty = Sgn (dec.name, meta_type_args) in
+              let stuck = ref None in
+              let undecided left right =
+                if !stuck = None then stuck := Some (left, right);
+                true in
+              let* branch_sbs =
+                match unify_with undecided inst_main scrut_ty sbs, !stuck with
+                  Some branch_sbs, None -> Ok branch_sbs
+                | Some _, Some (left, right) ->
+                    Error (StuckMatch { xtor = xtor_name; left; right })
+                | None, _ -> unify_or_error inst_main scrut_ty sbs
+              in
 
               (* A variable the pattern says nothing about stays rigid; one
                 it refines stands for its meta in this branch only. *)
@@ -1244,8 +1270,11 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 match apply_subst s (TMeta meta) with
                   TMeta m -> Ok (Ident.add m (TVar orig) s, refined)
                 | TVar v when Ident.equal v orig -> Ok (s, refined)
-                | ty when occurs orig ty ->
+                | ty when occurs ~calls:false orig ty ->
                     Error (UnificationFailed (TVar orig, ty))
+                | ty when occurs orig ty ->
+                    Error (StuckMatch
+                      { xtor = xtor_name; left = TVar orig; right = ty })
                 | _ -> Ok (Ident.add orig (TMeta meta) s, (orig, meta) :: refined)
               ) (Ok (branch_sbs, [])) fresh_metas in
 
@@ -1395,7 +1424,7 @@ let check_definition (ctx: tc_context) (def: term_def)
   (* Every type has to be known by now *)
   let unresolved = ref None in
   let body' = map_types (fun ty ->
-    let ty = resolve_metas sbs ty in
+    let ty = normal_form (resolve_metas sbs ty) in
     if !unresolved = None && metas_of ty <> [] then unresolved := Some ty;
     ty) body' in
   let* () = match !unresolved with

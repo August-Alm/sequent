@@ -471,11 +471,19 @@ let check_branch_common
         let scrutinee_ty = Sgn (dec.name, scrutinee_meta_args) in
         
         (* Unify xtor's result type with scrutinee type to learn GADT constraints *)
-        let branch_subs = match unify xtor.main scrutinee_ty Ident.emptytbl with
+        let undecided = ref false in
+        let pass _ _ = undecided := true; true in
+        let branch_subs = match unify_with pass xtor.main scrutinee_ty Ident.emptytbl with
             Some gadt_subs ->
+              (* A variable equal to a type that mentions it is not refined *)
+              let circular k =
+                List.exists (fun (orig, m) ->
+                  Ident.equal m k && occurs orig (apply_subst gadt_subs (TMeta m))
+                ) tvar_to_meta in
               (* One that subs already implies would make it cyclic *)
               List.fold_left (fun acc (k, v) ->
-                if occurs k (apply_subst acc v) then acc else Ident.add k v acc
+                if circular k then (undecided := true; acc)
+                else if occurs k (apply_subst acc v) then acc else Ident.add k v acc
               ) subs (Ident.to_list gadt_subs)
           | None -> subs
         in
@@ -512,7 +520,9 @@ let check_branch_common
         let xtor_bindings = List.map2 (fun v ct -> (v, ct)) term_vars inst_args in
         (* Use build_ctx to determine ordering *)
         let ctx'' = build_ctx ctx' xtor_bindings in
-        check_cmd ctx'' branch_subs_with_tyvars cmd
+        let check () = check_cmd ctx'' branch_subs_with_tyvars cmd in
+        (* Whether this xtor applies hinges on a stuck call *)
+        if !undecided then assume check else check ()
 
 (** Check a clause branch (for Switch).
     ORDERED: xtor args Γi prepended to tail context Γ.

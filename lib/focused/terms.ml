@@ -316,12 +316,20 @@ let check_branch
           IMPORTANT: Use empty substitution, not incoming subs. The incoming subs
           may have TMeta -> TVar mappings that would prevent GADT refinement.
           We merge the GADT refinements with subs afterward. *)
-        let branch_subs = match unify xtor.main scrutinee_ty Ident.emptytbl with
+        let undecided = ref false in
+        let pass _ _ = undecided := true; true in
+        let branch_subs = match unify_with pass xtor.main scrutinee_ty Ident.emptytbl with
             Some gadt_subs ->
+              (* A variable equal to a type that mentions it is not refined *)
+              let circular k =
+                List.exists (fun (orig, m) ->
+                  Ident.equal m k && occurs orig (apply_subst gadt_subs (TMeta m))
+                ) tvar_to_meta in
               (* Merge: GADT refinements override incoming subs for TMetas we care about.
                 One that subs already implies would make it cyclic. *)
               List.fold_left (fun acc (k, v) ->
-                if occurs k (apply_subst acc v) then acc else Ident.add k v acc
+                if circular k then (undecided := true; acc)
+                else if occurs k (apply_subst acc v) then acc else Ident.add k v acc
               ) subs (Ident.to_list gadt_subs)
           | None -> 
               subs  (* If unification fails, continue with original subs *)
@@ -366,7 +374,9 @@ let check_branch
             refined_ctx type_vars all_type_params
         in
         let ctx'' = bind_xtor_term_args ctx' inst_args term_vars in
-        check_cmd ctx'' branch_subs_with_tyvars cmd
+        let check () = check_cmd ctx'' branch_subs_with_tyvars cmd in
+        (* Whether this xtor applies hinges on a stuck call *)
+        if !undecided then assume check else check ()
 
 (** Check all branches and verify exhaustiveness.
     For instantiated declarations, exhaustiveness is just checking all xtors are covered. *)

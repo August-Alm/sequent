@@ -162,7 +162,11 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
                       (* Otherwise look it up as a type variable. *)
                       (match lookup_type_var ctx x with
                         Some id -> MT.TVar id
-                      | None -> failwith ("Unbound type variable: " ^ x))))))
+                      | None ->
+                          (* Or as a definition without parameters *)
+                          (match lookup_term_symbol ctx x with
+                            Some path -> MT.PromotedFun (path, [])
+                          | None -> failwith ("Unbound type variable: " ^ x)))))))
 
   | AST_TyApp (t, args) ->
       (* Type application: could be List(int), algebra(b)(c), succ(n) etc.
@@ -215,7 +219,11 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
                               if all_args' = [] then MT.TVar id
                               else failwith ("Higher-kinded type variable application not supported: " ^ name)
                           | None ->
-                              failwith ("Unknown type in application: " ^ name)))))
+                              (* Or the call of a definition *)
+                              (match lookup_term_symbol ctx name with
+                                Some path -> MT.PromotedFun (path, all_args')
+                              | None ->
+                                  failwith ("Unknown type in application: " ^ name))))))
           | _ ->
               (* Complex type in function position - not supported *)
               failwith "Complex type application not supported"))
@@ -270,11 +278,23 @@ let rec free_type_vars_in_typ (t: MT.typ) : Ident.t list =
   | MT.Arrow (t1, t2) -> free_type_vars_in_typ t1 @ free_type_vars_in_typ t2
   | MT.Sgn (_, args) -> List.concat_map free_type_vars_in_typ args
   | MT.PromotedCtor (_, _, args) -> List.concat_map free_type_vars_in_typ args
+  | MT.PromotedFun (_, args) -> List.concat_map free_type_vars_in_typ args
   | MT.Forall (v, k, body) -> 
       let fv = free_type_vars_in_typ body in
       List.filter (fun x -> not (Ident.equal x v)) fv @
       free_type_vars_in_typ k
   | MT.Dest t -> free_type_vars_in_typ t
+
+(* Does a type call a definition? *)
+let rec calls_definition (t: MT.typ) : bool =
+  match t with
+    MT.PromotedFun _ -> true
+  | MT.Sgn (_, args) | MT.PromotedCtor (_, _, args) ->
+      List.exists calls_definition args
+  | MT.Arrow (t1, t2) | MT.Forall (_, t1, t2) ->
+      calls_definition t1 || calls_definition t2
+  | MT.Dest t -> calls_definition t
+  | MT.Base _ | MT.Ext _ | MT.TVar _ | MT.TMeta _ -> false
 
 let xtor_of_ast (ctx: conv_ctx) (ds: Common.Types.data_sort) (idx: int) (xtor: ast_xtor) : MT.xtor =
   (* Build context with type parameters *)
@@ -310,6 +330,12 @@ let xtor_of_ast (ctx: conv_ctx) (ds: Common.Types.data_sort) (idx: int) (xtor: a
         [] -> failwith ("Destructor " ^ xtor.name ^ " must have a receiver type")
       | main :: args -> (List.rev args, main))
   in
+
+  (* Matching could not tell if the xtor applies *)
+  if calls_definition main_from_ast then
+    failwith ("The " ^
+      (if ds = Common.Types.Data then "result" else "receiver") ^
+      " type of " ^ xtor.name ^ " must not call a definition");
   
   (* Wrap arguments as chiral types; only destinations are linear *)
   let chiral_args = List.map MT.prd arguments in
@@ -690,10 +716,11 @@ type desugar_result =
 let desugar (defs: ast_defs) : desugar_result =
   (* Phase 1: collect type symbols *)
   let ctx = collect_type_symbols defs in
-  (* Phase 2: build signatures with xtors *)
-  let ctx = build_signatures ctx defs in
-  (* Phase 3: collect term symbols for mutual recursion *)
+  (* Phase 2: collect term symbols: definitions call each other, and types
+     call definitions *)
   let ctx = collect_term_symbols ctx defs in
+  (* Phase 3: build signatures with xtors *)
+  let ctx = build_signatures ctx defs in
   (* Phase 4: convert term definitions *)
   let term_defs = List.map (term_def_of_ast ctx) defs.term_defs in
   (* Build term definitions table *)
@@ -714,6 +741,6 @@ let desugar (defs: ast_defs) : desugar_result =
 (* Convert a single term with given definitions context *)
 let desugar_term (defs: ast_defs) (trm: ast) : Trm.term =
   let ctx = collect_type_symbols defs in
-  let ctx = build_signatures ctx defs in
   let ctx = collect_term_symbols ctx defs in
+  let ctx = build_signatures ctx defs in
   term_of_ast ctx trm

@@ -80,6 +80,7 @@ let rec subst_type (ts: TySub.t) (t: CTy.typ) : CTy.typ =
   | CTy.Ext e -> CTy.Ext e
   | CTy.Sgn (p, args) -> CTy.Sgn (p, List.map (subst_type ts) args)
   | CTy.PromotedCtor (d, c, args) -> CTy.PromotedCtor (d, c, List.map (subst_type ts) args)
+  | CTy.PromotedFun (f, args) -> CTy.PromotedFun (f, List.map (subst_type ts) args)
   | CTy.Forall (x, k, body) -> CTy.Forall (x, subst_type ts k, subst_type ts body)
   | CTy.Dest t -> CTy.Dest (subst_type ts t)
 
@@ -182,6 +183,7 @@ let rec focus_type (t: CTy.typ) : FTy.typ =
   | CTy.TMeta v -> FTy.TMeta v
   | CTy.Sgn (p, args) -> FTy.Sgn (p, List.map focus_type args)
   | CTy.PromotedCtor (d, c, args) -> FTy.PromotedCtor (d, c, List.map focus_type args)
+  | CTy.PromotedFun (f, args) -> FTy.PromotedFun (f, List.map focus_type args)
   | CTy.Forall (x, k, body) -> FTy.Forall (x, focus_type k, focus_type body)
   | CTy.Dest t -> FTy.Dest (focus_type t)
 
