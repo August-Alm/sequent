@@ -416,14 +416,17 @@ let sig_of_def (def: term_def) : def_sig =
   ; return_type = def.return_type
   }
 
-(* A term with path applied to the names it mentions (definitions, types and
-  xtors) and ty to its types. Variables are not affected. *)
-let rec map_term (path: Path.t -> Path.t) (ty: typ -> typ) (tm: term) : term =
-  let go = map_term path ty in
+(* A term with var applied to its variables, where they are bound and where
+  they are used, path to the names it mentions (definitions, types and
+  xtors) and ty to its types *)
+let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
+    (tm: term) : term =
+  let go = map_term var path ty in
   let branch (xtor, ty_vars, tm_vars, body) =
-    (path xtor, ty_vars, tm_vars, go body) in
+    (path xtor, List.map var ty_vars, List.map var tm_vars, go body) in
   match tm with
-    Int _ | Var _ -> tm
+    Int _ -> tm
+  | Var x -> Var (var x)
   | Add (t, u) -> Add (go t, go u)
   | Sub (t, u) -> Sub (go t, go u)
   | Mul (t, u) -> Mul (go t, go u)
@@ -432,9 +435,9 @@ let rec map_term (path: Path.t -> Path.t) (ty: typ -> typ) (tm: term) : term =
   | Sym p -> Sym (path p)
   | App (t, u) -> App (go t, go u)
   | Ins (t, a) -> Ins (go t, ty a)
-  | Lam (u, x, ann, body) -> Lam (u, x, Option.map ty ann, go body)
-  | All ((a, k), body) -> All ((a, ty k), go body)
-  | Let (x, ann, t, u) -> Let (x, Option.map ty ann, go t, go u)
+  | Lam (u, x, ann, body) -> Lam (u, var x, Option.map ty ann, go body)
+  | All ((a, k), body) -> All ((var a, ty k), go body)
+  | Let (x, ann, t, u) -> Let (var x, Option.map ty ann, go t, go u)
   | Match (t, branches) -> Match (go t, List.map branch branches)
   | New (ann, branches) -> New (Option.map ty ann, List.map branch branches)
   | Ctor (d, c, tys, args) ->
@@ -445,16 +448,17 @@ let rec map_term (path: Path.t -> Path.t) (ty: typ -> typ) (tm: term) : term =
   | Alloc a -> Alloc (ty a)
   | Fill (t, u) -> Fill (go t, go u)
   | Unfold (vars, t, (d, c, tys), body) ->
-      Unfold (vars, go t, (path d, path c, List.map ty tys), go body)
-  | Update (t, x, u) -> Update (go t, x, go u)
+      Unfold (List.map var vars, go t, (path d, path c, List.map ty tys),
+        go body)
+  | Update (t, x, u) -> Update (go t, var x, go u)
   | Compose (t, u) -> Compose (go t, go u)
   | Finalize t -> Finalize (go t)
 
-let rec map_typed_term (path: Path.t -> Path.t) (ty: typ -> typ)
-    (tm: typed_term) : typed_term =
-  let go = map_typed_term path ty in
+let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
+    (ty: typ -> typ) (tm: typed_term) : typed_term =
+  let go = map_typed_term var path ty in
   let clause (xtor, ty_vars, tm_vars, body) =
-    (path xtor, ty_vars, tm_vars, go body) in
+    (path xtor, List.map var ty_vars, List.map var tm_vars, go body) in
   match tm with
     TypedInt _ -> tm
   | TypedAdd (t, u) -> TypedAdd (go t, go u)
@@ -462,13 +466,13 @@ let rec map_typed_term (path: Path.t -> Path.t) (ty: typ -> typ)
   | TypedMul (t, u) -> TypedMul (go t, go u)
   | TypedDiv (t, u) -> TypedDiv (go t, go u)
   | TypedRem (t, u) -> TypedRem (go t, go u)
-  | TypedVar (x, a) -> TypedVar (x, ty a)
+  | TypedVar (x, a) -> TypedVar (var x, ty a)
   | TypedSym (p, a) -> TypedSym (path p, ty a)
   | TypedApp (t, u, a) -> TypedApp (go t, go u, ty a)
   | TypedIns (t, arg, k, a) -> TypedIns (go t, ty arg, ty k, ty a)
-  | TypedLam (x, a, body, b) -> TypedLam (x, ty a, go body, ty b)
-  | TypedAll ((x, k), body, a) -> TypedAll ((x, ty k), go body, ty a)
-  | TypedLet (x, t, u, a) -> TypedLet (x, go t, go u, ty a)
+  | TypedLam (x, a, body, b) -> TypedLam (var x, ty a, go body, ty b)
+  | TypedAll ((x, k), body, a) -> TypedAll ((var x, ty k), go body, ty a)
+  | TypedLet (x, t, u, a) -> TypedLet (var x, go t, go u, ty a)
   | TypedMatch (t, clauses, a) ->
       TypedMatch (go t, List.map clause clauses, ty a)
   | TypedNew (clauses, a) -> TypedNew (List.map clause clauses, ty a)
@@ -481,8 +485,9 @@ let rec map_typed_term (path: Path.t -> Path.t) (ty: typ -> typ)
   | TypedFill (t, u, a) -> TypedFill (go t, go u, ty a)
   | TypedUnfold (vars, t, (d, c, tys), body, a) ->
       TypedUnfold
-        (vars, go t, (path d, path c, List.map ty tys), go body, ty a)
-  | TypedUpdate (t, x, u, a) -> TypedUpdate (go t, x, go u, ty a)
+        (List.map var vars, go t, (path d, path c, List.map ty tys), go body,
+         ty a)
+  | TypedUpdate (t, x, u, a) -> TypedUpdate (go t, var x, go u, ty a)
   | TypedCompose (t, u, a) -> TypedCompose (go t, go u, ty a)
   | TypedFinalize (t, a) -> TypedFinalize (go t, ty a)
 
@@ -496,23 +501,25 @@ let map_sig (ty: typ -> typ) (s: def_sig) : def_sig =
   ; return_type = ty s.return_type
   }
 
-let map_def (path: Path.t -> Path.t) (ty: typ -> typ) (def: term_def)
-    : term_def =
+let map_def (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
+    (def: term_def) : term_def =
+  let params = List.map (fun (x, t) -> (var x, ty t)) in
   { name = path def.name
-  ; type_params = map_params ty def.type_params
+  ; type_params = params def.type_params
   ; type_param_uses = def.type_param_uses
-  ; term_params = map_params ty def.term_params
+  ; term_params = params def.term_params
   ; return_type = ty def.return_type
-  ; body = map_term path ty def.body
+  ; body = map_term var path ty def.body
   }
 
-let map_typed_def (path: Path.t -> Path.t) (ty: typ -> typ)
-    (def: typed_term_def) : typed_term_def =
+let map_typed_def (var: var -> var) (path: Path.t -> Path.t)
+    (ty: typ -> typ) (def: typed_term_def) : typed_term_def =
+  let params = List.map (fun (x, t) -> (var x, ty t)) in
   { name = path def.name
-  ; type_params = map_params ty def.type_params
-  ; term_params = map_params ty def.term_params
+  ; type_params = params def.type_params
+  ; term_params = params def.term_params
   ; return_type = ty def.return_type
-  ; body = map_typed_term path ty def.body
+  ; body = map_typed_term var path ty def.body
   }
 
 (* Paths for identifiers in the names of definitions, types and xtors *)
@@ -520,11 +527,32 @@ let subst_paths_sig (sub: Path.subst) : def_sig -> def_sig =
   map_sig (subst_paths sub)
 
 let subst_paths_def (sub: Path.subst) : term_def -> term_def =
-  map_def (fun p -> Path.path p sub) (subst_paths sub)
+  map_def Fun.id (fun p -> Path.path p sub) (subst_paths sub)
 
 let subst_paths_typed_def (sub: Path.subst)
     : typed_term_def -> typed_term_def =
-  map_typed_def (fun p -> Path.path p sub) (subst_paths sub)
+  map_typed_def Fun.id (fun p -> Path.path p sub) (subst_paths sub)
+
+(* A renaming that gives each variable it meets a new one of that name *)
+let fresh_variables () : var -> var =
+  let renamed = ref Ident.emptytbl in
+  fun x ->
+    match Ident.find_opt x !renamed with
+      Some y -> y
+    | None ->
+        let y = Ident.mk (Ident.name x) in
+        renamed := Ident.add x y !renamed;
+        y
+
+(* The definition with new variables, of terms and of types, for all of its
+  own *)
+let copy_def (def: term_def) : term_def =
+  let var = fresh_variables () in
+  map_def var Fun.id (rename_vars var) def
+
+let copy_typed_def (def: typed_term_def) : typed_term_def =
+  let var = fresh_variables () in
+  map_typed_def var Fun.id (rename_vars var) def
 
 (* Type checking context *)
 type tc_context =

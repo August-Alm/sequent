@@ -228,6 +228,19 @@ module TypeSystem(Base: BASE) = struct
     | Dest t' -> Dest (go t')
     | Base _ | Ext _ | TVar _ | TMeta _ -> t
 
+  (* The type with var applied to its type variables, bound or not *)
+  let rec rename_vars (var: Ident.t -> Ident.t) (t: typ) : typ =
+    let go = rename_vars var in
+    match t with
+      TVar x -> TVar (var x)
+    | Forall (x, k, body) -> Forall (var x, go k, go body)
+    | Sgn (name, args) -> Sgn (name, List.map go args)
+    | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map go args)
+    | PromotedFun (f, args) -> PromotedFun (f, List.map go args)
+    | Arrow (t1, t2) -> Arrow (go t1, go t2)
+    | Dest t' -> Dest (go t')
+    | Base _ | Ext _ | TMeta _ -> t
+
   let subst_paths_xtor (sub: Path.subst) (x: xtor) : xtor =
     let binder (v, k) = (v, subst_paths sub k) in
     { name = Path.path x.name sub

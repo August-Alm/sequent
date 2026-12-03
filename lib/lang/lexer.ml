@@ -39,6 +39,8 @@ let keywords = [
   ("struct", KW_STRUCT);
   ("sig", KW_SIG);
   ("signature", KW_SIGNATURE);
+  ("functor", KW_FUNCTOR);
+  ("open", KW_OPEN);
 ]
 
 let keyword_table =

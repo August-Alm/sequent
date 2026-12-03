@@ -146,6 +146,8 @@ type ast_modtype =
     AST_SigName of string
   (* sig specs end *)
   | AST_Sig of ast_spec list
+  (* functor (X: s) -> s' *)
+  | AST_FunctorType of string * ast_modtype * ast_modtype
 
 and ast_spec =
     AST_SpecType of ast_type_def
@@ -171,6 +173,8 @@ type ast_item =
   | AST_Module of string * ast_module
   (* signature S = s *)
   | AST_Signature of string * ast_modtype
+  (* open M: the components of M by their own names, in what follows *)
+  | AST_Open of string
 
 and ast_module =
   (* struct items end *)
@@ -179,6 +183,10 @@ and ast_module =
   | AST_ModPath of string
   (* m sealed with s; written module X: s = m *)
   | AST_Seal of ast_module * ast_modtype
+  (* functor (X: s) => m *)
+  | AST_Functor of string * ast_modtype * ast_module
+  (* m(M): the argument is the name of a module *)
+  | AST_Apply of ast_module * string
 
 (* The items of a file, in source order *)
 type ast_defs = ast_item list
@@ -393,6 +401,9 @@ let rec modtype_to_string = function
       in
       "sig\n\n" ^ String.concat "\n\n" (List.map spec_to_string specs) ^
       "\n\nend"
+  | AST_FunctorType (x, s, result) ->
+      "functor (" ^ x ^ ": " ^ modtype_to_string s ^ ") -> " ^
+      modtype_to_string result
 
 (* Convert all definitions to string *)
 let rec defs_to_string (defs: ast_defs) =
@@ -401,6 +412,10 @@ let rec defs_to_string (defs: ast_defs) =
     | AST_ModPath name -> name
     | AST_Seal (m, s) ->
         "(" ^ module_to_string m ^ " : " ^ modtype_to_string s ^ ")"
+    | AST_Functor (x, s, body) ->
+        "functor (" ^ x ^ ": " ^ modtype_to_string s ^ ") => " ^
+        module_to_string body
+    | AST_Apply (m, arg) -> module_to_string m ^ "(" ^ arg ^ ")"
   in
   let item_to_string = function
       AST_Type td -> type_def_to_string td
@@ -411,5 +426,6 @@ let rec defs_to_string (defs: ast_defs) =
     | AST_Module (name, m) -> "module " ^ name ^ " = " ^ module_to_string m
     | AST_Signature (name, s) ->
         "signature " ^ name ^ " = " ^ modtype_to_string s
+    | AST_Open name -> "open " ^ name
   in
   String.concat "\n\n" (List.map item_to_string defs)

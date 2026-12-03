@@ -7,7 +7,7 @@
 %token KW_LIN KW_UNR KW_ERA
 %token KW_IFZ KW_THEN KW_ELSE
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
-%token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE
+%token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE KW_FUNCTOR KW_OPEN
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
 %token <string> IDENT
@@ -231,14 +231,26 @@ definition:
   | KW_MODULE name = IDENT COLON s = module_type EQUAL m = module_expr
     { AST_Module (name, AST_Seal (m, s)) }
   | KW_SIGNATURE name = IDENT EQUAL s = module_type { AST_Signature (name, s) }
+  | KW_OPEN m = name { AST_Open m }
 
 module_expr:
   | KW_STRUCT items = definitions KW_END { AST_Struct items }
+  | KW_FUNCTOR LPAREN x = IDENT COLON s = module_type RPAREN DBLARROW
+    m = module_expr
+    { AST_Functor (x, s, m) }
+  | m = module_app { m }
+
+(* A module by name, or a functor applied to modules by name: F(M)(N) *)
+module_app:
   | m = name { AST_ModPath m }
+  | m = module_app LPAREN arg = name RPAREN { AST_Apply (m, arg) }
 
 module_type:
   | name = IDENT { AST_SigName name }
   | KW_SIG specs = list(specification) KW_END { AST_Sig specs }
+  | KW_FUNCTOR LPAREN x = IDENT COLON s = module_type RPAREN ARROW
+    result = module_type
+    { AST_FunctorType (x, s, result) }
 
 specification:
   | td = type_def { AST_SpecType td }

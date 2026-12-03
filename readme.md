@@ -14,6 +14,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 - **Data kinds** similar to Haskell's DataKinds extension
 - **Destination** types for functional style destination-passing
 - **Linear types** in QTT style
+- **Generative modules** in ML style
 
 
 ### Compilation Pipeline
@@ -175,6 +176,34 @@ $ sudo chmod +x fibonacci
 $ ./fibonacci 1000
 817770325994397771
 ```
+
+The general form is
+
+```bash
+$ dune exec bin/compile.exe -- [--link] <source>... <output>
+```
+
+Without `--link` the output is an assembly file. With `--link` it is an executable, and the assembly and object files are written next to it. Linking uses the driver in `aarch64_infrastructure`, so run the compiler from the repository root.
+
+Several source files make up one program, in the order given. A file sees the files before it, and one of them defines `main` at its top level. A library is then a file with a module, and a program opens it:
+
+```bash
+$ dune exec bin/compile.exe -- --link stdlib.cd myprogram.cd build/myprogram
+```
+
+```
+--- stdlib.cd
+module Stdlib = struct
+  let twice(n: int): int = n + n
+end
+
+--- myprogram.cd
+open Stdlib
+
+let main: int = twice(21)
+```
+
+Every file is type-checked, but only the definitions that `main` reaches are compiled, so an unused part of a library costs nothing in the executable.
 
 ### Run Tests
 

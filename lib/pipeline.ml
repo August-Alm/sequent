@@ -5,6 +5,12 @@
 
 let ( let* ) = Result.bind
 
+(* The entry point is the definition main of the program itself, not of a
+  module in it *)
+let is_main (p: Common.Identifiers.Path.t) : bool =
+  match Common.Identifiers.Path.as_ident p with
+    Some id -> Common.Identifiers.Ident.name id = "main" | None -> false
+
 module LangStage = struct
 
   let parse_string (input: string)
@@ -12,16 +18,27 @@ module LangStage = struct
     try Ok (Lang.Parse.parse_defs_string input)
     with e ->  Error (Printf.sprintf "Parse error: %s" (Printexc.to_string e))
 
-  let desugar (ast: Lang.Syntax.ast_defs)
+  (* A program is its files, in their order *)
+  let desugar (files: Lang.Syntax.ast_defs list)
       : (Melcore.Module_lang.program, string) result =
-    try Ok (Desugar.desugar ast)
+    try Ok (Desugar.desugar files)
     with e ->
       Error (Printf.sprintf "Desugar error: %s" (Printexc.to_string e))
 
   let to_melcore (input: string) =
     let* ast = parse_string input in
-    let* desugared = desugar ast in
+    let* desugared = desugar [ast] in
     Ok desugared
+
+  (* The program of the files given by name and content *)
+  let files_to_melcore (files: (string * string) list) =
+    let* asts = List.fold_right (fun (name, input) rest ->
+      let* rest = rest in
+      match parse_string input with
+        Ok ast -> Ok (ast :: rest)
+      | Error msg -> Error (name ^ ": " ^ msg)
+    ) files (Ok []) in
+    desugar asts
 
 end
 
@@ -39,6 +56,13 @@ module MelcoreStage = struct
       : ((MTypes.dec list * MTerms.typed_definitions), string) result =
     try Ok (Melcore.Module_lang.check program)
     with Modules.Syntax.Error msg -> Error msg
+
+  (* Without the definitions that main does not reach. They are checked
+    before, and not compiled. A program without main is left as it is. *)
+  let prune (defs: MTerms.typed_definitions) : MTerms.typed_definitions =
+    match List.find_opt (fun (p, _) -> is_main p) (Path.to_list defs) with
+      Some (main, _) -> Melcore.Reachable.keep [main] defs
+    | None -> defs
     
   let normalize (defs: MTerms.typed_definitions)
       : MTerms.typed_definitions =
@@ -88,11 +112,6 @@ module CoreStage = struct
     |> function
         Error msg -> Error msg
       | Ok lst -> Ok (types_ctx, Path.of_list (List.rev lst))
-
-  (* The entry point is the definition main of the file itself *)
-  let is_main (p: Path.t) : bool =
-    match Path.as_ident p with
-      Some id -> Ident.name id = "main" | None -> false
 
   let monomorphize (types_ctx: CTypes.context) (defs: CTerms.definition Path.tbl)
       : (Mono.mono_result, string) result =

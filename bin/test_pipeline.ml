@@ -49,22 +49,31 @@ let undefined_labels (code: ACode.code) : string list =
         when l <> "cleanup" && not (List.mem l defined) -> Some l
     | _ -> None) code
 
-let run_test ?(trace=false) ?(print_asm=false) ~name ~expected (source: string) =
+(** The program of the earlier files and the source, in that order *)
+let to_melcore (before: string list) (source: string) =
+  Pipe.LangStage.files_to_melcore
+    (List.mapi (fun i input -> (Printf.sprintf "file %d" (i + 1), input))
+      (before @ [source]))
+
+let run_test ?(trace=false) ?(print_asm=false) ?(before=[]) ~name ~expected
+    (source: string) =
   incr test_count;
   print_endline "════════════════════════════════════════════════════════════════";
   Printf.printf "Test %d: %s\n" !test_count name;
   print_endline "────────────────────────────────────────────────────────────────";
   
+  List.iter (Printf.printf "Earlier file:\n%s\n\n") before;
   print_endline "Source:";
   Printf.printf "%s\n\n" source;
   
   let result =
     (* Stage 1: Parse and desugar *)
-    let* program = Pipe.LangStage.to_melcore source in
+    let* program = to_melcore before source in
     print_endline "1. Parse + Desugar: OK";
     
     (* Stage 2: Melcore type-check *)
     let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
+    let typed_defs = Pipe.MelcoreStage.prune typed_defs in
     print_endline "2. Melcore type-check: OK";
     
     (* Stage 3: Normalize *)
@@ -211,16 +220,18 @@ let contains (s: string) (sub: string) : bool =
 
 (** The source must be rejected, at the latest by the Axil type-check,
     with an error message that contains [expected]. *)
-let run_reject_test ~name ~expected (source: string) =
+let run_reject_test ?(before=[]) ~name ~expected (source: string) =
   incr test_count;
   print_endline "════════════════════════════════════════════════════════════════";
   Printf.printf "Test %d: %s\n" !test_count name;
   print_endline "────────────────────────────────────────────────────────────────";
+  List.iter (Printf.printf "Earlier file:\n%s\n\n") before;
   print_endline "Source:";
   Printf.printf "%s\n\n" source;
   let result =
-    let* program = Pipe.LangStage.to_melcore source in
+    let* program = to_melcore before source in
     let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
+    let typed_defs = Pipe.MelcoreStage.prune typed_defs in
     let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
     let* (types_ctx, core_defs) = Pipe.MelcoreStage.encode decs norm_defs in
     let* (types_ctx, core_defs) = Pipe.CoreStage.type_check types_ctx core_defs in
@@ -2599,6 +2610,170 @@ let f(e: expr(S.t)): int =
   }
 
 let main: int = f(other{S.t}(S.x)) + 41
+    |};
+
+  (* Test 95: A functor of two parameters, applied to the same module twice *)
+  run_test
+    ~name: "Functor of two parameters"
+    ~expected: 42
+    {|
+signature ORD = sig
+  type t
+  let less(x: t)(y: t): int
+end
+
+module IntOrd = struct
+  type t = int
+  let less(x: int)(y: int): int =
+    ifz(y) then 0 else ifz(x) then 1 else less(x - 1)(y - 1)
+end
+
+module Pair = functor (A: ORD) => functor (B: ORD) => struct
+  data t: type where { pair: A.t -> B.t -> t }
+  let less(p: t)(q: t): int =
+    match p with
+    { pair(a1)(b1) =>
+        match q with
+        { pair(a2)(b2) =>
+            ifz(A.less(a1)(a2)) then
+              (ifz(A.less(a2)(a1)) then B.less(b1)(b2) else 0)
+            else 1
+        }
+    }
+end
+
+module IntPair = Pair(IntOrd)(IntOrd)
+
+let main: int =
+  40 * IntPair.less(IntPair.pair(1)(2))(IntPair.pair(1)(3))
+  + IntPair.less(IntPair.pair(0)(9))(IntPair.pair(1)(3))
+  + IntPair.less(IntPair.pair(2)(1))(IntPair.pair(3)(0))
+  + IntPair.less(IntPair.pair(1)(3))(IntPair.pair(1)(2))
+    |};
+
+  (* Test 96: Each application of a functor declares the types of its body
+    anew *)
+  run_reject_test
+    ~name: "Reject: types of two applications of a functor mixed"
+    ~expected: "A.t ≠ B.t"
+    {|
+module Empty = struct end
+
+module Token = functor (X: sig end) => struct
+  data t: type where { mk: int -> t }
+  let get(x: t): int = match x with { mk(n) => n }
+end
+
+module A = Token(Empty)
+module B = Token(Empty)
+
+let main: int = A.get(B.mk(42))
+    |};
+
+  (* Test 97: In the functor f(x) is one-shot, as X.t is linear. It stays
+    so where X.t is int. *)
+  run_test
+    ~name: "One-shot function over a linear abstract type"
+    ~expected: 42
+    {|
+signature TICKET = sig
+  type lin t
+  let issue(n: int): t
+  let redeem(x: t): int
+end
+
+module Spend = functor (X: TICKET) => struct
+  let f(x: X.t)(n: int): int = X.redeem(x) + n
+  let once(g: int -o int): int = g(1)
+  let run(n: int): int = once(f(X.issue(n)))
+end
+
+module IntTicket = struct
+  type t = int
+  let issue(n: int): t = n
+  let redeem(x: t): int = x
+end
+
+module A = Spend(IntTicket)
+
+let main: int = A.run(41)
+    |};
+
+  (* Test 98: The components of an opened module by their own names *)
+  run_test
+    ~name: "Open"
+    ~expected: 42
+    {|
+module Lib = struct
+  module Nat = struct
+    data nat: type where
+      { zero: nat
+      ; succ: nat -> nat
+      }
+    type count = nat
+    let to_int(n: nat): int =
+      match n with
+      { zero => 0
+      ; succ(k) => 1 + to_int(k)
+      }
+  end
+  let twice(n: int): int = n + n
+end
+
+open Lib
+open Nat
+
+let pred(n: count): nat =
+  match n with
+  { zero => zero
+  ; succ(k) => k
+  }
+
+let main: int = twice(20) + to_int(pred(succ(succ(succ(zero)))))
+    |};
+
+  (* Test 99: What main does not reach is checked in Melcore, not compiled *)
+  run_test
+    ~name: "Unreachable definition that cannot be monomorphized"
+    ~expected: 42
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let grow{a}(x: a)(n: int): int =
+  ifz(n) then 0 else grow{list(a)}(cons{a}(x)(nil{a}))(n - 1)
+
+let dead(n: int): int = grow{int}(1)(n)
+
+let main: int = 42
+    |};
+
+  (* Test 100: A program of two files *)
+  run_test
+    ~name: "Library file and program file"
+    ~expected: 42
+    ~before: [{|
+module Lib = struct
+  let twice(n: int): int = n + n
+end
+    |}]
+    {|
+open Lib
+
+let main: int = twice(21)
+    |};
+
+  (* Test 101: A file sees the files before it only *)
+  run_reject_test
+    ~name: "Reject: reference to a later file"
+    ~expected: "Unbound: helper"
+    ~before: [{|
+let main: int = helper(41)
+    |}]
+    {|
+let helper(n: int): int = n + 1
     |};
 
   (* Final Summary *)

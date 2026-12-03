@@ -141,7 +141,7 @@ module Typing = struct
         | Env.Type { manifest = Some _; _ } -> (decs, abstract, sigs, defs)
         | Env.Value v ->
             let defs = match v.definition with
-                Some def -> (path, map_def Fun.id normal def) :: defs
+                Some def -> (path, map_def Fun.id Fun.id normal def) :: defs
               | None -> defs in
             (decs, abstract, (path, map_sig normal v.interface) :: sigs, defs)
         | Env.Module _ -> (decs, abstract, sigs, defs)
@@ -299,8 +299,9 @@ type program = term_def Mod.structure
     is left filled for the flat program. *)
 let check (program: program) : dec list * typed_definitions =
   let (typed, _) = Mod_typing.type_structure Env.empty program in
-  let flat = Link.link subst_paths_typed_def typed in
-  let source = Link.link subst_paths_def program in
+  let flat =
+    Link.link ~place:subst_paths_typed_def ~copy:copy_typed_def typed in
+  let source = Link.link ~place:subst_paths_def ~copy:copy_def program in
   let manifests = Path.of_list (List.filter_map (fun (path, decl) ->
     Option.map (fun def -> (path, def)) decl.Mod.manifest) flat.types) in
   let normal = Typing.expand (fun name -> Path.find_opt name manifests) in
@@ -310,7 +311,7 @@ let check (program: program) : dec list * typed_definitions =
         Some (Typing.map_dec normal dec)
     | _ -> None) flat.types in
   Promote.register decs (Path.of_list (List.map (fun (path, def) ->
-    (path, map_def Fun.id normal def)) source.values));
+    (path, map_def Fun.id Fun.id normal def)) source.values));
   (* As a table built by adding the definitions in source order *)
   (decs, Path.of_list (List.rev_map (fun (path, def) ->
-    (path, map_typed_def Fun.id normal def)) flat.values))
+    (path, map_typed_def Fun.id Fun.id normal def)) flat.values))

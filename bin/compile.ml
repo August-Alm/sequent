@@ -2,12 +2,15 @@
   Compiler executable for the Sequent language.
   
   Usage: 
-    compile <src_file> <asm_file>           -- compile to assembly only
-    compile --link <src_file> <exe_file>    -- compile, assemble, and link
+    compile <src_file>... <asm_file>           -- compile to assembly only
+    compile --link <src_file>... <exe_file>    -- compile, assemble, and link
+
+  The source files make up one program, in their order: a file sees the
+  files before it. One of them defines main.
   
   Compiles source code through the full pipeline:
   1. Parse and desugar to Melcore
-  2. Type-check in Melcore
+  2. Type-check in Melcore, and drop what main does not reach
   3. Normalize and encode to Core
   4. Type-check in Core
   5. Focus to Focused
@@ -25,14 +28,15 @@ let ( let* ) = Result.bind
 (* Path to the C driver, relative to the workspace root *)
 let driver_path = "aarch64_infrastructure/driver.c"
 
-let compile_source (source: string) (output_name: string)
+let compile_sources (files: (string * string) list) (output_name: string)
     : (string, string) result =
   
   (* Stage 1: Parse and desugar *)
-  let* program = Pipe.LangStage.to_melcore source in
+  let* program = Pipe.LangStage.files_to_melcore files in
   
-  (* Stage 2: Melcore type-check *)
+  (* Stage 2: Melcore type-check, then only what main reaches *)
   let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
+  let typed_defs = Pipe.MelcoreStage.prune typed_defs in
   
   (* Stage 3: Normalize *)
   let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
@@ -102,33 +106,37 @@ let assemble_and_link ~asm_file ~obj_file ~exe_file : (unit, string) result =
 
 let print_usage () =
   Printf.eprintf "Usage:\n";
-  Printf.eprintf "  %s <src_file> <asm_file>          -- compile to assembly\n" Sys.argv.(0);
-  Printf.eprintf "  %s --link <src_file> <exe_file>   -- compile, assemble, and link\n" Sys.argv.(0)
+  Printf.eprintf "  %s <src_file>... <asm_file>          -- compile to assembly\n" Sys.argv.(0);
+  Printf.eprintf "  %s --link <src_file>... <exe_file>   -- compile, assemble, and link\n" Sys.argv.(0)
+
+(* The source files with their contents *)
+let read_sources (src_files: string list) : (string * string) list =
+  List.map (fun src_file ->
+    try (src_file, read_file src_file)
+    with Sys_error msg ->
+      Printf.eprintf "Error reading %s: %s\n" src_file msg;
+      exit 1
+  ) src_files
 
 let () =
-  let link_mode = Array.length Sys.argv >= 2 && Sys.argv.(1) = "--link" in
+  let (link_mode, args) = match List.tl (Array.to_list Sys.argv) with
+      "--link" :: rest -> (true, rest) | args -> (false, args) in
+  (* The last argument is the output, those before it are the sources *)
+  let (src_files, out_file) = match List.rev args with
+      out_file :: (_ :: _ as sources) -> (List.rev sources, out_file)
+    | _ -> print_usage (); exit 1 in
+  let files = read_sources src_files in
+  let shown_sources = String.concat " " src_files in
   
   if link_mode then begin
-    (* --link mode: compile <src> <exe> *)
-    if Array.length Sys.argv <> 4 then begin
-      print_usage ();
-      exit 1
-    end;
     
-    let src_file = Sys.argv.(2) in
-    let exe_file = Sys.argv.(3) in
+    let exe_file = out_file in
     let base_name = Filename.remove_extension exe_file in
     let asm_file = base_name ^ ".asm" in
     let obj_file = base_name ^ ".o" in
     let output_name = Filename.basename base_name in
-    let source = 
-      try read_file src_file
-      with Sys_error msg ->
-        Printf.eprintf "Error reading %s: %s\n" src_file msg;
-        exit 1
-    in
     
-    match compile_source source output_name with
+    match compile_sources files output_name with
       Error msg ->
         Printf.eprintf "Compilation failed:\n%s\n" msg;
         exit 1
@@ -138,7 +146,7 @@ let () =
         with Sys_error msg ->
           Printf.eprintf "Error writing %s: %s\n" asm_file msg;
           exit 1);
-        Printf.printf "Compiled %s -> %s\n" src_file asm_file;
+        Printf.printf "Compiled %s -> %s\n" shown_sources asm_file;
         
         match assemble_and_link ~asm_file ~obj_file ~exe_file with
           Ok () ->
@@ -149,29 +157,15 @@ let () =
             exit 1
   end
   else begin
-    (* Normal mode: compile <src> <asm> *)
-    if Array.length Sys.argv <> 3 then begin
-      print_usage ();
-      exit 1
-    end;
-    
-    let src_file = Sys.argv.(1) in
-    let asm_file = Sys.argv.(2) in
+    let asm_file = out_file in
     let output_name = Filename.remove_extension (Filename.basename asm_file) in
     
-    let source = 
-      try read_file src_file
-      with Sys_error msg ->
-        Printf.eprintf "Error reading %s: %s\n" src_file msg;
-        exit 1
-    in
-    
-    match compile_source source output_name with
+    match compile_sources files output_name with
       Ok asm_string ->
         ensure_dir asm_file;
         (try 
           write_file asm_file asm_string;
-          Printf.printf "Compiled %s -> %s\n" src_file asm_file
+          Printf.printf "Compiled %s -> %s\n" shown_sources asm_file
         with Sys_error msg ->
           Printf.eprintf "Error writing %s: %s\n" asm_file msg;
           exit 1)

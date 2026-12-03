@@ -197,13 +197,15 @@ let reachable_paths () =
         fail "reachable paths" (String.concat ", " found)
   | exception Error message -> fail "reachable paths" message
 
-(* Linked, each definition is under its path and mentions paths *)
+(* Linked, each definition is under its path and mentions paths. A definition
+  that is a copy shows as one. *)
 let linked (name: string) (str: term structure) (expected: string list) =
   let show_type = function
       Named p -> Path.name p | Int -> "int" | Fun _ | Typeof _ -> "?" in
   let show_body = function
       Global p | Con p -> Path.name p | Num _ | Local _ | Call _ -> "?" in
-  match Toy.Link.link subst_term str with
+  let copy (tm: term) = { tm with params = ("copy", Int) :: tm.params } in
+  match Toy.Link.link ~place:subst_term ~copy str with
     { Toy.Link.types; values } ->
       let found =
         List.map (fun (p, decl) ->
@@ -212,6 +214,7 @@ let linked (name: string) (str: term structure) (expected: string list) =
         ) types
         @ List.map (fun (p, (tm: term)) ->
             Path.name p ^ ": " ^ show_type tm.result ^ " = " ^ show_body tm.body
+            ^ (if tm.params = [] then "" else " (copy)")
           ) values in
       if found <> expected then fail name (String.concat "; " found)
   | exception Error message -> fail name message
@@ -277,6 +280,51 @@ let linking_aliases () =
     ; "top: M.N.t = M.N.s"
     ; "through: M.N.t = M.N.s" ]
 
+(* E = struct n: int = 1 end; M = struct K = E end; P = M
+   F = functor (X: sig n: int end) => struct
+     enum t { a }; v: t = a; m: int = X.n
+     G = functor (Y: sig end) => struct s: t = v end
+   end
+   A = F(E); B = F(P.K); C = A.G(E) *)
+let functor_in_functor () =
+  let e = id "E" in
+  let m = id "M" in
+  let p = id "P" in
+  let f = id "F" in
+  let x = id "X" in
+  let a = id "A" in
+  let t = id "t" in
+  let v = id "v" in
+  let apply (arg: Path.t) = Apply (Longident (path f), Longident arg) in
+  [ Module_str (e, Structure [ Value_str (id "n", const Int (Num 1)) ])
+  ; Module_str (m, Structure [ Module_str (id "K", Longident (path e)) ])
+  ; Module_str (p, Longident (path m))
+  ; Module_str (f, Functor (x, Signature [ Value_sig (id "n", Int) ], Structure
+      [ Type_str (t, enum ["a"])
+      ; Value_str (v, const (named t) (Con (path t // "a")))
+      ; Value_str (id "m", const Int (Global (path x // "n")))
+      ; Module_str (id "G", Functor (id "Y", Signature [], Structure
+          [ Value_str (id "s", const (named t) (Global (path v))) ]))
+      ]))
+  ; Module_str (a, apply (path e))
+  ; Module_str (id "B", apply (path p // "K"))
+  ; Module_str (id "C", Apply (Longident (path a // "G"), Longident (path e)))
+  ]
+
+(* Each application lays out a copy of the body, with the module that the
+  argument stands for in place of the parameter. The functor of A sees the
+  members of A, not those of B. *)
+let linking_functors () =
+  linked "linking of functors" (functor_in_functor ())
+    [ "type A.t"
+    ; "type B.t"
+    ; "E.n: int = ?"
+    ; "A.v: A.t = A.t.a (copy)"
+    ; "A.m: int = E.n (copy)"
+    ; "B.v: B.t = B.t.a (copy)"
+    ; "B.m: int = E.n (copy)"
+    ; "C.s: A.t = A.v (copy)" ]
+
 let () =
   accept "lexicographic order" lexicographic;
   typed_output ();
@@ -329,6 +377,8 @@ let () =
   reachable_paths ();
   linking ();
   linking_aliases ();
+  accept "functor in a functor" functor_in_functor;
+  linking_functors ();
 
   accept "one application" (generative (fun a _ -> a));
   reject "two applications" "declared type" (generative (fun _ b -> b));
