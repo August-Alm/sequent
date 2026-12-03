@@ -11,6 +11,9 @@ open Lang.Syntax
 open Melcore.Types.MelcoreBase
 module MT = Melcore.Types.MelcoreTypes
 module Trm = Melcore.Terms
+module Mod = Melcore.Module_lang.Mod
+module Env = Melcore.Module_lang.Env
+module Typing = Melcore.Module_lang.Typing
 module StringMap = Utility.StringMap
 module Prim = Common.Types.Prim
 
@@ -22,7 +25,11 @@ type data_sort = Common.Types.data_sort
   - type_vars: maps surface type variable names to internal Ident.t
   - term_vars: maps surface term variable names to internal Ident.t
   - type_symbols: maps type names (like "List") to their Path.t
-  - xtor_symbols: maps constructor/destructor names to their (dec_path, xtor, polarity) *)
+  - xtor_symbols: maps constructor/destructor names to their (dec_path, xtor, polarity)
+  - modules: maps the names of the modules in scope to their identifiers
+  - signatures: the named signatures in scope
+  - aliases: the modules in scope that stand for other modules
+  - env: what the modules in scope declare; M.x is looked up there *)
 type conv_ctx =
   { type_vars: Ident.t StringMap.t
   ; term_vars: Ident.t StringMap.t
@@ -30,6 +37,10 @@ type conv_ctx =
   ; type_aliases: (type_args * ast_typ) StringMap.t  (* type aliases with parameters *)
   ; xtor_symbols: (Path.t * MT.xtor * data_sort) StringMap.t  (* dec_path, xtor, data_sort *)
   ; term_symbols: Path.t StringMap.t
+  ; modules: Ident.t StringMap.t
+  ; signatures: Mod.mod_type StringMap.t
+  ; aliases: Path.subst
+  ; env: Env.t
   }
 
 let empty_ctx : conv_ctx =
@@ -39,6 +50,10 @@ let empty_ctx : conv_ctx =
   ; type_aliases = StringMap.empty
   ; xtor_symbols = StringMap.empty
   ; term_symbols = StringMap.empty
+  ; modules = StringMap.empty
+  ; signatures = StringMap.empty
+  ; aliases = Path.none
+  ; env = Env.empty
   }
 
 let add_type_var ctx name id =
@@ -62,9 +77,69 @@ let add_type_alias ctx name params ty =
 let lookup_type_var ctx name = StringMap.find_opt name ctx.type_vars
 let lookup_type_alias ctx name = StringMap.find_opt name ctx.type_aliases
 let lookup_term_var ctx name = StringMap.find_opt name ctx.term_vars
+
+(* The path of the module that M or M.N names. If that module is known to
+  stand for another one, the path of that one. *)
+let module_path (ctx: conv_ctx) (name: string) : Path.t =
+  match String.split_on_char '.' name with
+    [] -> failwith "Empty module name"
+  | root :: fields ->
+      (match StringMap.find_opt root ctx.modules with
+        Some id ->
+          Path.path (List.fold_left Path.access (Path.of_ident id) fields)
+            ctx.aliases
+      | None -> failwith ("Unbound module: " ^ root))
+
+(* M.N.x names x in the module M.N: that module and x, if name is qualified *)
+let qualified (ctx: conv_ctx) (name: string) : (Path.t * string) option =
+  match String.rindex_opt name '.' with
+    None -> None
+  | Some i ->
+      Some (module_path ctx (String.sub name 0 i),
+            String.sub name (i + 1) (String.length name - i - 1))
+
+(* What the environment has at a path, if anything *)
+let find_opt (find: Path.t -> Env.t -> 'a) (ctx: conv_ctx) (p: Path.t)
+    : 'a option =
+  try Some (find p ctx.env) with Modules.Syntax.Error _ -> None
+
 let lookup_type_symbol ctx name = StringMap.find_opt name ctx.type_symbols
-let lookup_xtor_symbol ctx name = StringMap.find_opt name ctx.xtor_symbols
-let lookup_term_symbol ctx name = StringMap.find_opt name ctx.term_symbols
+
+(* The type that a name stands for at arguments, if it names a type that is
+  not a local alias. A manifest type of a module is what it is a name for. *)
+let type_of_name (ctx: conv_ctx) (name: string) (args: MT.typ list)
+    : MT.typ option =
+  match qualified ctx name with
+    None ->
+      Option.map (fun (path, _, _) -> MT.Sgn (path, args))
+        (lookup_type_symbol ctx name)
+  | Some (m, x) ->
+      let path = Path.access m x in
+      Option.map (fun _ ->
+        Typing.expand (Typing.manifest_in ctx.env) (MT.Sgn (path, args))
+      ) (find_opt Env.find_type ctx path)
+
+let lookup_xtor_symbol ctx name =
+  match qualified ctx name with
+    None -> StringMap.find_opt name ctx.xtor_symbols
+  | Some (m, x) ->
+      (* The xtor of that name of one of the declared types of the module *)
+      let of_binding = function
+          Env.Type { Mod.kind = Declared dec; manifest = None } ->
+            Option.map (fun xtor -> (dec.MT.name, xtor, dec.data_sort))
+              (List.find_opt (fun (xtor: MT.xtor) ->
+                Path.basename xtor.name = x) dec.xtors)
+        | Env.Type _ | Env.Value _ | Env.Module _ -> None
+      in
+      Option.bind (find_opt Env.find_components ctx m) (fun components ->
+        List.find_map (fun (_, binding) -> of_binding binding) components)
+
+let lookup_term_symbol ctx name =
+  match qualified ctx name with
+    None -> StringMap.find_opt name ctx.term_symbols
+  | Some (m, x) ->
+      let path = Path.access m x in
+      Option.map (fun _ -> path) (find_opt Env.find_value ctx path)
 
 (* ===== KIND CONVERSION ===== *)
 
@@ -85,8 +160,8 @@ let rec kind_of_ast_ctx (ctx: conv_ctx) : ast_kind -> MT.typ = function
   | AST_KApp (name, args) ->
       let args' = List.map (kind_of_ast_ctx ctx) args in
       (* Check if name is a type symbol (data/codata type) *)
-      (match lookup_type_symbol ctx name with
-        Some (path, _ds, _sgn) -> MT.Sgn (path, args')
+      (match type_of_name ctx name args' with
+        Some kind -> kind
       | None ->
           (* Check if it's a constructor *)
           (match lookup_xtor_symbol ctx name with
@@ -132,6 +207,29 @@ let rec subst_ast_typ (subst: (string * ast_typ) list) (ty: ast_typ) : ast_typ =
       let subst' = List.filter (fun (y, _) -> y <> x) subst in
       AST_TyAll ((x, k), subst_ast_typ subst' t)
 
+(* The names in the body of an alias that its arguments do not replace *)
+let rec free_names (params: string list) (ty: ast_typ) : string list =
+  match ty with
+    AST_TyVar x -> if List.mem x params then [] else [x]
+  | AST_TyApp (t, args) -> List.concat_map (free_names params) (t :: args)
+  | AST_TyFun (_, t1, t2) -> free_names params t1 @ free_names params t2
+  | AST_TyAll ((x, _), t) ->
+      free_names (List.filter (fun y -> y <> x) params) t
+
+(* An alias that mentions itself, also through other aliases, would be
+  expanded forever *)
+let check_aliases_acyclic (ctx: conv_ctx) : unit =
+  let rec visit (expanding: string list) (name: string) =
+    match lookup_type_alias ctx name with
+      None -> ()
+    | Some (params, body) ->
+        if List.mem name expanding then
+          failwith ("Type alias " ^ name ^ " is defined in terms of itself");
+        List.iter (visit (name :: expanding))
+          (free_names (List.map fst params) body)
+  in
+  StringMap.iter (fun name _ -> visit [] name) ctx.type_aliases
+
 (* ===== TYPE CONVERSION ===== *)
 
 let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
@@ -149,10 +247,8 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
               failwith ("Type alias " ^ x ^ " expects " ^ string_of_int (List.length params) ^ " arguments")
           | None ->
               (* Check if it's a type symbol (data/codata) *)
-              (match lookup_type_symbol ctx x with
-                Some (path, _pol, _sgn) ->
-                  (* Use Sgn with no args for nullary types *)
-                  MT.Sgn (path, [])
+              (match type_of_name ctx x [] with
+                Some t -> t
               | None ->
                   (* Check if it's a promoted constructor *)
                   (match lookup_xtor_symbol ctx x with
@@ -203,8 +299,8 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
                     typ_of_ast ctx expanded
               | None ->
                   let all_args' = List.map (typ_of_ast ctx) all_args in
-                  (match lookup_type_symbol ctx name with
-                    Some (path, _pol, _sgn) -> MT.Sgn (path, all_args')
+                  (match type_of_name ctx name all_args' with
+                    Some t -> t
                   | None ->
                       (* Check if it's a promoted constructor *)
                       (match lookup_xtor_symbol ctx name with
@@ -250,8 +346,8 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
   be replaced in the second pass. We use empty param_kinds here since the
   actual kinds will be resolved in build_signatures when the full context
   is available (needed for promoted data types like nat in "type -> nat -> type"). *)
-let collect_type_symbols (defs: ast_defs) : conv_ctx =
-  List.fold_left (fun ctx tdef ->
+let collect_type_symbols (ctx: conv_ctx) (tdefs: ast_type_def list) : conv_ctx =
+  let ctx = List.fold_left (fun ctx tdef ->
     match tdef with
       AST_TyAlias (name, params, ty) ->
         add_type_alias ctx name params ty
@@ -264,7 +360,13 @@ let collect_type_symbols (defs: ast_defs) : conv_ctx =
         let path = Path.of_string dec.name in
         let sgn = lazy { MT.name = path; data_sort = Codata; usage = dec.usage; param_kinds = []; type_args = []; xtors = [] } in
         add_type_symbol ctx dec.name path Codata sgn
-  ) empty_ctx defs.type_defs
+    | AST_TyAbstract (name, usage, _) ->
+        let path = Path.of_string name in
+        add_type_symbol ctx name path Data
+          (lazy (Typing.abstract_dec path [] usage))
+  ) ctx tdefs in
+  check_aliases_acyclic ctx;
+  ctx
 
 (* Convert an xtor declaration to internal representation. *)
 
@@ -296,7 +398,8 @@ let rec calls_definition (t: MT.typ) : bool =
   | MT.Dest t -> calls_definition t
   | MT.Base _ | MT.Ext _ | MT.TVar _ | MT.TMeta _ -> false
 
-let xtor_of_ast (ctx: conv_ctx) (ds: Common.Types.data_sort) (idx: int) (xtor: ast_xtor) : MT.xtor =
+(* An xtor is named under its type: dec_path.name *)
+let xtor_of_ast (ctx: conv_ctx) (dec_path: Path.t) (ds: Common.Types.data_sort) (idx: int) (xtor: ast_xtor) : MT.xtor =
   (* Build context with type parameters *)
   let params, ctx' =
     List.fold_left (fun (acc, ctx_acc) (x, k_opt) ->
@@ -352,7 +455,7 @@ let xtor_of_ast (ctx: conv_ctx) (ds: Common.Types.data_sort) (idx: int) (xtor: a
   let quantified = List.filter is_quantified params in
   let existentials = List.filter (fun p -> not (is_quantified p)) params in
   
-  { MT.name = Path.of_string xtor.name
+  { MT.name = Path.access dec_path xtor.name
   ; quantified = quantified
   ; existentials = existentials
   ; argument_types = chiral_args
@@ -371,7 +474,7 @@ let build_recursive_signature
     let ctx = add_type_symbol ctx dec.name path ds lazy_sgn in
     (* Now resolve the kind with full context *)
     let params = params_of_kind_ctx ctx dec.kind in
-    let xtors = List.mapi (xtor_of_ast ctx ds) dec.clauses in
+    let xtors = List.mapi (xtor_of_ast ctx path ds) dec.clauses in
     {MT.name = path; data_sort = ds; usage = dec.usage; param_kinds = params; type_args = []; xtors = xtors}
   end in
   lazy_sgn
@@ -380,7 +483,7 @@ let build_recursive_signature
   We need to process types in order so that promoted constructors are
   available when referenced in later type definitions (e.g., nat's zero/succ
   must be available when processing vec). *)
-let build_signatures (ctx: conv_ctx) (defs: ast_defs) : conv_ctx =
+let build_signatures (ctx: conv_ctx) (tdefs: ast_type_def list) : conv_ctx =
   (* Process each type definition, building its signature AND registering its xtors
     before moving to the next type. This ensures promoted constructors are available. *)
   List.fold_left (fun ctx tdef ->
@@ -397,7 +500,7 @@ let build_signatures (ctx: conv_ctx) (defs: ast_defs) : conv_ctx =
         (* Force the signature and register xtors immediately *)
         let sgn = Lazy.force lazy_sgn in
         List.fold_left (fun ctx (xtor: MT.xtor) ->
-          add_xtor_symbol ctx (Path.name xtor.name) sgn.name xtor Data
+          add_xtor_symbol ctx (Path.basename xtor.name) sgn.name xtor Data
         ) ctx sgn.xtors
     | AST_TyCode dec ->
         let (path, _, _) =
@@ -410,9 +513,17 @@ let build_signatures (ctx: conv_ctx) (defs: ast_defs) : conv_ctx =
         (* Force the signature and register xtors immediately *)
         let sgn = Lazy.force lazy_sgn in
         List.fold_left (fun ctx (xtor: MT.xtor) ->
-          add_xtor_symbol ctx (Path.name xtor.name) sgn.name xtor Codata
+          add_xtor_symbol ctx (Path.basename xtor.name) sgn.name xtor Codata
         ) ctx sgn.xtors
-  ) ctx defs.type_defs
+    | AST_TyAbstract (name, usage, kind) ->
+        let (path, _, _) =
+          match lookup_type_symbol ctx name with
+            Some x -> x
+          | None -> failwith ("Type symbol not found: " ^ name)
+        in
+        add_type_symbol ctx name path Data
+          (lazy (Typing.abstract_dec path (params_of_kind_ctx ctx kind) usage))
+  ) ctx tdefs
 
 (* ===== TERM CONVERSION ===== *)
 
@@ -663,27 +774,27 @@ and branch_of_clause
 (* ===== TOP-LEVEL CONVERSION ===== *)
 
 (* Collect term symbols before processing definitions *)
-let collect_term_symbols (ctx: conv_ctx) (defs: ast_defs) : conv_ctx =
-  List.fold_left (fun ctx (def: ast_term_def) ->
-    add_term_symbol ctx def.name (Path.of_string def.name)
-  ) ctx defs.term_defs
+let collect_term_symbols (ctx: conv_ctx) (names: string list) : conv_ctx =
+  List.fold_left (fun ctx name ->
+    add_term_symbol ctx name (Path.of_string name)
+  ) ctx names
 
-(* Convert a term definition *)
-let term_def_of_ast (ctx: conv_ctx) (def: ast_term_def) : Trm.term_def =
-  let path = match lookup_term_symbol ctx def.name with
-      Some p -> p
-    | None -> failwith ("Term symbol not found: " ^ def.name)
-  in
-  
-  (* Process type args *)
-  let type_args, ctx =
+(* Type parameters as binders, and the context with them in scope *)
+let type_params_of_ast (ctx: conv_ctx) (params: type_args)
+    : (Ident.t * MT.typ) list * conv_ctx =
+  let params, ctx =
     List.fold_left (fun (acc, ctx) (x, k_opt) ->
       let k = match k_opt with Some k -> kind_of_ast_ctx ctx k | None -> default_kind in
       let x_id = Ident.mk x in
       ((x_id, k) :: acc, add_type_var ctx x x_id)
-    ) ([], ctx) def.type_args
+    ) ([], ctx) params
   in
-  let type_args = List.rev type_args in
+  (List.rev params, ctx)
+
+(* What a definition declares, and the context with its parameters in scope *)
+let interface_of_ast (ctx: conv_ctx) (spec: ast_val_spec)
+    : Trm.def_sig * conv_ctx =
+  let type_args, ctx = type_params_of_ast ctx spec.type_args in
   
   (* Process term args *)
   let term_args, ctx =
@@ -691,56 +802,234 @@ let term_def_of_ast (ctx: conv_ctx) (def: ast_term_def) : Trm.term_def =
       let x_id = Ident.mk x in
       let ty' = typ_of_ast ctx ty in
       ((x_id, ty') :: acc, add_term_var ctx x x_id)
-    ) ([], ctx) def.term_args
+    ) ([], ctx) spec.term_args
   in
   let term_args = List.rev term_args in
   
-  let return_type = typ_of_ast ctx def.return_type in
+  let return_type = typ_of_ast ctx spec.return_type in
+  ({ Trm.type_params = type_args
+   ; type_param_uses = spec.type_uses
+   ; term_params = term_args
+   ; return_type = return_type
+   }, ctx)
+
+(* Convert a term definition *)
+let term_def_of_ast (ctx: conv_ctx) (def: ast_term_def) : Trm.term_def =
+  let path = match lookup_term_symbol ctx def.name with
+      Some p -> p
+    | None -> failwith ("Term symbol not found: " ^ def.name)
+  in
+  let (s, ctx) = interface_of_ast ctx (spec_of_def def) in
   let body = term_of_ast ctx def.body in
   
   { Trm.name = path
-  ; type_params = type_args
-  ; type_param_uses = def.type_uses
-  ; term_params = term_args
-  ; return_type = return_type
+  ; type_params = s.type_params
+  ; type_param_uses = s.type_param_uses
+  ; term_params = s.term_params
+  ; return_type = s.return_type
   ; body = body
   }
 
-(* Result type for desugaring *)
-type desugar_result =
-  { type_defs: MT.dec list
-  ; term_defs: Trm.definitions
-  }
+(* The identifier that a type or definition of a structure is bound to *)
+let binder (path: Path.t) : Ident.t =
+  match Path.as_ident path with
+    Some id -> id
+  | None -> failwith ("Not a name: " ^ Path.name path)
 
-(** Main entry point: desugar all definitions *)
-let desugar (defs: ast_defs) : desugar_result =
+(* The types and names of definitions of a group in scope: they see each
+  other and what is in scope already *)
+let scope_group (ctx: conv_ctx) (tdefs: ast_type_def list)
+    (names: string list) : conv_ctx =
   (* Phase 1: collect type symbols *)
-  let ctx = collect_type_symbols defs in
+  let ctx = collect_type_symbols ctx tdefs in
   (* Phase 2: collect term symbols: definitions call each other, and types
-     call definitions *)
-  let ctx = collect_term_symbols ctx defs in
+    call definitions *)
+  let ctx = collect_term_symbols ctx names in
   (* Phase 3: build signatures with xtors *)
-  let ctx = build_signatures ctx defs in
-  (* Phase 4: convert term definitions *)
-  let term_defs = List.map (term_def_of_ast ctx) defs.term_defs in
-  (* Build term definitions table *)
-  let term_tbl = List.fold_left (fun tbl (def: Trm.term_def) ->
-    Path.add def.name def tbl
-  ) Path.emptytbl term_defs in
-  (* Collect type signatures (skip aliases) *)
-  let type_sigs = List.filter_map (fun tdef ->
-    match tdef with
+  build_signatures ctx tdefs
+
+(* The types of a group as the module language declares them, in source
+  order. An alias is a manifest type. *)
+let type_decls (ctx: conv_ctx) (tdefs: ast_type_def list)
+    : (Ident.t * Mod.type_decl) list =
+  let symbol name =
+    match lookup_type_symbol ctx name with
+      Some (path, _, lazy_sgn) -> (binder path, Lazy.force lazy_sgn)
+    | None -> failwith ("Type symbol not found: " ^ name)
+  in
+  let declared = List.filter_map (function
       AST_TyAlias _ -> None
     | AST_TyData dec | AST_TyCode dec ->
-        match lookup_type_symbol ctx dec.name with
-          Some (_, _, lazy_sgn) -> Some (Lazy.force lazy_sgn)
-        | None -> None
-  ) defs.type_defs in
-  { type_defs = type_sigs; term_defs = term_tbl }
+        let (id, sgn) = symbol dec.name in
+        Some (id, { Mod.kind = Declared sgn; manifest = None })
+    | AST_TyAbstract (name, usage, _) ->
+        let (id, sgn) = symbol name in
+        Some (id,
+          { Mod.kind = Abstract { params = sgn.param_kinds; usage }
+          ; manifest = None })
+  ) tdefs in
+  (* The usage of an alias depends on the types that it mentions *)
+  let env = Env.add_signature
+    (List.map (fun (id, decl) -> Mod.Type_sig (id, decl)) declared) ctx.env in
+  let rec go declared tdefs =
+    match tdefs, declared with
+      [], _ -> []
+    | AST_TyAlias (name, params, body) :: rest, _ ->
+        let (params, ctx) = type_params_of_ast ctx params in
+        let def = { Melcore.Module_lang.Lang.params; body = typ_of_ast ctx body } in
+        (Ident.mk name,
+         { Mod.kind = Typing.deftype_kind env def; manifest = Some def })
+        :: go declared rest
+    | _ :: rest, decl :: declared -> decl :: go declared rest
+    | _ :: _, [] -> failwith "A type of the group has no declaration"
+  in
+  go declared tdefs
+
+(* The types and definitions of a group. Also gives the context that has
+  them in scope. *)
+let group_of_ast (ctx: conv_ctx) (defs: ast_defs)
+    : conv_ctx * (Ident.t * Mod.type_decl) list * Trm.term_def list =
+  let tdefs = type_defs defs in
+  let names = List.map (fun (def: ast_term_def) -> def.name) (term_defs defs) in
+  let ctx = scope_group ctx tdefs names in
+  let term_defs = List.map (term_def_of_ast ctx) (term_defs defs) in
+  (ctx, type_decls ctx tdefs, term_defs)
+
+let add_module (ctx: conv_ctx) (name: string) (id: Ident.t)
+    (mty: Mod.mod_type) (aliases: (Path.t * Path.t) list) : conv_ctx =
+  { ctx with
+    modules = StringMap.add name id ctx.modules
+  ; aliases = List.fold_left (fun sub (from, target) ->
+      Path.add_alias from target sub) ctx.aliases aliases
+  ; env = Env.add_module id mty ctx.env
+  }
+
+(* The items up to the next module or signature: they form a group *)
+let rec split_group (items: ast_defs) : ast_defs * ast_defs =
+  match items with
+    [] | (AST_Module _ | AST_Signature _) :: _ -> ([], items)
+  | item :: rest ->
+      let (group, rest) = split_group rest in (item :: group, rest)
+
+(* The specifications up to the next module: they form a group *)
+let rec split_specs (specs: ast_spec list) : ast_spec list * ast_spec list =
+  match specs with
+    [] | AST_SpecModule _ :: _ -> ([], specs)
+  | spec :: rest ->
+      let (group, rest) = split_specs rest in (spec :: group, rest)
+
+let rec modtype_of_ast (ctx: conv_ctx) (s: ast_modtype) : Mod.mod_type =
+  match s with
+    AST_SigName name ->
+      (match StringMap.find_opt name ctx.signatures with
+        Some mty -> mty
+      | None -> failwith ("Unbound signature: " ^ name))
+  | AST_Sig specs -> Mod.Signature (signature_of_ast ctx specs)
+
+(* A signature. A module is in scope after its specification. *)
+and signature_of_ast (ctx: conv_ctx) (specs: ast_spec list) : Mod.signature =
+  match specs with
+    [] -> []
+  | AST_SpecModule (name, s) :: rest ->
+      let mty = modtype_of_ast ctx s in
+      let id = Ident.mk name in
+      Mod.Module_sig (id, mty)
+      :: signature_of_ast (add_module ctx name id mty []) rest
+  | _ ->
+      let (group, rest) = split_specs specs in
+      let tdefs = List.filter_map (function
+          AST_SpecType td -> Some td | _ -> None) group in
+      let vals = List.filter_map (function
+          AST_SpecVal v -> Some v | _ -> None) group in
+      let ctx = scope_group ctx tdefs
+        (List.map (fun (v: ast_val_spec) -> v.name) vals) in
+      let value (v: ast_val_spec) =
+        match lookup_term_symbol ctx v.name with
+          Some path ->
+            Mod.Value_sig (binder path,
+              { interface = fst (interface_of_ast ctx v); definition = None })
+        | None -> failwith ("Term symbol not found: " ^ v.name)
+      in
+      let sg =
+        List.map (fun (id, decl) -> Mod.Type_sig (id, decl))
+          (type_decls ctx tdefs)
+        @ List.map value vals in
+      let ctx = { ctx with env = Env.add_signature sg ctx.env } in
+      sg @ signature_of_ast ctx rest
+
+(* A structure, what it declares, and which of the modules in it stand for
+  other modules. A module is in scope after its definition; inside it, all
+  that is in scope around it. *)
+let rec structure_of_ast (ctx: conv_ctx) (items: ast_defs)
+    : Trm.term_def Mod.structure * Mod.signature * (Path.t * Path.t) list =
+  match items with
+    [] -> ([], [], [])
+  | AST_Module (name, m) :: rest ->
+      let id = Ident.mk name in
+      let (m', mty, aliases) = module_of_ast ctx id m in
+      let (rest_str, rest_sg, rest_aliases) =
+        structure_of_ast (add_module ctx name id mty aliases) rest in
+      (Mod.Module_str (id, m') :: rest_str,
+       Mod.Module_sig (id, mty) :: rest_sg,
+       aliases @ rest_aliases)
+  (* A named signature is not a component: it stands for its definition *)
+  | AST_Signature (name, s) :: rest ->
+      let mty = modtype_of_ast ctx s in
+      structure_of_ast
+        { ctx with signatures = StringMap.add name mty ctx.signatures } rest
+  | _ ->
+      let (group, rest) = split_group items in
+      let (ctx, types, defs) = group_of_ast ctx group in
+      let values = List.map (fun (def: Trm.term_def) ->
+        (binder def.name, def)) defs in
+      let str =
+        List.map (fun (id, decl) -> Mod.Type_str (id, decl)) types
+        @ List.map (fun (id, def) -> Mod.Value_str (id, def)) values in
+      let sg =
+        List.map (fun (id, decl) -> Mod.Type_sig (id, decl)) types
+        @ List.map (fun (id, def) ->
+            Mod.Value_sig (id, Typing.valtype_of_term def)
+          ) values in
+      let ctx = { ctx with env = Env.add_signature sg ctx.env } in
+      let (rest_str, rest_sg, aliases) = structure_of_ast ctx rest in
+      (str @ rest_str, sg @ rest_sg, aliases)
+
+(* The module that id is bound to, what is known of it where it is in
+  scope, and which modules reached through id stand for other modules *)
+and module_of_ast (ctx: conv_ctx) (id: Ident.t) (m: ast_module)
+    : Trm.term_def Mod.mod_term * Mod.mod_type * (Path.t * Path.t) list =
+  match m with
+    AST_Struct items ->
+      let (str, sg, aliases) = structure_of_ast ctx items in
+      (* Outside, the members are reached through id *)
+      let members = List.fold_left (fun sub spec ->
+        let member = Mod.spec_ident spec in
+        Path.add_subst member
+          (Path.access (Path.of_ident id) (Ident.name member)) sub
+      ) Path.none sg in
+      (Mod.Structure str, Mod.Signature sg,
+       List.map (fun (from, target) ->
+         (Path.path from members, Path.path target members)) aliases)
+  | AST_ModPath name ->
+      let path = module_path ctx name in
+      (match find_opt Env.find_module ctx path with
+        Some mty ->
+          (Mod.Longident path,
+           Melcore.Module_lang.Mod_typing.strengthen_modtype path mty,
+           [(Path.of_ident id, path)])
+      | None -> failwith ("Unbound module: " ^ name))
+  (* What the signature does not say is not known outside *)
+  | AST_Seal (m, s) ->
+      let mty = modtype_of_ast ctx s in
+      let (m', _, _) = module_of_ast ctx id m in
+      (Mod.Constraint (m', mty), mty, [])
+
+(** Main entry point: desugar a file, which is a structure *)
+let desugar (defs: ast_defs) : Melcore.Module_lang.program =
+  let (str, _, _) = structure_of_ast empty_ctx defs in
+  str
 
 (* Convert a single term with given definitions context *)
 let desugar_term (defs: ast_defs) (trm: ast) : Trm.term =
-  let ctx = collect_type_symbols defs in
-  let ctx = collect_term_symbols ctx defs in
-  let ctx = build_signatures ctx defs in
+  let (ctx, _, _) = group_of_ast empty_ctx defs in
   term_of_ast ctx trm

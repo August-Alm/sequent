@@ -1,0 +1,4 @@
+(library
+ (name modules)
+ (public_name sequent.modules)
+ (libraries common))

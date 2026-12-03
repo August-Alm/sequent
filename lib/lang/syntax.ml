@@ -98,11 +98,26 @@ type ast_type_dec =
     data t: k where { xtor1; ...; xtorN }
   code type:
     code t: k where { xtor1; ...; xtorN }
+  abstract type, in a signature:
+    type [lin|unr|era] t: k
 *)
 type ast_type_def =
     AST_TyAlias of string * type_args * ast_typ  (* type t(a: k, ...) = ty *)
   | AST_TyData of ast_type_dec
   | AST_TyCode of ast_type_dec
+  | AST_TyAbstract of string * Common.Uses.use * ast_kind
+
+(*
+  what a definition declares, as a signature specifies it:
+    let f {a0: k0} ... {aM: kM} (x0: t0) ... (xN: tN) : ty
+*)
+type ast_val_spec =
+  { name: string
+  ; type_args: type_args
+  ; type_uses: Common.Uses.use list  (* usage bound of each type argument *)
+  ; term_args: (string * ast_typ) list
+  ; return_type: ast_typ
+  }
 
 (*
   top-level term:
@@ -118,6 +133,26 @@ type ast_term_def =
   ; body: ast
   }
 
+let spec_of_def (def: ast_term_def) : ast_val_spec =
+  { name = def.name
+  ; type_args = def.type_args
+  ; type_uses = def.type_uses
+  ; term_args = def.term_args
+  ; return_type = def.return_type
+  }
+
+type ast_modtype =
+  (* S *)
+    AST_SigName of string
+  (* sig specs end *)
+  | AST_Sig of ast_spec list
+
+and ast_spec =
+    AST_SpecType of ast_type_def
+  | AST_SpecVal of ast_val_spec
+  (* module X: s *)
+  | AST_SpecModule of string * ast_modtype
+
 (*
   type t = ...
   
@@ -129,10 +164,30 @@ type ast_term_def =
 
   ...
 *)
-type ast_defs =
-  { type_defs: ast_type_def list
-  ; term_defs: ast_term_def list
-  }
+type ast_item =
+    AST_Type of ast_type_def
+  | AST_Term of ast_term_def
+  (* module X = m *)
+  | AST_Module of string * ast_module
+  (* signature S = s *)
+  | AST_Signature of string * ast_modtype
+
+and ast_module =
+  (* struct items end *)
+    AST_Struct of ast_item list
+  (* M or M.N: the module of that name *)
+  | AST_ModPath of string
+  (* m sealed with s; written module X: s = m *)
+  | AST_Seal of ast_module * ast_modtype
+
+(* The items of a file, in source order *)
+type ast_defs = ast_item list
+
+let type_defs (defs: ast_defs) : ast_type_def list =
+  List.filter_map (function AST_Type td -> Some td | _ -> None) defs
+
+let term_defs (defs: ast_defs) : ast_term_def list =
+  List.filter_map (function AST_Term tm -> Some tm | _ -> None) defs
 
 (* ===== TO_STRING FUNCTIONS ===== *)
 
@@ -307,20 +362,54 @@ let type_def_to_string = function
     in
     "code " ^ dec.name ^ ": " ^ kind_to_string dec.kind ^ 
     " where" ^ ident 1 ^ "{ " ^ xtors_str ^ ident 1 ^"}"
+  | AST_TyAbstract (name, usage, kind) ->
+    let usage_str = match usage with
+        Common.Uses.Lin -> "lin " | Common.Uses.Era -> "era "
+      | Common.Uses.Unr -> "" in
+    "type " ^ usage_str ^ name ^ ": " ^ kind_to_string kind
+
+(* Convert what a definition declares to string *)
+let val_spec_to_string (spec: ast_val_spec) =
+  let ty_args_str = String.concat "" (List.map type_arg_to_string spec.type_args) in
+  let tm_args_str = String.concat "" (List.map (fun (x, ty) ->
+    "(" ^ x ^ ": " ^ typ_to_string ty ^ ")") spec.term_args)
+  in
+  "let " ^ spec.name ^ ty_args_str ^ tm_args_str ^
+  ": " ^ typ_to_string spec.return_type
 
 (* Convert term definition to string *)
 let term_def_to_string def =
-  let ty_args_str = String.concat "" (List.map type_arg_to_string def.type_args) in
-  let tm_args_str = String.concat "" (List.map (fun (x, ty) ->
-    "(" ^ x ^ ": " ^ typ_to_string ty ^ ")") def.term_args)
-  in
-  "let " ^ def.name ^ ty_args_str ^ tm_args_str ^ 
-  ": " ^ typ_to_string def.return_type ^ 
+  val_spec_to_string (spec_of_def def) ^
   " =" ^ ident 1 ^ ast_to_string 1 def.body
 
+let rec modtype_to_string = function
+    AST_SigName name -> name
+  | AST_Sig specs ->
+      let spec_to_string = function
+          AST_SpecType td -> type_def_to_string td
+        | AST_SpecVal spec -> val_spec_to_string spec
+        | AST_SpecModule (name, s) ->
+            "module " ^ name ^ ": " ^ modtype_to_string s
+      in
+      "sig\n\n" ^ String.concat "\n\n" (List.map spec_to_string specs) ^
+      "\n\nend"
+
 (* Convert all definitions to string *)
-let defs_to_string defs =
-  let type_strs = List.map type_def_to_string defs.type_defs in
-  let term_strs = List.map term_def_to_string defs.term_defs in
-  let all_strs = type_strs @ term_strs in
-  String.concat "\n\n" all_strs
+let rec defs_to_string (defs: ast_defs) =
+  let rec module_to_string = function
+      AST_Struct items -> "struct\n\n" ^ defs_to_string items ^ "\n\nend"
+    | AST_ModPath name -> name
+    | AST_Seal (m, s) ->
+        "(" ^ module_to_string m ^ " : " ^ modtype_to_string s ^ ")"
+  in
+  let item_to_string = function
+      AST_Type td -> type_def_to_string td
+    | AST_Term tm -> term_def_to_string tm
+    | AST_Module (name, AST_Seal (m, s)) ->
+        "module " ^ name ^ ": " ^ modtype_to_string s ^ " = " ^
+        module_to_string m
+    | AST_Module (name, m) -> "module " ^ name ^ " = " ^ module_to_string m
+    | AST_Signature (name, s) ->
+        "signature " ^ name ^ " = " ^ modtype_to_string s
+  in
+  String.concat "\n\n" (List.map item_to_string defs)

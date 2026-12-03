@@ -29,10 +29,10 @@ let compile_source (source: string) (output_name: string)
     : (string, string) result =
   
   (* Stage 1: Parse and desugar *)
-  let* (decs, defs) = Pipe.LangStage.to_melcore source in
+  let* program = Pipe.LangStage.to_melcore source in
   
   (* Stage 2: Melcore type-check *)
-  let* (decs, typed_defs) = Pipe.MelcoreStage.type_check decs defs in
+  let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
   
   (* Stage 3: Normalize *)
   let norm_defs = Pipe.MelcoreStage.normalize typed_defs in

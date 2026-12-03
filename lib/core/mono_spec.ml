@@ -199,7 +199,7 @@ let hidden_params (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name
 
 (** The path that collects the instantiations of the hidden parameters *)
 let xtor_path (dec_name: Path.t) (xtor_name: Path.t): Path.t =
-  Path.access dec_name (Path.name xtor_name)
+  Path.access dec_name (Path.basename xtor_name)
 
 (** Of the type arguments of a constructor, those for its hidden parameters *)
 let hidden_args (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name: Path.t)
@@ -259,7 +259,7 @@ let rec generate_for_term (tm: Terms.term): unit gen =
       (* KEY: Emit flow constraint for existential type args!
          When we have Dtor(fold, [int], ...), emit [int] → fold_path
          so that comatch branches bound to fold_path get instantiated. *)
-      let dtor_path = Path.access dec.name (Path.name xtor) in
+      let dtor_path = Path.access dec.name (Path.basename xtor) in
       let+ mono_args = traverse exist_tys typ_to_mono_arg in
       let+ () = 
         if List.length mono_args > 0 then
@@ -326,7 +326,7 @@ and generate_for_branch (dec: dec) ((xtor, tyvars, _tmvars, cmd): Terms.branch):
 *)
 and generate_for_comatch_branch (dec: dec) ((xtor, tyvars, _tmvars, cmd): Terms.branch): unit gen =
   (* Build the destructor's path: declaration path + destructor name *)
-  let dtor_path = Path.access dec.name (Path.name xtor) in
+  let dtor_path = Path.access dec.name (Path.basename xtor) in
   
   (* Bind branch type variables to the destructor's path, not the current def.
     This way, when Dtor(fold, [int], ...) emits [int] → fold_path,

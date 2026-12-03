@@ -317,7 +317,7 @@ and transform_branch
 and transform_comatch_branch
     (ctx: transform_ctx) (dec: dec) ((xtor, tvars, tmvars, cmd): T.branch): T.branch mono_check =
   (* Build the destructor path to look up flow instantiations *)
-  let dtor_path = Path.access dec.name (Path.name xtor) in
+  let dtor_path = Path.access dec.name (Path.basename xtor) in
   
   (* Look up what types should be substituted for this destructor's existentials *)
   let subst = match Path.find_opt dtor_path ctx.dtor_flows with

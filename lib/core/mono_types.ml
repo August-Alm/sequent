@@ -108,7 +108,7 @@ let index_vars (types: Types.CoreTypes.context) (inst: Mono_spec.ground_arg list
             Some dec -> dec.param_kinds | None -> [] in
         args_with kinds args
     | Mono_spec.GroundPromoted (data, ctor, args) ->
-        let key = Path.access data (Path.name ctor) in
+        let key = Path.access data (Path.basename ctor) in
         let kinds = match Path.find_opt key types.promoted_ctors with
             Some info -> List.map snd info.quantified @ info.arg_kinds
           | None -> [] in

@@ -60,11 +60,11 @@ let run_test ?(trace=false) ?(print_asm=false) ~name ~expected (source: string) 
   
   let result =
     (* Stage 1: Parse and desugar *)
-    let* (decs, defs) = Pipe.LangStage.to_melcore source in
+    let* program = Pipe.LangStage.to_melcore source in
     print_endline "1. Parse + Desugar: OK";
     
     (* Stage 2: Melcore type-check *)
-    let* (decs, typed_defs) = Pipe.MelcoreStage.type_check decs defs in
+    let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
     print_endline "2. Melcore type-check: OK";
     
     (* Stage 3: Normalize *)
@@ -219,8 +219,8 @@ let run_reject_test ~name ~expected (source: string) =
   print_endline "Source:";
   Printf.printf "%s\n\n" source;
   let result =
-    let* (decs, defs) = Pipe.LangStage.to_melcore source in
-    let* (decs, typed_defs) = Pipe.MelcoreStage.type_check decs defs in
+    let* program = Pipe.LangStage.to_melcore source in
+    let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
     let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
     let* (types_ctx, core_defs) = Pipe.MelcoreStage.encode decs norm_defs in
     let* (types_ctx, core_defs) = Pipe.CoreStage.type_check types_ctx core_defs in
@@ -2399,6 +2399,206 @@ let spend(t: ticket)(n: int): int = redeem(t) + n
 let twice(f: int -> int): int = f(1) + f(1)
 
 let main: int = twice(spend(issue(40)))
+    |};
+
+  (* Test 87: The components of a structure are reached by path, also
+     constructors in patterns; inside it they are in scope *)
+  run_test
+    ~name: "Nested structures"
+    ~expected: 42
+    {|
+module Nat = struct
+  data nat: type where
+    { zero: nat
+    ; succ: nat -> nat
+    }
+
+  let add(m: nat)(n: nat): nat =
+    match m with
+    { zero => n
+    ; succ(k) => succ(add(k)(n))
+    }
+
+  module Conv = struct
+    let to_int(n: nat): int =
+      match n with
+      { zero => 0
+      ; succ(k) => 1 + to_int(k)
+      }
+  end
+end
+
+let two: Nat.nat = Nat.succ(Nat.succ(Nat.zero))
+
+let is_zero(n: Nat.nat): int =
+  match n with
+  { Nat.zero => 1
+  ; Nat.succ(k) => 0
+  }
+
+let main: int = Nat.Conv.to_int(Nat.add(two)(two)) + 38 + is_zero(two)
+    |};
+
+  (* Test 88: A definition of one structure is called in the types of another *)
+  run_test
+    ~name: "Promoted function of another structure"
+    ~expected: 42
+    {|
+module Nat = struct
+  data nat: type where
+    { zero: nat
+    ; succ: nat -> nat
+    }
+
+  let add(m: nat)(n: nat): nat =
+    match m with
+    { zero => n
+    ; succ(k) => succ(add(k)(n))
+    }
+end
+
+module Vec = struct
+  data vec: type -> Nat.nat -> type where
+    { nil: {a} vec(a)(Nat.zero)
+    ; cons: {a}{n: Nat.nat} a -> vec(a)(n) -> vec(a)(Nat.succ(n))
+    }
+
+  let append{a}{m: Nat.nat}{n: Nat.nat}(xs: vec(a)(m))(ys: vec(a)(n)): vec(a)(Nat.add(m)(n)) =
+    match xs with
+    { nil{_} => ys
+    ; cons{_}{k}(x)(rest) => cons{a}{Nat.add(k)(n)}(x)(append{a}{k}{n}(rest)(ys))
+    }
+
+  let head{a}{n: Nat.nat}(v: vec(a)(Nat.succ(n))): a =
+    match v with
+    { cons{_}{_}(x)(rest) => x
+    }
+end
+
+let main: int =
+  let xs = Vec.cons{int}{Nat.zero}(42)(Vec.nil{int}) in
+  let ys = Vec.cons{int}{Nat.zero}(7)(Vec.nil{int}) in
+  Vec.head{int}{Nat.succ(Nat.zero)}(Vec.append{int}{Nat.succ(Nat.zero)}{Nat.succ(Nat.zero)}(xs)(ys))
+    |};
+
+  (* Test 89: Two structures can use the same names *)
+  run_test
+    ~name: "Same names in two structures"
+    ~expected: 42
+    {|
+module A = struct
+  data t: type where { mk: int -> t }
+  let f(x: t): int = match x with { mk(n) => n + 1 }
+end
+
+module B = struct
+  data t: type where { mk: int -> t }
+  let f(x: t): int = match x with { mk(n) => n * 2 }
+end
+
+let main: int = A.f(A.mk(20)) + B.f(B.mk(10)) + 1
+    |};
+
+  (* Test 90: A module is in scope only after its definition *)
+  run_reject_test
+    ~name: "Reject: reference to a later module"
+    ~expected: "Unbound module: M"
+    {|
+let main: int = M.f(41)
+
+module M = struct
+  let f(x: int): int = x + 1
+end
+    |};
+
+  (* Test 91: Outside a sealed module, an abstract type is not what
+    implements it *)
+  run_reject_test
+    ~name: "Reject: sealed type used as its implementation"
+    ~expected: "int ≠ Counter.t"
+    {|
+signature COUNTER = sig
+  type t
+  let zero: t
+  let incr(c: t): t
+  let read(c: t): int
+end
+
+module Counter: COUNTER = struct
+  type t = int
+  let zero: t = 0
+  let incr(c: t): t = c + 1
+  let read(c: t): int = c
+end
+
+let main: int = Counter.zero + 42
+    |};
+
+  (* Test 92: The usage that a signature gives an abstract type binds its
+    clients, whatever implements it *)
+  run_reject_test
+    ~name: "Reject: linear abstract type used twice"
+    ~expected: "linear variable x must be used exactly once"
+    {|
+module Ticket: sig
+  type lin t
+  let issue(n: int): t
+  let redeem(x: t): int
+end = struct
+  type t = int
+  let issue(n: int): t = n
+  let redeem(x: t): int = x
+end
+
+let twice(x: Ticket.t): int = Ticket.redeem(x) + Ticket.redeem(x)
+
+let main: int = twice(Ticket.issue(21))
+    |};
+
+  (* Test 93: Clients of an unrestricted abstract type may copy its values *)
+  run_reject_test
+    ~name: "Reject: unrestricted abstract type implemented by a linear one"
+    ~expected: "the type t does not match its specification"
+    {|
+module Ticket: sig
+  type t
+  let issue(n: int): t
+  let redeem(x: t): int
+end = struct
+  data lin t: type where { mk: int -> t }
+  let issue(n: int): t = mk(n)
+  let redeem(x: t): int = match x with { mk(n) => n }
+end
+
+let twice(x: Ticket.t): int = Ticket.redeem(x) + Ticket.redeem(x)
+
+let main: int = twice(Ticket.issue(21))
+    |};
+
+  (* Test 94: Whether intlit can build an expr(S.t) depends on what S.t is *)
+  run_reject_test
+    ~name: "Reject: match that needs to know an abstract type"
+    ~expected: "missing intlit"
+    {|
+module S: sig
+  type t
+  let x: t
+end = struct
+  type t = int
+  let x: t = 1
+end
+
+data expr: type -> type where
+  { intlit: int -> expr(int)
+  ; other: {a} a -> expr(a)
+  }
+
+let f(e: expr(S.t)): int =
+  match e with
+  { other{_}(x) => 1
+  }
+
+let main: int = f(other{S.t}(S.x)) + 41
     |};
 
   (* Final Summary *)

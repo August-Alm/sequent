@@ -64,7 +64,7 @@ and convert (tyctx: context) (defs: definitions) (in_progress: Path.t list)
       Var x -> P.Var x
     | Ctor (data, ctor, ty_args, args) ->
         if not (Path.contains_key data tyctx.data_kinds) then
-          reject ("the type of " ^ Path.name ctor ^ " is not a promoted data type");
+          reject ("the type of " ^ Path.basename ctor ^ " is not a promoted data type");
         P.Ctor (data, ctor, List.map (kind_of tyctx) ty_args,
           List.map (tree parts) args)
     | Match (Var x, branches) ->

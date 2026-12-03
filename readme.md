@@ -205,5 +205,5 @@ This compiler is based on:
 
 ## License
 
-[To be determined]
+GNU General Public License, version 2 (GPLv2).
 

@@ -43,6 +43,7 @@ output.txt
 outputs/
 notes.txt
 notes.md
+modules.md
 destinations.txt
 
 # Compiler-generated files (examples/foo.cd is source, examples/foo/ is output)

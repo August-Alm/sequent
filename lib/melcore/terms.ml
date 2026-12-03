@@ -377,6 +377,14 @@ and normalize_types_only (tm: typed_term) : typed_term =
       TypedCompose (normalize_types_only t, normalize_types_only u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (normalize_types_only t, ty)
 
+(* What a definition declares: all that other definitions see of it *)
+type def_sig =
+  { type_params: (var * typ) list  (* type parameters with their kinds *)
+  ; type_param_uses: use list      (* usage bound of each type parameter *)
+  ; term_params: (var * typ) list  (* term parameters with their types *)
+  ; return_type: typ
+  }
+
 type term_def =
   { name: sym
   ; type_params: (var * typ) list  (* type parameters with their kinds *)
@@ -399,17 +407,138 @@ let normalize_def (def: typed_term_def) : typed_term_def =
 
 type definitions = term_def Path.tbl
 type typed_definitions = typed_term_def Path.tbl
+type signatures = def_sig Path.tbl
+
+let sig_of_def (def: term_def) : def_sig =
+  { type_params = def.type_params
+  ; type_param_uses = def.type_param_uses
+  ; term_params = def.term_params
+  ; return_type = def.return_type
+  }
+
+(* A term with path applied to the names it mentions (definitions, types and
+  xtors) and ty to its types. Variables are not affected. *)
+let rec map_term (path: Path.t -> Path.t) (ty: typ -> typ) (tm: term) : term =
+  let go = map_term path ty in
+  let branch (xtor, ty_vars, tm_vars, body) =
+    (path xtor, ty_vars, tm_vars, go body) in
+  match tm with
+    Int _ | Var _ -> tm
+  | Add (t, u) -> Add (go t, go u)
+  | Sub (t, u) -> Sub (go t, go u)
+  | Mul (t, u) -> Mul (go t, go u)
+  | Div (t, u) -> Div (go t, go u)
+  | Rem (t, u) -> Rem (go t, go u)
+  | Sym p -> Sym (path p)
+  | App (t, u) -> App (go t, go u)
+  | Ins (t, a) -> Ins (go t, ty a)
+  | Lam (u, x, ann, body) -> Lam (u, x, Option.map ty ann, go body)
+  | All ((a, k), body) -> All ((a, ty k), go body)
+  | Let (x, ann, t, u) -> Let (x, Option.map ty ann, go t, go u)
+  | Match (t, branches) -> Match (go t, List.map branch branches)
+  | New (ann, branches) -> New (Option.map ty ann, List.map branch branches)
+  | Ctor (d, c, tys, args) ->
+      Ctor (path d, path c, List.map ty tys, List.map go args)
+  | Dtor (d, c, tys, args) ->
+      Dtor (path d, path c, List.map ty tys, List.map go args)
+  | Ifz (t, u, v) -> Ifz (go t, go u, go v)
+  | Alloc a -> Alloc (ty a)
+  | Fill (t, u) -> Fill (go t, go u)
+  | Unfold (vars, t, (d, c, tys), body) ->
+      Unfold (vars, go t, (path d, path c, List.map ty tys), go body)
+  | Update (t, x, u) -> Update (go t, x, go u)
+  | Compose (t, u) -> Compose (go t, go u)
+  | Finalize t -> Finalize (go t)
+
+let rec map_typed_term (path: Path.t -> Path.t) (ty: typ -> typ)
+    (tm: typed_term) : typed_term =
+  let go = map_typed_term path ty in
+  let clause (xtor, ty_vars, tm_vars, body) =
+    (path xtor, ty_vars, tm_vars, go body) in
+  match tm with
+    TypedInt _ -> tm
+  | TypedAdd (t, u) -> TypedAdd (go t, go u)
+  | TypedSub (t, u) -> TypedSub (go t, go u)
+  | TypedMul (t, u) -> TypedMul (go t, go u)
+  | TypedDiv (t, u) -> TypedDiv (go t, go u)
+  | TypedRem (t, u) -> TypedRem (go t, go u)
+  | TypedVar (x, a) -> TypedVar (x, ty a)
+  | TypedSym (p, a) -> TypedSym (path p, ty a)
+  | TypedApp (t, u, a) -> TypedApp (go t, go u, ty a)
+  | TypedIns (t, arg, k, a) -> TypedIns (go t, ty arg, ty k, ty a)
+  | TypedLam (x, a, body, b) -> TypedLam (x, ty a, go body, ty b)
+  | TypedAll ((x, k), body, a) -> TypedAll ((x, ty k), go body, ty a)
+  | TypedLet (x, t, u, a) -> TypedLet (x, go t, go u, ty a)
+  | TypedMatch (t, clauses, a) ->
+      TypedMatch (go t, List.map clause clauses, ty a)
+  | TypedNew (clauses, a) -> TypedNew (List.map clause clauses, ty a)
+  | TypedCtor (d, c, tys, args, a) ->
+      TypedCtor (path d, path c, List.map ty tys, List.map go args, ty a)
+  | TypedDtor (d, c, tys, args, a) ->
+      TypedDtor (path d, path c, List.map ty tys, List.map go args, ty a)
+  | TypedIfz (t, u, v, a) -> TypedIfz (go t, go u, go v, ty a)
+  | TypedAlloc (a, b) -> TypedAlloc (ty a, ty b)
+  | TypedFill (t, u, a) -> TypedFill (go t, go u, ty a)
+  | TypedUnfold (vars, t, (d, c, tys), body, a) ->
+      TypedUnfold
+        (vars, go t, (path d, path c, List.map ty tys), go body, ty a)
+  | TypedUpdate (t, x, u, a) -> TypedUpdate (go t, x, go u, ty a)
+  | TypedCompose (t, u, a) -> TypedCompose (go t, go u, ty a)
+  | TypedFinalize (t, a) -> TypedFinalize (go t, ty a)
+
+let map_params (ty: typ -> typ) (params: (var * typ) list) : (var * typ) list =
+  List.map (fun (x, t) -> (x, ty t)) params
+
+let map_sig (ty: typ -> typ) (s: def_sig) : def_sig =
+  { type_params = map_params ty s.type_params
+  ; type_param_uses = s.type_param_uses
+  ; term_params = map_params ty s.term_params
+  ; return_type = ty s.return_type
+  }
+
+let map_def (path: Path.t -> Path.t) (ty: typ -> typ) (def: term_def)
+    : term_def =
+  { name = path def.name
+  ; type_params = map_params ty def.type_params
+  ; type_param_uses = def.type_param_uses
+  ; term_params = map_params ty def.term_params
+  ; return_type = ty def.return_type
+  ; body = map_term path ty def.body
+  }
+
+let map_typed_def (path: Path.t -> Path.t) (ty: typ -> typ)
+    (def: typed_term_def) : typed_term_def =
+  { name = path def.name
+  ; type_params = map_params ty def.type_params
+  ; term_params = map_params ty def.term_params
+  ; return_type = ty def.return_type
+  ; body = map_typed_term path ty def.body
+  }
+
+(* Paths for identifiers in the names of definitions, types and xtors *)
+let subst_paths_sig (sub: Path.subst) : def_sig -> def_sig =
+  map_sig (subst_paths sub)
+
+let subst_paths_def (sub: Path.subst) : term_def -> term_def =
+  map_def (fun p -> Path.path p sub) (subst_paths sub)
+
+let subst_paths_typed_def (sub: Path.subst)
+    : typed_term_def -> typed_term_def =
+  map_typed_def (fun p -> Path.path p sub) (subst_paths sub)
 
 (* Type checking context *)
 type tc_context =
   { tyctx: context                  (* Type-level context from MelcoreTypes *)
   ; term_vars: chiral_typ Ident.tbl (* Term variable types *)
   ; tyvar_uses: use Ident.tbl       (* Usage bounds of type parameters; absent means Unr *)
-  ; defs: definitions               (* Top-level definitions *)
+  ; defs: signatures                (* Top-level definitions *)
   }
 
-(* Create an initial tc_context from type declarations and term definitions *)
-let make_tc_context (type_defs: dec list) (term_defs: definitions) : tc_context =
+(* Create an initial tc_context from type declarations and the interfaces of
+  the term definitions. abstract: the declarations that stand for types
+  known by kind and usage only. *)
+let make_tc_context ?(abstract: Path.t list = []) (type_defs: dec list)
+    (term_defs: signatures) : tc_context =
   (* Build type-level context with declarations using add_declaration which 
      does kind checking and automatically handles promoted constructors.
      Fall back to add_dec if kind checking fails. *)
@@ -417,8 +546,8 @@ let make_tc_context (type_defs: dec list) (term_defs: definitions) : tc_context 
     match add_declaration ctx dec with
       Some ctx' -> ctx'
     | None -> add_dec ctx dec  (* Fall back without kind checking *)
-  ) empty_context type_defs in
-  let tyvar_uses = List.fold_left (fun tbl (_, (def: term_def)) ->
+  ) { empty_context with abstract } type_defs in
+  let tyvar_uses = List.fold_left (fun tbl (_, (def: def_sig)) ->
     List.fold_left2 (fun tbl (v, _) u -> Ident.add v u tbl)
       tbl def.type_params def.type_param_uses
   ) Ident.emptytbl (Path.to_list term_defs) in
@@ -478,7 +607,7 @@ let extend_tyvar (ctx: tc_context) (v: var) (k: typ) : tc_context =
 let extend_tyvars (ctx: tc_context) (bindings: (var * typ) list) : tc_context =
   List.fold_left (fun ctx (v, k) -> extend_tyvar ctx v k) ctx bindings
 
-let lookup_def (ctx: tc_context) (p: Path.t) : (term_def, check_error) result =
+let lookup_def (ctx: tc_context) (p: Path.t) : (def_sig, check_error) result =
   match Path.find_opt p ctx.defs with
     Some d -> Ok d | None -> Error (UnboundSymbol p)
 
@@ -567,14 +696,16 @@ let expect_forall (sbs: subst) (t: typ)
     Forall (x, k, body) -> Ok (x, k, body)
   | _ -> Error (ExpectedForall t')
 
-(** Check that a type is a data type (positive polarity) *)
+(** Check that a type is a data type (positive polarity). An abstract type is
+    not: nothing is known of its constructors. *)
 let expect_data (ctx: tc_context) (sbs: subst) (t: typ)
     : (dec * typ list, check_error) result =
   let t' = apply_subst sbs t in
   match t' with
     Sgn (name, args) ->
       let* dec = lookup_dec ctx name in
-      if dec.data_sort = Data then Ok (dec, args)
+      if dec.data_sort = Data && not (is_abstract ctx.tyctx name)
+      then Ok (dec, args)
       else Error (ExpectedData t')
   | _ -> Error (ExpectedData t')
 
@@ -677,7 +808,7 @@ let rec declared_bound ?(filled=0) (ctx: tc_context) (t: term) : use option =
   match t with
     Ins (t', _) -> declared_bound ~filled:(filled + 1) ctx t'
   | Sym p ->
-      Option.bind (Path.find_opt p ctx.defs) (fun (def: term_def) ->
+      Option.bind (Path.find_opt p ctx.defs) (fun (def: def_sig) ->
         List.nth_opt def.type_param_uses filled)
   | _ -> None
 
@@ -699,6 +830,14 @@ let check_annotation (ctx: tc_context) (ty: typ)
     : (unit, check_error) result =
   Result.map_error (fun e -> KindError e)
     (check_kind ctx.tyctx ty (Base Types.MelcoreBase.Typ))
+
+(** The parameter and result types that a definition declares are types *)
+let check_interface (ctx: tc_context) (s: def_sig)
+    : (unit, check_error) result =
+  let ctx = extend_tyvars ctx s.type_params in
+  List.fold_left (fun acc ty ->
+    let* () = acc in check_annotation ctx ty
+  ) (Ok ()) (List.map snd s.term_params @ [s.return_type])
 
 (** Type arguments are not kind-checked, but what they call must be promoted *)
 let check_type_args (tys: typ list) : (unit, check_error) result =
@@ -864,7 +1003,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       Ok (TypedVar (x, ty), ty, sbs)
 
   | Sym p ->
-      let* def = lookup_def ctx p in
+      let* (def: def_sig) = lookup_def ctx p in
       (* Build polymorphic type: ∀a1..an. t1 -> ... -> tm -> ret. Applied to
         some arguments, the definition holds them: that function is one-shot
         (-o) if one of them is linear. *)
@@ -1434,10 +1573,8 @@ let infer_term (ctx: tc_context) (tm: term) : (typed_term * typ, check_error) re
 let check_definition (ctx: tc_context) (def: term_def)
     : (typed_term_def, check_error) result =
   (* Add type parameters to context *)
+  let* () = check_interface ctx (sig_of_def def) in
   let ctx = extend_tyvars ctx def.type_params in
-  let* () = List.fold_left (fun acc ty ->
-    let* () = acc in check_annotation ctx ty
-  ) (Ok ()) (List.map snd def.term_params @ [def.return_type]) in
   (* Add term parameters to context *)
   let ctx = extend_vars ctx (List.map (fun (v, t) -> (v, prd t)) def.term_params) in
   (* Check body against declared return type *)

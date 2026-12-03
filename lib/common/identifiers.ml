@@ -71,6 +71,10 @@ module Path = struct
   let as_ident = function Pident i -> Some i | _ -> None
   let access p field = Pdot (p, field)
 
+  let split = function Pident _ -> None | Pdot (root, field) -> Some (root, field)
+
+  let basename = function Pident id -> Ident.name id | Pdot (_, field) -> field
+
   let rec equal p1 p2 =
     match (p1, p2) with
       (Pident id1, Pident id2) -> Ident.equal id1 id2
@@ -115,14 +119,20 @@ module Path = struct
   let to_list lst = lst
   let contains_key x tbl = List.exists (fun (k, _) -> equal x k) tbl
 
-  type subst = t Ident.tbl
+  (* Paths for identifiers, and paths that stand for other paths *)
+  type subst = { idents: t Ident.tbl; aliases: (t * t) list }
 
   let rec path p sub =
-    match p with
-      Pident id -> (try Ident.find id sub with Not_found -> p)
-    | Pdot (root, field) -> Pdot (path root sub, field)
-  
-  let add_subst = Ident.add
-  let find_subst = Ident.find
-  let none = Ident.emptytbl
+    let p' = match p with
+        Pident id -> (try Ident.find id sub.idents with Not_found -> p)
+      | Pdot (root, field) -> Pdot (path root sub, field) in
+    match List.find_opt (fun (from, _) -> equal from p') sub.aliases with
+      Some (_, target) -> target
+    | None -> p'
+
+  let add_subst id p sub = { sub with idents = Ident.add id p sub.idents }
+  let add_alias from target sub =
+    { sub with aliases = (from, target) :: sub.aliases }
+  let find_subst id sub = Ident.find id sub.idents
+  let none = { idents = Ident.emptytbl; aliases = [] }
 end

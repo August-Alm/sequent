@@ -35,6 +35,10 @@ module Path: sig
   val of_string: string -> t
   val as_ident: t -> Ident.t option
   val access: t -> string -> t
+  (* The module or type a path is a component of, and the name of the component *)
+  val split: t -> (t * string) option
+  (* The last component of a path *)
+  val basename: t -> string
   val is_rooted_at: Ident.t -> t -> bool
   val name: t -> string
 
@@ -53,6 +57,8 @@ module Path: sig
 
   type subst
   val add_subst: Ident.t -> t -> subst -> subst
+  (* What is reached through the first path is that of the second one *)
+  val add_alias: t -> t -> subst -> subst
   val find_subst: Ident.t -> subst -> t
   val none: subst
   val path: t -> subst -> t

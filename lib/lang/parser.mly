@@ -7,9 +7,11 @@
 %token KW_LIN KW_UNR KW_ERA
 %token KW_IFZ KW_THEN KW_ELSE
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
+%token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
 %token <string> IDENT
+%token <string> QIDENT
 %token <int64> INT
 %token EOF
 
@@ -37,6 +39,11 @@ main_typ:
 main_defs:
   | defs = definitions EOF { defs }
 
+(* A name where it is used: x, or M.N.x for a component of a module *)
+%inline name:
+  | x = IDENT { x }
+  | x = QIDENT { x }
+
 (* ===== KINDS ===== *)
 
 (* Kinds support:
@@ -60,7 +67,7 @@ kind_app:
 kind_atom:
   | KW_TYPE { AST_KStar }
   | LPAREN k = kind RPAREN { k }
-  | name = IDENT { AST_KApp (name, []) }
+  | name = name { AST_KApp (name, []) }
 
 (* ===== TYPES ===== *)
 
@@ -77,7 +84,7 @@ typ_app:
     { AST_TyApp (t, [arg]) }
 
 typ_atom:
-  | x = IDENT { AST_TyVar x }
+  | x = name { AST_TyVar x }
   | LPAREN t = typ RPAREN { t }
 
 (* ===== TERMS ===== *)
@@ -132,7 +139,7 @@ expr_app:
   | KW_FINALIZE LPAREN t = expr RPAREN
     { AST_Finalize t }
   (* Constructor/destructor with type args: Xtor{T1}{T2}(x)(y) *)
-  | x = IDENT ty_args = type_applications term_args = term_applications
+  | x = name ty_args = type_applications term_args = term_applications
     { 
       if ty_args = [] && term_args = [] then
         AST_Var x
@@ -142,12 +149,12 @@ expr_app:
 
 expr_atom:
   | n = INT { AST_Int n }
-  | x = IDENT { AST_Var x }
+  | x = name { AST_Var x }
   | LPAREN RPAREN { AST_Unit }
   | LPAREN e = expr RPAREN { e }
   (* Unfold: let (di) = d @ ctor{ai} in t *)
   | KW_LET LPAREN dvars = separated_list(COMMA, IDENT) RPAREN EQUAL 
-    d = expr AT ctor = IDENT ty_args = type_applications KW_IN body = expr
+    d = expr AT ctor = name ty_args = type_applications KW_IN body = expr
     { AST_Unfold (dvars, d, (AST_Var ctor, ty_args), body) }
 
 (* Type arguments: {T1}{T2}... *)
@@ -199,7 +206,7 @@ term_args_group:
 
 (* Pattern matching clauses *)
 clause:
-  | xtor = IDENT ty_binders = type_binders tm_binders = term_binders DBLARROW body = expr
+  | xtor = name ty_binders = type_binders tm_binders = term_binders DBLARROW body = expr
     { (xtor, ty_binders, tm_binders, body) }
 
 type_binders:
@@ -213,16 +220,48 @@ term_binders:
 (* ===== TOP-LEVEL DEFINITIONS ===== *)
 
 definitions:
-  | { { type_defs = []; term_defs = [] } }
-  | def = definition rest = definitions
-    { match def with
-      | `Type td -> { rest with type_defs = td :: rest.type_defs }
-      | `Term tm -> { rest with term_defs = tm :: rest.term_defs }
-    }
+  | { [] }
+  | def = definition rest = definitions { def :: rest }
 
 definition:
-  | td = type_def { `Type td }
-  | tm = term_def { `Term tm }
+  | td = type_def { AST_Type td }
+  | tm = term_def { AST_Term tm }
+  | KW_MODULE name = IDENT EQUAL m = module_expr { AST_Module (name, m) }
+  (* Sealing: outside, the module is what the signature says *)
+  | KW_MODULE name = IDENT COLON s = module_type EQUAL m = module_expr
+    { AST_Module (name, AST_Seal (m, s)) }
+  | KW_SIGNATURE name = IDENT EQUAL s = module_type { AST_Signature (name, s) }
+
+module_expr:
+  | KW_STRUCT items = definitions KW_END { AST_Struct items }
+  | m = name { AST_ModPath m }
+
+module_type:
+  | name = IDENT { AST_SigName name }
+  | KW_SIG specs = list(specification) KW_END { AST_Sig specs }
+
+specification:
+  | td = type_def { AST_SpecType td }
+  (* type [lin|unr|era] t: k, of kind type if none is given *)
+  | KW_TYPE name = IDENT k = abstract_kind
+    { AST_SpecType (AST_TyAbstract (name, Common.Uses.Unr, k)) }
+  | KW_TYPE KW_LIN name = IDENT k = abstract_kind
+    { AST_SpecType (AST_TyAbstract (name, Common.Uses.Lin, k)) }
+  | KW_TYPE KW_UNR name = IDENT k = abstract_kind
+    { AST_SpecType (AST_TyAbstract (name, Common.Uses.Unr, k)) }
+  | KW_TYPE KW_ERA name = IDENT k = abstract_kind
+    { AST_SpecType (AST_TyAbstract (name, Common.Uses.Era, k)) }
+  | KW_LET name = IDENT ty_args = def_type_args tm_args = term_def_args COLON ret = typ
+    { AST_SpecVal
+        { name = name
+        ; type_args = List.map fst ty_args
+        ; type_uses = List.map snd ty_args
+        ; term_args = tm_args; return_type = ret } }
+  | KW_MODULE name = IDENT COLON s = module_type { AST_SpecModule (name, s) }
+
+abstract_kind:
+  | { AST_KStar }
+  | COLON k = kind { k }
 
 (* Type definitions *)
 type_def:

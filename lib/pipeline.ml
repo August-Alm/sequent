@@ -7,19 +7,14 @@ let ( let* ) = Result.bind
 
 module LangStage = struct
 
-  module MTypes = Melcore.Types.MelcoreTypes
-  module MTerms = Melcore.Terms
-
   let parse_string (input: string)
       : (Lang.Syntax.ast_defs, string) result =
     try Ok (Lang.Parse.parse_defs_string input)
     with e ->  Error (Printf.sprintf "Parse error: %s" (Printexc.to_string e))
 
   let desugar (ast: Lang.Syntax.ast_defs)
-      : ((MTypes.dec list * MTerms.definitions), string) result =
-    try
-      let desugared = Desugar.desugar ast in
-      Ok (desugared.type_defs, desugared.term_defs)
+      : (Melcore.Module_lang.program, string) result =
+    try Ok (Desugar.desugar ast)
     with e ->
       Error (Printf.sprintf "Desugar error: %s" (Printexc.to_string e))
 
@@ -38,34 +33,12 @@ module MelcoreStage = struct
   module CTypes = Core.Types.CoreTypes
   module CTerms = Core.Terms
 
-  let type_check (decs: MTypes.dec list) (defs: MTerms.definitions)
+  (* Checks the program with its modules, and gives its types and
+    definitions under their paths *)
+  let type_check (program: Melcore.Module_lang.program)
       : ((MTypes.dec list * MTerms.typed_definitions), string) result =
-    Melcore.Promote.register decs defs;
-    let ctx = MTerms.make_tc_context decs defs in
-    let decs_ok = List.fold_left (fun acc (dec: MTypes.dec) ->
-      match acc, MTerms.check_declaration ctx dec with
-        Error _, _ | Ok (), Ok () -> acc
-      | Ok (), Error e ->
-          Error ("Type error in " ^ Path.name dec.name ^ ":\n" ^
-            Melcore.Printing.check_error_to_string e)
-    ) (Ok ()) decs in
-    let* () = decs_ok in
-    Path.to_list defs
-    |> List.fold_left (fun acc (path, def) ->
-      match acc with
-        Error _ -> acc  (* Short-circuit on first error *)
-      | Ok acc_defs ->
-        (match MTerms.check_definition ctx def with
-          Ok tdef -> Ok ((path, tdef) :: acc_defs)
-        | Error e ->
-            let msg = "Type error in " ^ Path.name path ^ ":\n" ^
-            (Melcore.Printing.check_error_to_string e) in
-            Error msg)
-    ) (Ok [])
-    (* Reverse to maintain original order *)
-    |> function
-        Ok lst -> Ok (decs, Path.of_list (List.rev lst))
-      | Error msg -> Error msg
+    try Ok (Melcore.Module_lang.check program)
+    with Modules.Syntax.Error msg -> Error msg
     
   let normalize (defs: MTerms.typed_definitions)
       : MTerms.typed_definitions =
@@ -116,15 +89,17 @@ module CoreStage = struct
         Error msg -> Error msg
       | Ok lst -> Ok (types_ctx, Path.of_list (List.rev lst))
 
+  (* The entry point is the definition main of the file itself *)
+  let is_main (p: Path.t) : bool =
+    match Path.as_ident p with
+      Some id -> Ident.name id = "main" | None -> false
+
   let monomorphize (types_ctx: CTypes.context) (defs: CTerms.definition Path.tbl)
       : (Mono.mono_result, string) result =
-    match List.find_opt (fun (p, _) ->
-      Path.name p = "main"
-    ) (Path.to_list defs)
-    with
+    match List.find_opt (fun (p, _) -> is_main p) (Path.to_list defs) with
       None -> Error "Monomorphization error: no main function found"
     | Some (_, main) ->
-      let defs = Path.filter (fun p _ -> Path.name p <> "main") defs in 
+      let defs = Path.filter (fun p _ -> not (is_main p)) defs in
       match Mono.monomorphize { main = main; defs = defs; types = types_ctx } with
         Error e -> Error ("Monomorphization error:" ^ Core.Printing.mono_error_to_string e)
       | Ok mono_defs -> Ok mono_defs

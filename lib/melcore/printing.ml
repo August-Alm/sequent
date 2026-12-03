@@ -44,6 +44,9 @@ let pp_ident (id: Ident.t) : string = Ident.name id
 
 let pp_path (p: Path.t) : string = Path.name p
 
+(* An xtor is shown without the type it belongs to *)
+let pp_xtor_name (x: sym) : string = Path.basename x
+
 (* ========================================================================= *)
 (* Type/Kind printing                                                        *)
 (* ========================================================================= *)
@@ -92,9 +95,9 @@ and pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
       let args_str = List.map (fun a -> parens (pp_typ ~cfg ~nested:false a)) args in
       name_str ^ String.concat "" args_str
   | PromotedCtor (dec, ctor, []) ->
-      "'" ^ pp_path dec ^ "." ^ pp_path ctor
+      "'" ^ pp_path dec ^ "." ^ pp_xtor_name ctor
   | PromotedCtor (dec, ctor, args) ->
-      let base = "'" ^ pp_path dec ^ "." ^ pp_path ctor in
+      let base = "'" ^ pp_path dec ^ "." ^ pp_xtor_name ctor in
       let args_str = List.map (fun a -> parens (pp_typ ~cfg ~nested:false a)) args in
       base ^ String.concat "" args_str
   | PromotedFun (f, args) ->
@@ -133,8 +136,6 @@ let pp_binder ?(cfg=default_config) ((id, k): Ident.t * typ) : string =
   else
     braces (pp_ident id)
 
-let pp_xtor_name (x: sym) : string = pp_path x
-
 let pp_chiral_typ ?(cfg=default_config) (ct: chiral_typ) : string =
   pp_typ ~cfg (strip_chirality ct)
 
@@ -142,7 +143,7 @@ let pp_chiral_typ ?(cfg=default_config) (ct: chiral_typ) : string =
     - For constructors (data/positive): {qi's} arg0 -> ... -> argN -> main
     - For destructors (codata/negative): {qi's} main -> argN -> ... -> arg0 *)
 let pp_xtor_with_polarity ?(cfg=default_config) (is_data: bool) (x: xtor) : string =
-  let name = pp_path x.name in
+  let name = pp_xtor_name x.name in
   let params_str = String.concat " " (List.map (pp_binder ~cfg) x.quantified) in
   let args = List.map (pp_chiral_typ ~cfg) x.argument_types in
   let main_str = pp_typ ~cfg x.main in
@@ -503,7 +504,7 @@ let pp_kind_error ?(cfg=default_config) (err: Types.MelcoreTypes.kind_error) : s
   | Unknown_data_type p ->
       "unknown data type: " ^ pp_path p
   | Unknown_promoted_ctor (dec, ctor) ->
-      "unknown promoted constructor: '" ^ pp_path dec ^ "." ^ pp_path ctor
+      "unknown promoted constructor: '" ^ pp_path dec ^ "." ^ pp_xtor_name ctor
   | Not_a_type_function (f, reason) ->
       pp_path f ^ " cannot be used in a type: " ^ reason
   | Not_a_promoted_type p ->
@@ -541,7 +542,7 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
   | UnboundDeclaration s ->
       "unbound declaration: " ^ pp_path s
   | UnboundXtor (dec, xtor) ->
-      "unbound constructor " ^ pp_path xtor ^ " in " ^ pp_path dec
+      "unbound constructor " ^ pp_xtor_name xtor ^ " in " ^ pp_path dec
   | TypeMismatch { expected; actual } ->
       "type mismatch: expected " ^ pp_typ ~cfg expected ^
       ", got " ^ pp_typ ~cfg actual
@@ -554,14 +555,14 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
   | ExpectedCodata t ->
       "expected codata type, got " ^ pp_typ ~cfg t
   | XtorArityMismatch { xtor; expected; got } ->
-      "constructor " ^ pp_path xtor ^
+      "constructor " ^ pp_xtor_name xtor ^
       " expects " ^ string_of_int expected ^ " arguments, got " ^ string_of_int got
   | TypeArgArityMismatch { xtor; expected; got } ->
-      "constructor " ^ pp_path xtor ^
+      "constructor " ^ pp_xtor_name xtor ^
       " expects " ^ string_of_int expected ^ " type arguments, got " ^ string_of_int got
   | NonExhaustive { dec; missing } ->
       "non-exhaustive pattern match on " ^ pp_path dec ^
-      ": missing " ^ String.concat ", " (List.map pp_path missing)
+      ": missing " ^ String.concat ", " (List.map pp_xtor_name missing)
   | UnificationFailed (t1, t2) ->
       "unification failed: " ^ pp_typ ~cfg t1 ^ " ≠ " ^ pp_typ ~cfg t2
   | StuckMatch { xtor; left; right } ->
@@ -570,7 +571,7 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
           Some v, _ | None, Some v ->
             "; match on a value whose type is indexed by " ^ pp_ident v ^ " first"
         | None, None -> "" in
-      "cannot tell whether " ^ pp_path xtor ^ " applies: " ^
+      "cannot tell whether " ^ pp_xtor_name xtor ^ " applies: " ^
       pp_typ ~cfg left ^ " = " ^ pp_typ ~cfg right ^ " is undecided" ^ hint
   | EscapingTypeVar { var; typ } ->
       "inferred type " ^ pp_typ ~cfg typ ^ " mentions type variable " ^
@@ -593,7 +594,7 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
              or captured by an unrestricted object")
   | LinearField { dec; xtor } ->
       "data type " ^ pp_path dec ^ " is not linear, but constructor " ^
-      pp_path xtor ^ " has a field of linear type; declare it with `data lin`"
+      pp_xtor_name xtor ^ " has a field of linear type; declare it with `data lin`"
   | UsageInstance { param; bound; arg; usage } ->
       let word = function
           Common.Uses.Era -> "erased"

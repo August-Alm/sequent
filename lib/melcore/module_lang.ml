@@ -1,0 +1,316 @@
+(**
+  module: Melcore.Module_lang
+  description: Melcore as the base language of the module language.
+*)
+
+open Common.Identifiers
+open Common.Uses
+open Types.MelcoreTypes
+open Terms
+
+module Lang = struct
+  type term = term_def
+  type typed_term = typed_term_def
+
+  (* The definition is known unless a signature hides it: types can call it *)
+  type val_type = { interface: def_sig; definition: term_def option }
+
+  (* What is known of a type without a definition of it: a declared type by
+    its declaration, an abstract type by the kinds of its parameters and the
+    usage of its values *)
+  type kind =
+      Declared of dec
+    | Abstract of { params: typ list; usage: use }
+
+  (* A manifest type is a name for its body, at any arguments *)
+  type def_type = { params: (Ident.t * typ) list; body: typ }
+
+  let subst_valtype (sub: Path.subst) (v: val_type) : val_type =
+    { interface = subst_paths_sig sub v.interface
+    ; definition = Option.map (subst_paths_def sub) v.definition
+    }
+
+  let subst_kind (sub: Path.subst) (kind: kind) : kind =
+    match kind with
+      Declared dec -> Declared (subst_paths_dec sub dec)
+    | Abstract { params; usage } ->
+        Abstract { params = List.map (subst_paths sub) params; usage }
+
+  let subst_deftype (sub: Path.subst) (d: def_type) : def_type =
+    { params = map_params (subst_paths sub) d.params
+    ; body = subst_paths sub d.body
+    }
+end
+
+module Mod = Modules.Syntax.Mod_syntax(Lang)
+module Env = Modules.Env.Env(Mod)
+
+module Typing = struct
+  module Core = Lang
+  module Env = Env
+  open Lang
+
+  let error = Modules.Syntax.error
+
+  let type_error (name: string) (e: check_error) =
+    error ("Type error in " ^ name ^ ":\n" ^ Printing.check_error_to_string e)
+
+  (* Manifest types *)
+
+  (* A manifest type at arguments. Unless it only names another type, it
+    needs all its arguments. *)
+  let instantiate (name: Path.t) (def: def_type) (args: typ list) : typ =
+    let renames (vars: typ list) =
+      List.length vars = List.length def.params
+      && List.for_all2 (fun var (x, _) ->
+          match var with TVar y -> Ident.equal x y | _ -> false
+        ) vars def.params in
+    match def.body with
+      Sgn (target, vars) when renames vars -> Sgn (target, args)
+    | _ ->
+        if List.length args <> List.length def.params then
+          error ("The type " ^ Path.name name ^ " expects " ^
+            string_of_int (List.length def.params) ^ " arguments, got " ^
+            string_of_int (List.length args));
+        let sbs = List.fold_left2 (fun sbs (x, _) arg ->
+          Ident.add x arg sbs) Ident.emptytbl def.params args in
+        apply_fresh_subst sbs def.body
+
+  (* The type with what each manifest type in it is a name for. A checker
+    only sees such types: equal types are then equal as they stand. *)
+  let rec expand (manifest: Path.t -> def_type option) (t: typ) : typ =
+    let go = expand manifest in
+    match t with
+      Sgn (name, args) ->
+        let args = List.map go args in
+        (match manifest name with
+          Some def -> go (instantiate name def args)
+        | None -> Sgn (name, args))
+    | PromotedCtor (data, ctor, args) ->
+        let args = List.map go args in
+        (match manifest data with
+          Some { body = Sgn (target, _); _ } ->
+            let ctor = Path.access target (Path.basename ctor) in
+            go (PromotedCtor (target, ctor, args))
+        | _ -> PromotedCtor (data, ctor, args))
+    | PromotedFun (f, args) -> PromotedFun (f, List.map go args)
+    | Arrow (t1, t2) -> Arrow (go t1, go t2)
+    | Forall (x, k, body) -> Forall (x, go k, go body)
+    | Dest t' -> Dest (go t')
+    | Base _ | Ext _ | TVar _ | TMeta _ -> t
+
+  let manifest_in (env: Env.t) (name: Path.t) : def_type option =
+    match Env.find_type name env with
+      decl -> decl.manifest
+    | exception Modules.Syntax.Error _ -> None
+
+  let map_xtor (ty: typ -> typ) (x: xtor) : xtor =
+    { x with
+      quantified = map_params ty x.quantified
+    ; existentials = map_params ty x.existentials
+    ; argument_types = List.map (chiral_map ty) x.argument_types
+    ; main = ty x.main
+    }
+
+  let map_dec (ty: typ -> typ) (d: dec) : dec =
+    { d with
+      param_kinds = List.map ty d.param_kinds
+    ; type_args = List.map ty d.type_args
+    ; xtors = List.map (map_xtor ty) d.xtors
+    }
+
+  (* What stands for an abstract type in the tables of the checker *)
+  let abstract_dec (name: Path.t) (params: typ list) (usage: use) : dec =
+    { name; data_sort = Common.Types.Data; usage; param_kinds = params
+    ; type_args = []; xtors = [] }
+
+  (* The flat tables that the checker works on: every type and definition
+    that the environment reaches. The definitions whose bodies are known are
+    registered for use in types. *)
+  let context (env: Env.t) : tc_context =
+    let normal = expand (manifest_in env) in
+    let (decs, abstract, sigs, defs) =
+      Env.fold (fun path binding (decs, abstract, sigs, defs) ->
+        match binding with
+          Env.Type { kind = Declared dec; manifest = None } ->
+            (map_dec normal dec :: decs, abstract, sigs, defs)
+        | Env.Type { kind = Abstract { params; usage }; manifest = None } ->
+            (abstract_dec path params usage :: decs, path :: abstract,
+             sigs, defs)
+        (* A name for another type: no type mentions it *)
+        | Env.Type { manifest = Some _; _ } -> (decs, abstract, sigs, defs)
+        | Env.Value v ->
+            let defs = match v.definition with
+                Some def -> (path, map_def Fun.id normal def) :: defs
+              | None -> defs in
+            (decs, abstract, (path, map_sig normal v.interface) :: sigs, defs)
+        | Env.Module _ -> (decs, abstract, sigs, defs)
+      ) env ([], [], [], []) in
+    let decs = List.rev decs in
+    let is_abstract (d: dec) = List.exists (Path.equal d.name) abstract in
+    Promote.register
+      (List.filter (fun d -> not (is_abstract d)) decs) (Path.of_list defs);
+    make_tc_context ~abstract decs (Path.of_list sigs)
+
+  (* The usage of the values of a type *)
+  let usage_in (env: Env.t) (t: typ) : use =
+    let decs = Env.fold (fun path binding decs ->
+      match binding with
+        Env.Type { kind = Declared dec; manifest = None } ->
+          Path.add path dec decs
+      | Env.Type { kind = Abstract { params; usage }; manifest = None } ->
+          Path.add path (abstract_dec path params usage) decs
+      | _ -> decs
+    ) env empty_context.decs in
+    typ_usage decs (fun _ -> Unr) (expand (manifest_in env) t)
+
+  (* What a manifest type is known by where its definition is hidden *)
+  let deftype_kind (env: Env.t) (def: def_type) : kind =
+    Abstract { params = List.map snd def.params; usage = usage_in env def.body }
+
+  (* Interface of the checker of the module language *)
+
+  let valtype_of_term (def: term_def) : val_type =
+    { interface = sig_of_def def; definition = Some def }
+
+  let check_group (env: Env.t) (terms: (Ident.t * term_def) list)
+      : (Ident.t * typed_term_def) list =
+    let ctx = context env in
+    List.map (fun (id, (def: term_def)) ->
+      match check_definition ctx def with
+        Ok typed -> (id, typed)
+      | Error e -> type_error (Path.name def.name) e
+    ) terms
+
+  let check_valtype (env: Env.t) (v: val_type) : unit =
+    match check_interface (context env) v.interface with
+      Ok () -> ()
+    | Error e -> type_error "a value specification" e
+
+  let check_kind (env: Env.t) (kind: kind) : unit =
+    let ctx = context env in
+    match kind with
+      Declared dec ->
+        (match check_declaration ctx dec with
+          Ok () -> ()
+        | Error e -> type_error (Path.name dec.name) e)
+    | Abstract { params; _ } ->
+        List.iter (fun k ->
+          match valid_kind ctx.tyctx k with
+            Ok () -> ()
+          | Error e -> type_error "an abstract type" (KindError e)
+        ) params
+
+  let kind_deftype (env: Env.t) (def: def_type) : kind =
+    let ctx = extend_tyvars (context env) def.params in
+    (match infer_kind ctx.tyctx def.body with
+      Ok _ -> ()
+    | Error e -> type_error "a manifest type" (KindError e));
+    deftype_kind env def
+
+  (* Equal once manifest types are expanded *)
+  let same (env: Env.t) : typ -> typ -> bool =
+    let normal = expand (manifest_in env) in
+    fun t1 t2 -> equiv Ident.emptytbl (normal t1) (normal t2)
+
+  let same_all (env: Env.t) (ts1: typ list) (ts2: typ list) : bool =
+    List.length ts1 = List.length ts2 && List.for_all2 (same env) ts1 ts2
+
+  (* The second binders as the first: they bind the same variables if their
+    kinds agree *)
+  let rename (binders1: (Ident.t * typ) list) (binders2: (Ident.t * typ) list)
+      : (typ -> typ) option =
+    if List.length binders1 <> List.length binders2 then None
+    else
+      let sbs = List.fold_left2 (fun sbs (x1, _) (x2, _) ->
+        Ident.add x2 (TVar x1) sbs) Ident.emptytbl binders1 binders2 in
+      Some (apply_fresh_subst sbs)
+
+  let same_binders (env: Env.t) (as2: typ -> typ)
+      (binders1: (Ident.t * typ) list) (binders2: (Ident.t * typ) list) =
+    same_all env (List.map snd binders1)
+      (List.map (fun (_, k) -> as2 k) binders2)
+
+  let valtype_match (env: Env.t) (v: val_type) (spec: val_type) : bool =
+    let s1 = v.interface in
+    let s2 = spec.interface in
+    match rename s1.type_params s2.type_params with
+      None -> false
+    | Some as2 ->
+        s1.type_param_uses = s2.type_param_uses
+        && same_binders env as2 s1.type_params s2.type_params
+        && same_binders env as2 s1.term_params s2.term_params
+        && same env s1.return_type (as2 s2.return_type)
+
+  let same_xtor (env: Env.t) (x1: xtor) (x2: xtor) : bool =
+    Path.basename x1.name = Path.basename x2.name
+    && List.length x1.quantified = List.length x2.quantified
+    && (match rename (x1.quantified @ x1.existentials)
+                (x2.quantified @ x2.existentials) with
+         None -> false
+       | Some as2 ->
+           same_binders env as2 (x1.quantified @ x1.existentials)
+             (x2.quantified @ x2.existentials)
+           && same_all env (List.map strip_chirality x1.argument_types)
+                (List.map (fun t -> as2 (strip_chirality t)) x2.argument_types)
+           && same env x1.main (as2 x2.main))
+
+  (* A type meets an abstract specification if its parameters are of those
+    kinds and its values may be used as the specification says. It meets a
+    declaration if it is that declaration. *)
+  let kind_match (env: Env.t) (kind: kind) (spec: kind) : bool =
+    match kind, spec with
+      _, Abstract { params; usage } ->
+        let (kind_params, kind_usage) = match kind with
+            Declared dec -> (dec.param_kinds, dec.usage)
+          | Abstract a -> (a.params, a.usage) in
+        same_all env kind_params params && Use.leq kind_usage usage
+    | Declared dec1, Declared dec2 ->
+        dec1.data_sort = dec2.data_sort
+        && dec1.usage = dec2.usage
+        && same_all env dec1.param_kinds dec2.param_kinds
+        && List.length dec1.xtors = List.length dec2.xtors
+        && List.for_all2 (same_xtor env) dec1.xtors dec2.xtors
+    | Abstract _, Declared _ -> false
+
+  let deftype_equiv (env: Env.t) (_: kind) (d1: def_type) (d2: def_type)
+      : bool =
+    match rename d1.params d2.params with
+      None -> false
+    | Some as2 ->
+        same_binders env as2 d1.params d2.params
+        && same env d1.body (as2 d2.body)
+
+  let deftype_of_path (path: Path.t) (kind: kind) : def_type =
+    let kinds = match kind with
+        Declared dec -> dec.param_kinds | Abstract { params; _ } -> params in
+    let params = List.map (fun k -> (Ident.mk "a", k)) kinds in
+    { params; body = Sgn (path, List.map (fun (x, _) -> TVar x) params) }
+end
+
+module Mod_typing = Modules.Typing.Mod_typing(Mod)(Env)(Typing)
+module Link = Modules.Link.Mod_link(Mod)
+
+(* A program is the structure that its file is *)
+type program = term_def Mod.structure
+
+(** Check a program and lay it out flat. Sealing is gone then: a type is
+    what its implementation says. The table of definitions usable in types
+    is left filled for the flat program. *)
+let check (program: program) : dec list * typed_definitions =
+  let (typed, _) = Mod_typing.type_structure Env.empty program in
+  let flat = Link.link subst_paths_typed_def typed in
+  let source = Link.link subst_paths_def program in
+  let manifests = Path.of_list (List.filter_map (fun (path, decl) ->
+    Option.map (fun def -> (path, def)) decl.Mod.manifest) flat.types) in
+  let normal = Typing.expand (fun name -> Path.find_opt name manifests) in
+  let decs = List.filter_map (fun (_, (decl: Mod.type_decl)) ->
+    match decl with
+      { kind = Declared dec; manifest = None } ->
+        Some (Typing.map_dec normal dec)
+    | _ -> None) flat.types in
+  Promote.register decs (Path.of_list (List.map (fun (path, def) ->
+    (path, map_def Fun.id normal def)) source.values));
+  (* As a table built by adding the definitions in source order *)
+  (decs, Path.of_list (List.rev_map (fun (path, def) ->
+    (path, map_typed_def Fun.id normal def)) flat.values))

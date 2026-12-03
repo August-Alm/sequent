@@ -35,6 +35,10 @@ let keywords = [
   ("update", KW_UPDATE);
   ("compose", KW_COMPOSE);
   ("finalize", KW_FINALIZE);
+  ("module", KW_MODULE);
+  ("struct", KW_STRUCT);
+  ("sig", KW_SIG);
+  ("signature", KW_SIGNATURE);
 ]
 
 let keyword_table =
@@ -75,6 +79,9 @@ let rec token lexbuf =
   | integer ->
       let s = Sedlexing.Utf8.lexeme lexbuf in
       INT (Int64.of_string s)
+  (* M.N.x, without spaces: a component of a module *)
+  | identifier, Plus ('.', identifier) ->
+      QIDENT (Sedlexing.Utf8.lexeme lexbuf)
   | identifier ->
       let s = Sedlexing.Utf8.lexeme lexbuf in
       (try Hashtbl.find keyword_table s

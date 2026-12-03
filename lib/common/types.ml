@@ -210,6 +210,41 @@ module TypeSystem(Base: BASE) = struct
     ; promoted_ctors: promoted_ctor_info Path.tbl
     ; subst: subst
     ; typ_vars: typ Ident.tbl
+    (* Types known by kind and usage only: declarations without xtors *)
+    ; abstract: Path.t list
+    }
+
+  (* Paths for identifiers, in the names of types, xtors and definitions:
+    with M for X, X.t becomes M.t. Type variables are not affected. *)
+  let rec subst_paths (sub: Path.subst) (t: typ) : typ =
+    let go = subst_paths sub in
+    match t with
+      Sgn (name, args) -> Sgn (Path.path name sub, List.map go args)
+    | PromotedCtor (d, c, args) ->
+        PromotedCtor (Path.path d sub, Path.path c sub, List.map go args)
+    | PromotedFun (f, args) -> PromotedFun (Path.path f sub, List.map go args)
+    | Arrow (t1, t2) -> Arrow (go t1, go t2)
+    | Forall (x, k, body) -> Forall (x, go k, go body)
+    | Dest t' -> Dest (go t')
+    | Base _ | Ext _ | TVar _ | TMeta _ -> t
+
+  let subst_paths_xtor (sub: Path.subst) (x: xtor) : xtor =
+    let binder (v, k) = (v, subst_paths sub k) in
+    { name = Path.path x.name sub
+    ; quantified = List.map binder x.quantified
+    ; existentials = List.map binder x.existentials
+    ; argument_types = List.map (chiral_map (subst_paths sub)) x.argument_types
+    ; main = subst_paths sub x.main
+    ; original_index = x.original_index
+    }
+
+  let subst_paths_dec (sub: Path.subst) (d: dec) : dec =
+    { name = Path.path d.name sub
+    ; data_sort = d.data_sort
+    ; usage = d.usage
+    ; param_kinds = List.map (subst_paths sub) d.param_kinds
+    ; type_args = List.map (subst_paths sub) d.type_args
+    ; xtors = List.map (subst_paths_xtor sub) d.xtors
     }
 
   let rec apply_subst sbs t =
@@ -558,7 +593,7 @@ module TypeSystem(Base: BASE) = struct
         in
         apply_args ctx full_kind args
     | PromotedCtor (data_name, ctor_name, args) ->
-        let key = Path.access data_name (Path.name ctor_name) in
+        let key = Path.access data_name (Path.basename ctor_name) in
         let* info =
           path_find key ctx.promoted_ctors
             (Unknown_promoted_ctor (data_name, ctor_name)) in
@@ -658,7 +693,7 @@ module TypeSystem(Base: BASE) = struct
   let build_promoted_ctors (d: dec) : (Path.t * promoted_ctor_info) list =
     if is_dec_promotable d then
       List.map (fun (c: xtor) ->
-        (Path.access d.name (Path.name c.name), build_promoted_ctor_info c)
+        (Path.access d.name (Path.basename c.name), build_promoted_ctor_info c)
       ) d.xtors
     else []
 
@@ -668,10 +703,13 @@ module TypeSystem(Base: BASE) = struct
       Arrow (k, acc)
     ) param_kinds (as_typ Base.data_polarity)
 
+  let is_abstract (ctx: context) (name: Path.t) : bool =
+    List.exists (Path.equal name) ctx.abstract
+
   (* Add a declaration to the context *)
   let add_dec (ctx: context) (dec: dec) : context =
     let new_decs = Path.add dec.name dec ctx.decs in
-    let is_prom = is_dec_promotable dec in
+    let is_prom = is_dec_promotable dec && not (is_abstract ctx dec.name) in
     let new_data_kinds =
       if is_prom then
         let kind = data_kind_from_param_kinds dec.param_kinds in
@@ -709,13 +747,44 @@ module TypeSystem(Base: BASE) = struct
     if not all_valid then None
     else Some temp_ctx
 
+  (* Type variables as metas, recorded in metas. What a variable stands for
+    is open, so a constructor is only excluded by a clash between the types
+    around it. The same holds for an abstract type. bound: the variables of
+    enclosing ∀ types, which stay. *)
+  let rec vars_to_metas ?(abstract: Path.t -> bool = fun _ -> false)
+      (metas: Ident.t Ident.tbl ref) (bound: Ident.t list) (t: typ) : typ =
+    let go = vars_to_metas ~abstract metas bound in
+    match t with
+      TVar v when List.exists (Ident.equal v) bound -> t
+    | TVar v ->
+        (match Ident.find_opt v !metas with
+          Some m -> TMeta m
+        | None ->
+            let m = Ident.mk (Ident.name v) in
+            metas := Ident.add v m !metas;
+            TMeta m)
+    | TMeta _ -> t
+    | Arrow (t1, t2) -> Arrow (go t1, go t2)
+    | Sgn (n, _) when abstract n -> TMeta (Ident.fresh ())
+    | Sgn (n, args) -> Sgn (n, List.map go args)
+    | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map go args)
+    | PromotedFun (f, args) -> PromotedFun (f, List.map go args)
+    | Forall (x, k, body) ->
+        Forall (x, go k, vars_to_metas ~abstract metas (x :: bound) body)
+    | _ -> t
+
   (* Check if a constructor is reachable given scrutinee type arguments.
-     It is, as long as a stuck call leaves that open. *)
-  let is_xtor_reachable (_ctx: context) (dec: dec) (xtor: xtor) (scrutinee_args: typ list)
+     It is, as long as a stuck call, a type variable or an abstract type
+     leaves that open. *)
+  let is_xtor_reachable (ctx: context) (dec: dec) (xtor: xtor) (scrutinee_args: typ list)
       : subst option =
     let _, fresh_subst = freshen_meta xtor.quantified in
     let fresh_result = apply_fresh_subst fresh_subst xtor.main in
-    let scrutinee_type = Sgn (dec.name, scrutinee_args) in
+    let metas = ref Ident.emptytbl in
+    let abstract = is_abstract ctx in
+    let scrutinee_type =
+      Sgn (dec.name,
+        List.map (vars_to_metas ~abstract metas []) scrutinee_args) in
     unify_with (fun _ _ -> true) fresh_result scrutinee_type Ident.emptytbl
 
   (* Check exhaustivity: all reachable constructors must be covered *)
@@ -785,28 +854,7 @@ module TypeSystem(Base: BASE) = struct
       We maintain a mapping from generated metas back to original types so we
       can build the correct instantiation substitution. *)
     let tvar_to_meta = ref Ident.emptytbl in
-    (* bound: the variables of the enclosing ∀ types, which stay as they are *)
-    let rec to_metas bound t =
-      let typ_vars_to_metas = to_metas bound in
-      match t with
-        TVar v when List.exists (Ident.equal v) bound -> t
-      | TVar v -> 
-          (* Check if we already have a meta for this TVar *)
-          (match Ident.find_opt v !tvar_to_meta with
-            Some m -> TMeta m
-          | None ->
-              let m = Ident.mk (Ident.name v) in
-              tvar_to_meta := Ident.add v m !tvar_to_meta;
-              TMeta m)
-      | TMeta _ -> t
-      | Arrow (t1, t2) -> Arrow (typ_vars_to_metas t1, typ_vars_to_metas t2)
-      | Sgn (n, args) -> Sgn (n, List.map typ_vars_to_metas args)
-      | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map typ_vars_to_metas args)
-      | PromotedFun (f, args) -> PromotedFun (f, List.map typ_vars_to_metas args)
-      | Forall (x, k, body) -> Forall (x, typ_vars_to_metas k, to_metas (x :: bound) body)
-      | _ -> t
-    in
-    let meta_type_args = List.map (to_metas []) type_args in
+    let meta_type_args = List.map (vars_to_metas tvar_to_meta []) type_args in
     let meta_scrutinee = Sgn (dec.name, meta_type_args) in
     (* Build reverse mapping: meta -> original TVar *)
     let meta_to_tvar = Ident.of_list
@@ -973,6 +1021,7 @@ module TypeSystem(Base: BASE) = struct
       ; data_kinds = Path.emptytbl
       ; promoted_ctors = Path.emptytbl
       ; typ_vars = Ident.emptytbl
+      ; abstract = []
       } 
       [ unit_dec; fun_dec; lolli_dec; raise_dec; lower_dec ]
     |> Option.get 
