@@ -85,7 +85,7 @@ let rec subst_type (ts: TySub.t) (t: CTy.typ) : CTy.typ =
   | CTy.Dest t -> CTy.Dest (subst_type ts t)
 
 let subst_chiral_type (ts: TySub.t) (ct: CTy.chiral_typ) : CTy.chiral_typ =
-  match ct with CB.Prd (u, t) -> CB.Prd (u, subst_type ts t) | CB.Cns (u, t) -> CB.Cns (u, subst_type ts t)
+  match ct with CB.Prd t -> CB.Prd (subst_type ts t) | CB.Cns t -> CB.Cns (subst_type ts t)
 
 let subst_xtor (ts: TySub.t) (x: CTy.xtor) : CTy.xtor =
   { name = x.name
@@ -145,7 +145,7 @@ and subst_command (ts: TySub.t) (cmd: CTm.command) : CTm.command =
 let polarity_of (ctx: focus_ctx) (t: CTy.typ) : CB.polarity option =
   match t with
     CTy.Arrow _ -> Some CB.Neg
-  | CTy.Sgn (f, _) when Path.equal f Prim.fun_sym -> Some CB.Neg
+  | CTy.Sgn (f, _) when Prim.arrow_dtor f <> None -> Some CB.Neg
   | CTy.Sgn (l, _) when Path.equal l Prim.lower_sym -> Some CB.Neg
   | CTy.Sgn (r, _) when Path.equal r Prim.raise_sym -> Some CB.Pos
   | CTy.Forall _ -> Some CB.Neg
@@ -163,6 +163,7 @@ let get_dec_from_type (decs: CTy.dec Path.tbl) (ty: CTy.typ) : CTy.dec option =
     CTy.Sgn (s, type_args) ->
       let base_dec = 
         if Path.equal s Prim.fun_sym then Some CTy.fun_dec
+        else if Path.equal s Prim.lolli_sym then Some CTy.lolli_dec
         else if Path.equal s Prim.raise_sym then Some CTy.raise_dec
         else if Path.equal s Prim.lower_sym then Some CTy.lower_dec
         else Path.find_opt s decs
@@ -189,12 +190,12 @@ let rec focus_type (t: CTy.typ) : FTy.typ =
 
 let collapse_chiral (ctx: focus_ctx) (ct: CTy.chiral_typ) : FTy.chiral_typ =
   match ct with
-    CB.Prd (u, t) -> 
+    CB.Prd t -> 
       let neg = is_negative ctx t in
-      if neg then FB.Cns (u, focus_type t) else FB.Prd (u, focus_type t)
-  | CB.Cns (u, t) -> 
+      if neg then FB.Cns (focus_type t) else FB.Prd (focus_type t)
+  | CB.Cns t -> 
       let neg = is_negative ctx t in
-      if neg then FB.Prd (u, focus_type t) else FB.Cns (u, focus_type t)
+      if neg then FB.Prd (focus_type t) else FB.Cns (focus_type t)
 
 let collapse_xtor (ctx: focus_ctx) (x: CTy.xtor) : FTy.xtor =
   let extended_ty_ctx = 

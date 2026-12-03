@@ -90,6 +90,75 @@ let ground_arg_to_typ (arg: Mono_spec.ground_arg): typ =
   in
   convert [] arg
 
+(** The index variables of an instantiation: its type variables at data
+    kinds, with these kinds, in order of first occurrence. Data kinds are
+    not monomorphized, so an instance is generic in them. *)
+let index_vars (types: Types.CoreTypes.context) (inst: Mono_spec.ground_arg list)
+    : (Ident.t * typ) list =
+  let rec go (expected: typ option) (g: Mono_spec.ground_arg) =
+    let args_with kinds args =
+      List.concat (List.mapi (fun i a -> go (List.nth_opt kinds i) a) args) in
+    match g with
+      Mono_spec.GroundRigid v ->
+        (match expected with
+          Some k when not (Mono_spec.is_inhabitable_kind types k) -> [(v, k)]
+        | _ -> [])
+    | Mono_spec.GroundSgn (name, args) ->
+        let kinds = match Path.find_opt name types.decs with
+            Some dec -> dec.param_kinds | None -> [] in
+        args_with kinds args
+    | Mono_spec.GroundPromoted (data, ctor, args) ->
+        let key = Path.access data (Path.name ctor) in
+        let kinds = match Path.find_opt key types.promoted_ctors with
+            Some info -> List.map snd info.quantified @ info.arg_kinds
+          | None -> [] in
+        args_with kinds args
+    | Mono_spec.GroundCall (f, args) ->
+        let kinds = match Common.Types.Promoted.find f with
+            Some (Ok fn) -> List.map (fun (_, k) -> of_kind k) fn.params
+          | _ -> [] in
+        args_with kinds args
+    | Mono_spec.GroundDest t -> go expected t
+    | _ -> []
+  in
+  List.fold_left (fun acc (v, k) ->
+    if List.exists (fun (w, _) -> Ident.equal v w) acc then acc else acc @ [(v, k)]
+  ) [] (List.concat_map (go None) inst)
+
+let rec rename_rigid (names: Ident.t Ident.tbl) (g: Mono_spec.ground_arg)
+    : Mono_spec.ground_arg =
+  let go = rename_rigid names in
+  match g with
+    Mono_spec.GroundRigid v ->
+      (match Ident.find_opt v names with
+        Some v' -> Mono_spec.GroundRigid v' | None -> g)
+  | Mono_spec.GroundSgn (name, args) -> Mono_spec.GroundSgn (name, List.map go args)
+  | Mono_spec.GroundPromoted (data, ctor, args) ->
+      Mono_spec.GroundPromoted (data, ctor, List.map go args)
+  | Mono_spec.GroundCall (f, args) -> Mono_spec.GroundCall (f, List.map go args)
+  | Mono_spec.GroundDest t -> Mono_spec.GroundDest (go t)
+  | Mono_spec.GroundForall (kind, body) -> Mono_spec.GroundForall (kind, go body)
+  | Mono_spec.GroundExt _ | Mono_spec.GroundBound _ -> g
+
+(** An instantiation with its index variables named by position: those that
+    differ in these names only share an instance *)
+let canonical (types: Types.CoreTypes.context) (inst: Mono_spec.ground_arg list)
+    : Mono_spec.ground_arg list =
+  let names = List.mapi (fun i (v, _) ->
+    (v, Ident.mk_primitive (100 + i) ("i" ^ string_of_int i))
+  ) (index_vars types inst) in
+  List.map (rename_rigid (Ident.of_list names)) inst
+
+(** A canonical instantiation as types over fresh index variables. Fresh,
+    since the code of the instance may bind the names of its callers. *)
+let open_instantiation (types: Types.CoreTypes.context)
+    (inst: Mono_spec.ground_arg list) : (Ident.t * typ) list * typ list =
+  let vars = index_vars types inst in
+  let fresh = List.map (fun (v, kind) -> (Ident.mk (Ident.name v), kind)) vars in
+  let names = Ident.of_list
+    (List.map2 (fun (v, _) (v', _) -> (v, TVar v')) vars fresh) in
+  (fresh, List.map (fun g -> apply_fresh_subst names (ground_arg_to_typ g)) inst)
+
 (** Generate destructor name for an instantiation *)
 let dtor_name_for_inst (base_path: Path.t) (idx: int): Path.t =
   Path.access base_path ("inst_" ^ string_of_int idx)
@@ -219,10 +288,11 @@ let generate_codata_for_def
   
   (* Generate one destructor per instantiation *)
   let xtors = List.mapi (fun idx inst ->
+    let (index, inst_typs) = open_instantiation types_ctx inst in
     (* Build substitution for this instantiation (only inhabitable-kind params) *)
     let subst = List.fold_left2 (fun acc (tvar, _kind) arg ->
-      Ident.add tvar (ground_arg_to_typ arg) acc
-    ) Ident.emptytbl inhabitable_type_params inst in
+      Ident.add tvar arg acc
+    ) Ident.emptytbl inhabitable_type_params inst_typs in
     
     (* Specialize the parameter types *)
     let specialized_params = List.map (fun (_var, ct) ->
@@ -231,7 +301,7 @@ let generate_codata_for_def
     
     let dtor_path = dtor_name_for_inst codata_path idx in
     { name = dtor_path
-    ; quantified = data_kind_params  (* Data-kind params become quantified *)
+    ; quantified = data_kind_params @ index
     ; existentials = []
     ; argument_types = specialized_params
     ; main = codata_typ

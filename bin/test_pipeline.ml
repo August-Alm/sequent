@@ -1586,10 +1586,10 @@ let run(d: dest(box))(x: int): unit =
 let main: int = 0
     |};
 
-  (* Test 51: So is a partially applied definition *)
+  (* Test 51: A partial application that holds a destination is one-shot *)
   run_reject_test
     ~name: "Reject: destination captured by a partial application"
-    ~expected: "captured by an unrestricted object"
+    ~expected: "box -> unit ≠ box -o unit"
     {|
 data box: type where
   { mk: int -> box
@@ -2331,6 +2331,74 @@ let add(m: nat)(n: nat): nat =
   }
 
 let main: int = 0
+    |};
+
+  (* Test 84: One-shot functions hold a linear value: a lambda written with
+     =o, and a definition applied to its linear argument only *)
+  run_test
+    ~name: "One-shot functions"
+    ~expected: 42
+    {|
+data lin ticket: type where
+  { issue: int -> ticket
+  }
+
+let redeem(t: ticket): int =
+  match t with
+  { issue(n) => n
+  }
+
+let spend(t: ticket)(n: int): int = redeem(t) + n
+
+let keep(t: ticket): int -o int = fun n =o redeem(t) + n
+
+let once(f: int -o int)(n: int): int = f(n)
+
+let main: int =
+  let f = spend(issue(30)) in
+  once(keep(issue(9)))(1) + f(2)
+    |};
+
+  (* Test 85: Such a function is called exactly once *)
+  run_reject_test
+    ~name: "Reject: one-shot function called twice"
+    ~expected: "linear variable f must be used exactly once"
+    {|
+data lin ticket: type where
+  { issue: int -> ticket
+  }
+
+let redeem(t: ticket): int =
+  match t with
+  { issue(n) => n
+  }
+
+let spend(t: ticket)(n: int): int = redeem(t) + n
+
+let main: int =
+  let f = spend(issue(40)) in
+  f(1) + f(1)
+    |};
+
+  (* Test 86: There is no conversion from -o to -> *)
+  run_reject_test
+    ~name: "Reject: one-shot function where an unrestricted one is expected"
+    ~expected: "int -> int ≠ int -o int"
+    {|
+data lin ticket: type where
+  { issue: int -> ticket
+  }
+
+let redeem(t: ticket): int =
+  match t with
+  { issue(n) => n
+  }
+
+let spend(t: ticket)(n: int): int = redeem(t) + n
+
+let twice(f: int -> int): int = f(1) + f(1)
+
+let main: int = twice(spend(issue(40)))
     |};
 
   (* Final Summary *)

@@ -8,19 +8,19 @@
 %token KW_IFZ KW_THEN KW_ELSE
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
-%token ARROW DBLARROW COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
+%token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
 %token <string> IDENT
 %token <int64> INT
 %token EOF
 
 (* Precedence and associativity - lowest to highest *)
-%nonassoc DBLARROW       (* lowest - lambda body extends as far right as possible *)
+%nonassoc DBLARROW DBLLOLLI (* lowest - lambda body extends as far right as possible *)
 %nonassoc KW_IN          (* let ... in ... *)
 %nonassoc KW_THEN KW_ELSE (* ifz ... then ... else ... *)
 %nonassoc KW_WITH KW_END (* match ... with ... *)
 %left PLUS MINUS         (* addition, subtraction *)
 %left STAR SLASH PERCENT (* multiplication, division, remainder *)
-%right ARROW             (* type arrows *)
+%right ARROW LOLLI       (* type arrows *)
 (* Start symbol *)
 %start <Syntax.ast> main_expr
 %start <Syntax.ast_typ> main_typ
@@ -65,7 +65,8 @@ kind_atom:
 (* ===== TYPES ===== *)
 
 typ:
-  | t1 = typ_app ARROW t2 = typ { AST_TyFun (t1, t2) }
+  | t1 = typ_app ARROW t2 = typ { AST_TyFun (Common.Uses.Unr, t1, t2) }
+  | t1 = typ_app LOLLI t2 = typ { AST_TyFun (Common.Uses.Lin, t1, t2) }
   | LBRACE x = IDENT RBRACE t = typ { AST_TyAll ((x, None), t) }
   | LBRACE x = IDENT COLON k = kind RBRACE t = typ { AST_TyAll ((x, Some k), t) }
   | t = typ_app { t }
@@ -84,7 +85,9 @@ typ_atom:
 expr:
   | e = expr_app { e }
   | KW_FUN ty_args = type_args tm_args = term_args DBLARROW body = expr
-    { AST_Lam (ty_args, tm_args, body) }
+    { AST_Lam (Common.Uses.Unr, ty_args, tm_args, body) }
+  | KW_FUN ty_args = type_args tm_args = term_args DBLLOLLI body = expr
+    { AST_Lam (Common.Uses.Lin, ty_args, tm_args, body) }
   | KW_LET x = IDENT EQUAL t = expr KW_IN u = expr
     { AST_Let (x, None, t, u) }
   | KW_LET x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr

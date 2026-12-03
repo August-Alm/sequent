@@ -181,13 +181,13 @@ let extend_tyvar (ctx: context) (v: var) (k: typ) : context =
 (** Check that a chiral type is Prd and extract the type *)
 let expect_prd (ct: chiral_typ) : (typ, check_error) result =
   match ct with
-    Prd (_, t) -> Ok t
+    Prd t -> Ok t
   | Cns _ -> Error (ChiralityMismatch { expected_chirality = `Prd; actual = ct })
 
 (** Check that a chiral type is Cns and extract the type *)
 let expect_cns (ct: chiral_typ) : (typ, check_error) result =
   match ct with
-    Cns (_, t) -> Ok t
+    Cns t -> Ok t
   | Prd _ -> Error (ChiralityMismatch { expected_chirality = `Cns; actual = ct })
 
 (* ========================================================================= *)
@@ -476,7 +476,7 @@ let rec infer_typ (ctx: context) (subs: subst) (tm: term)
     : (chiral_typ * subst) check_result =
   match tm with
     Var x -> let* ct = lookup_var ctx x in Ok (ct, subs)
-  | Lit _ -> Ok (Prd (Unr, Ext Int), subs)
+  | Lit _ -> Ok (Prd (Ext Int), subs)
   | Ctor (dec, xtor_name, _ty_args, term_args) ->
       (* dec is already instantiated - just find the xtor and use its types directly *)
       (match find_xtor dec xtor_name with
@@ -572,92 +572,21 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
         let* _ = check_call_args ctx path inst_params term_args
           (fun c tm -> infer_typ c subs tm) subs in
         Ok ()
-  | Add (t1, t2, t3) ->
-      let* (t1_ct, subs') = infer_typ ctx subs t1 in
-      let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
-      let* (t3_ct, subs''') = infer_typ ctx subs'' t3 in
-      (* Expected: producers used once, consumer receives unrestricted int *)
-      let int_prd = Prd (Lin, Ext Int) in
-      let int_cns = Cns (Unr, Ext Int) in
-      let typ_eq a b = (a = b) in
-      (match unify (strip_chirality t1_ct) (Ext Int) subs''' with
-        None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-      | Some subs4 ->
-          (match unify (strip_chirality t2_ct) (Ext Int) subs4 with
-            None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-          | Some _ ->
-              if chiral_sub typ_eq t1_ct int_prd &&
-                 chiral_sub typ_eq t2_ct int_prd &&
-                 chiral_sub typ_eq t3_ct int_cns then Ok ()
-              else Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })))
-  | Sub (t1, t2, t3) ->
-      let* (t1_ct, subs') = infer_typ ctx subs t1 in
-      let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
-      let* (t3_ct, subs''') = infer_typ ctx subs'' t3 in
-      let int_prd = Prd (Lin, Ext Int) in
-      let int_cns = Cns (Unr, Ext Int) in
-      let typ_eq a b = (a = b) in
-      (match unify (strip_chirality t1_ct) (Ext Int) subs''' with
-        None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-      | Some subs4 ->
-          (match unify (strip_chirality t2_ct) (Ext Int) subs4 with
-            None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-          | Some _ ->
-              if chiral_sub typ_eq t1_ct int_prd &&
-                 chiral_sub typ_eq t2_ct int_prd &&
-                 chiral_sub typ_eq t3_ct int_cns then Ok ()
-              else Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })))
-  | Mul (t1, t2, t3) ->
-      let* (t1_ct, subs') = infer_typ ctx subs t1 in
-      let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
-      let* (t3_ct, subs''') = infer_typ ctx subs'' t3 in
-      let int_prd = Prd (Lin, Ext Int) in
-      let int_cns = Cns (Unr, Ext Int) in
-      let typ_eq a b = (a = b) in
-      (match unify (strip_chirality t1_ct) (Ext Int) subs''' with
-        None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-      | Some subs4 ->
-          (match unify (strip_chirality t2_ct) (Ext Int) subs4 with
-            None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-          | Some _ ->
-              if chiral_sub typ_eq t1_ct int_prd &&
-                 chiral_sub typ_eq t2_ct int_prd &&
-                 chiral_sub typ_eq t3_ct int_cns then Ok ()
-              else Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })))
-  | Div (t1, t2, t3) ->
-      let* (t1_ct, subs') = infer_typ ctx subs t1 in
-      let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
-      let* (t3_ct, subs''') = infer_typ ctx subs'' t3 in
-      let int_prd = Prd (Lin, Ext Int) in
-      let int_cns = Cns (Unr, Ext Int) in
-      let typ_eq a b = (a = b) in
-      (match unify (strip_chirality t1_ct) (Ext Int) subs''' with
-        None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-      | Some subs4 ->
-          (match unify (strip_chirality t2_ct) (Ext Int) subs4 with
-            None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-          | Some _ ->
-              if chiral_sub typ_eq t1_ct int_prd &&
-                 chiral_sub typ_eq t2_ct int_prd &&
-                 chiral_sub typ_eq t3_ct int_cns then Ok ()
-              else Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })))
+  | Add (t1, t2, t3) | Sub (t1, t2, t3) | Mul (t1, t2, t3) | Div (t1, t2, t3)
   | Rem (t1, t2, t3) ->
       let* (t1_ct, subs') = infer_typ ctx subs t1 in
       let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
       let* (t3_ct, subs''') = infer_typ ctx subs'' t3 in
-      let int_prd = Prd (Lin, Ext Int) in
-      let int_cns = Cns (Unr, Ext Int) in
-      let typ_eq a b = (a = b) in
+      let mismatch =
+        AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct } in
       (match unify (strip_chirality t1_ct) (Ext Int) subs''' with
-        None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
+        None -> Error mismatch
       | Some subs4 ->
-          (match unify (strip_chirality t2_ct) (Ext Int) subs4 with
-            None -> Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })
-          | Some _ ->
-              if chiral_sub typ_eq t1_ct int_prd &&
-                 chiral_sub typ_eq t2_ct int_prd &&
-                 chiral_sub typ_eq t3_ct int_cns then Ok ()
-              else Error (AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct })))
+          (* Two int producers and a consumer of the int result *)
+          (match unify (strip_chirality t2_ct) (Ext Int) subs4,
+                 t1_ct, t2_ct, t3_ct with
+            Some _, Prd (Ext Int), Prd (Ext Int), Cns (Ext Int) -> Ok ()
+          | _ -> Error mismatch))
   | Ifz (t, cmd1, cmd2) ->
       let* (t_ct, subs') = infer_typ ctx subs t in
       (match unify (strip_chirality t_ct) (Ext Int) subs' with
@@ -672,8 +601,8 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
   (* let (v, d) = alloc{T}; s
      Extends context with v: prd[ω] ty and d: prd[1] dest(ty) *)
   | Alloc (v, d, ty, body) ->
-      let v_typ = Prd (Unr, ty) in
-      let d_typ = Prd (Lin, Dest ty) in
+      let v_typ = Prd ty in
+      let d_typ = Prd (Dest ty) in
       let ctx' = extend (extend ctx v v_typ) d d_typ in
       check_command ctx' subs body
 
@@ -714,7 +643,7 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
             (* Each xi gets type prd[1] dest(τi) where τi is the arg type *)
             let ctx' = List.fold_left2 (fun c xi arg_ct ->
               let arg_ty = strip_chirality arg_ct in
-              extend c xi (Prd (Lin, Dest arg_ty))
+              extend c xi (Prd (Dest arg_ty))
             ) ctx xi_vars xtor.argument_types in
             check_command ctx' subs body)
 

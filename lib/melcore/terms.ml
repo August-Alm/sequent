@@ -31,8 +31,8 @@ type term =
   | App of term * term
   (* t{ty} *)
   | Ins of term * typ
-  (* fun x => t or fun(x: a) => t *)
-  | Lam of var * (typ option) * term
+  (* fun x => t or fun(x: a) => t; with =o a one-shot function (Lin) *)
+  | Lam of use * var * (typ option) * term
   (* all {a: k} t *)
   | All of (var * typ) * term
   (* let x = t in u or let x: a = t in u *)
@@ -403,7 +403,7 @@ type typed_definitions = typed_term_def Path.tbl
 (* Type checking context *)
 type tc_context =
   { tyctx: context                  (* Type-level context from MelcoreTypes *)
-  ; term_vars: chiral_typ Ident.tbl (* Term variable types with usage *)
+  ; term_vars: chiral_typ Ident.tbl (* Term variable types *)
   ; tyvar_uses: use Ident.tbl       (* Usage bounds of type parameters; absent means Unr *)
   ; defs: definitions               (* Top-level definitions *)
   }
@@ -464,7 +464,7 @@ let lookup_var (ctx: tc_context) (v: var) : (chiral_typ, check_error) result =
 
 let lookup_var_typ (ctx: tc_context) (v: var) : (typ, check_error) result =
   match Ident.find_opt v ctx.term_vars with
-    Some (_, t) -> Ok t | None -> Error (UnboundVariable v)
+    Some t -> Ok t | None -> Error (UnboundVariable v)
 
 let extend_var (ctx: tc_context) (v: var) (ut: chiral_typ) : tc_context =
   { ctx with term_vars = Ident.add v ut ctx.term_vars }
@@ -544,14 +544,14 @@ let unify_or_error
 (* Type Extraction Helpers                                                   *)
 (* ========================================================================= *)
 
-(** Extract function domain and codomain, with polarity handling *)
+(** Extract function domain and codomain, of a -> or a -o type. A type
+  that is not known yet is taken to be a -> type. *)
 let expect_fun (sbs: subst) (t: typ)
     : (typ * typ * subst, check_error) result =
   let t' = apply_subst sbs t in
-  match t' with
-    Sgn (s, [dom; cod]) when Path.equal s Common.Types.Prim.fun_sym ->
-      Ok (dom, cod, sbs)
-  | TMeta _ ->
+  match as_arrow t', t' with
+    Some (_, dom, cod), _ -> Ok (dom, cod, sbs)
+  | None, TMeta _ ->
       (* Unify with fresh function type *)
       let a = fresh_meta () in
       let b = fresh_meta () in
@@ -627,15 +627,10 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
         | TypedIns (f, _, _, _) -> spine f
         | _ -> (t, Era, 0)
       in
-      let (head, arg_uses, n) = spine tm in
-      let partial = match head with
-          TypedSym (p, _) ->
-            (match Path.find_opt p ctx.defs with
-              Some def -> n < List.length def.term_params | None -> false)
-        | _ -> false
-      in
-      (* A partial application is an unrestricted closure over its arguments *)
-      if partial then Use.mul Unr arg_uses else Use.add (go head) arg_uses
+      let (head, arg_uses, _) = spine tm in
+      (* Arguments are evaluated once, also by a partial application: the
+        function type it gets says whether it holds a linear value *)
+      Use.add (go head) arg_uses
   | TypedIns (t, _, _, _) | TypedFinalize (t, _) -> go t
   | TypedAll (_, t, ty) -> captured ty (go t)
   | TypedLam (y, _, body, ty) -> captured ty (under [y] body)
@@ -666,12 +661,25 @@ let check_usage (ctx: tc_context) (sbs: subst) (scope: typed_term)
 
 (** A type parameter can only be instantiated with a type whose values may
     be used the way the parameter's bound says. *)
-let check_instance (ctx: tc_context) (sbs: subst) (param: var) (arg: typ)
-    : (unit, check_error) result =
-  let bound = Option.value (Ident.find_opt param ctx.tyvar_uses) ~default:Unr in
+let check_instance ?(bound: use option) (ctx: tc_context) (sbs: subst)
+    (param: var) (arg: typ) : (unit, check_error) result =
+  let bound = match bound with
+      Some bound -> bound
+    | None -> Option.value (Ident.find_opt param ctx.tyvar_uses) ~default:Unr in
   let usage = usage_of ctx sbs arg in
   if Use.leq usage bound then Ok ()
   else Error (UsageInstance { param; bound; arg = apply_subst sbs arg; usage })
+
+(** The declared bound of the type parameter that instantiating t fills, if
+    t is a definition applied to types. An earlier instantiation may have
+    renamed the parameter, so it is found by position. *)
+let rec declared_bound ?(filled=0) (ctx: tc_context) (t: term) : use option =
+  match t with
+    Ins (t', _) -> declared_bound ~filled:(filled + 1) ctx t'
+  | Sym p ->
+      Option.bind (Path.find_opt p ctx.defs) (fun (def: term_def) ->
+        List.nth_opt def.type_param_uses filled)
+  | _ -> None
 
 let check_instances (ctx: tc_context) (sbs: subst)
     (params: (var * typ) list) (args: typ list) : (unit, check_error) result =
@@ -716,7 +724,7 @@ let check_declaration (ctx: tc_context) (dec: dec)
     both quantified and existential type arguments.
     Returns (inst_args, inst_main) with all type params substituted. *)
 let instantiate_dtor (xtor: xtor) (type_args: typ list)
-    : (use * typ) list * typ =
+    : typ list * typ =
   let n_quant = List.length xtor.quantified in
   let n_exist = List.length xtor.existentials in
   if List.length type_args <> n_quant + n_exist then
@@ -733,9 +741,8 @@ let instantiate_dtor (xtor: xtor) (type_args: typ list)
       List.fold_left2 (fun s (v, _) arg -> Ident.add v arg s)
         quant_subst xtor.existentials exist_args
     in
-    let inst_args = List.map (fun (u, t) ->
-      (u, apply_fresh_subst exist_subst t)
-    ) xtor.argument_types in
+    let inst_args =
+      List.map (apply_fresh_subst exist_subst) xtor.argument_types in
     let inst_main = apply_fresh_subst exist_subst xtor.main in
     (inst_args, inst_main)
 
@@ -743,7 +750,7 @@ let instantiate_dtor (xtor: xtor) (type_args: typ list)
     both quantified and existential type arguments.
     Returns (inst_args, inst_main) with all type params substituted. *)
 let instantiate_ctor (xtor: xtor) (type_args: typ list)
-    : (use * typ) list * typ =
+    : typ list * typ =
   let n_quant = List.length xtor.quantified in
   let n_exist = List.length xtor.existentials in
   if List.length type_args <> n_quant + n_exist then
@@ -760,9 +767,8 @@ let instantiate_ctor (xtor: xtor) (type_args: typ list)
       List.fold_left2 (fun s (v, _) arg -> Ident.add v arg s)
         quant_subst xtor.existentials exist_args
     in
-    let inst_args = List.map (fun (u, t) ->
-      (u, apply_fresh_subst exist_subst t)
-    ) xtor.argument_types in
+    let inst_args =
+      List.map (apply_fresh_subst exist_subst) xtor.argument_types in
     let inst_main = apply_fresh_subst exist_subst xtor.main in
     (inst_args, inst_main)
 
@@ -859,12 +865,17 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
 
   | Sym p ->
       let* def = lookup_def ctx p in
-      (* Build polymorphic type: ∀a1..an. t1 -> ... -> tm -> ret *)
-      let base_ty =
-        List.fold_right (fun (_, arg_ty) acc ->
-          Sgn (Common.Types.Prim.fun_sym, [arg_ty; acc])
-        ) def.term_params def.return_type
+      (* Build polymorphic type: ∀a1..an. t1 -> ... -> tm -> ret. Applied to
+        some arguments, the definition holds them: that function is one-shot
+        (-o) if one of them is linear. *)
+      let rec arrows holds_linear = function
+          [] -> def.return_type
+        | (_, arg_ty) :: rest ->
+            let linear = usage_of ctx sbs arg_ty = Lin in
+            arrow_sgn (if holds_linear then Lin else Unr) arg_ty
+              (arrows (holds_linear || linear) rest)
       in
+      let base_ty = arrows false def.term_params in
       let ty =
         List.fold_right (fun (v, k) acc ->
           Forall (v, k, acc)
@@ -887,20 +898,20 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
           Ok () -> Ok ()
         | Error e -> Error (KindError e)
       in
-      let* () = check_instance ctx sbs x ty_arg in
+      let* () = check_instance ?bound:(declared_bound ctx t) ctx sbs x ty_arg in
       let result_ty =
         apply_fresh_subst (Ident.add x ty_arg Ident.emptytbl) body
       in
       Ok (TypedIns (t', ty_arg, k, result_ty), result_ty, sbs)
 
-  | Lam (x, ann, body) ->
+  | Lam (u, x, ann, body) ->
       let* arg_ty = match ann with
           Some t -> let* () = check_annotation ctx t in Ok t
         | None -> Ok (fresh_meta ()) in
       let ctx' = extend_var ctx x (prd arg_ty) in
       let* (body', body_ty, sbs) = infer ctx' sbs body in
       let* () = check_usage ctx sbs body' [(x, arg_ty)] in
-      let fun_ty = Sgn (Common.Types.Prim.fun_sym, [arg_ty; body_ty]) in
+      let fun_ty = arrow_sgn u arg_ty body_ty in
       Ok (TypedLam (x, arg_ty, body', fun_ty), fun_ty, sbs)
 
   | All ((x, k), body) ->
@@ -1003,7 +1014,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
               (List.filteri (fun i _ -> i >= List.length xtor.quantified) type_args) in
             let (result_ty, regular_args) = match inst_args with
                 [] -> (inst_main, [])  (* No arguments - result is main *)
-              | (_, arg0) :: rest -> (arg0, List.rev (List.map snd rest))
+              | arg0 :: rest -> (arg0, List.rev rest)
             in
             let expected_term_types = prd inst_main :: List.map prd regular_args in
             if List.length term_args <> List.length expected_term_types then
@@ -1110,19 +1121,31 @@ and infer_unfold (ctx: tc_context) (sbs: subst) (dvars: var list) (d: term)
           ; expected = List.length inst_args
           ; got = List.length dvars })
       else
-        Ok (d', List.map2 (fun v (_, ty) -> (v, Dest ty)) dvars inst_args, sbs)
+        Ok (d', List.map2 (fun v ty -> (v, Dest ty)) dvars inst_args, sbs)
 
 (** Check a term against an expected type *)
 and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
     : (typed_term * typ * subst, check_error) result =
   match tm with
-    Lam (x, None, body) ->
-      (* Check lambda against function type *)
-      let* (dom, cod, sbs) = expect_fun sbs expected in
+    Lam (u, x, None, body) ->
+      (* Check lambda against the function type of its own kind *)
+      let* (dom, cod, sbs) = match as_arrow (apply_subst sbs expected) with
+          Some (u', dom, cod) when u' = u -> Ok (dom, cod, sbs)
+        | Some (_, dom, cod) ->
+            (* No conversion between -> and -o *)
+            Error (UnificationFailed
+              (apply_subst sbs expected, arrow_sgn u dom cod))
+        | None ->
+            let dom = fresh_meta () in
+            let cod = fresh_meta () in
+            (match unify expected (arrow_sgn u dom cod) sbs with
+              Some sbs -> Ok (dom, cod, sbs)
+            | None -> Error (ExpectedFun (apply_subst sbs expected)))
+      in
       let ctx' = extend_var ctx x (prd dom) in
       let* (body', _, sbs) = check ctx' sbs body cod in
       let* () = check_usage ctx sbs body' [(x, dom)] in
-      let fun_ty = Sgn (Common.Types.Prim.fun_sym, [dom; cod]) in
+      let fun_ty = arrow_sgn u dom cod in
       Ok (TypedLam (x, dom, body', fun_ty), fun_ty, sbs)
 
   (* The expected type is the one of the body *)
@@ -1183,13 +1206,13 @@ and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
       let* sbs = unify_or_error expected actual sbs in
       Ok (tm', expected, sbs)
 
-(** Check arguments against expected types (with usage annotations) *)
-and check_args (ctx: tc_context) (sbs: subst) (expected: (use * typ) list) (args: term list)
+(** Check arguments against expected types *)
+and check_args (ctx: tc_context) (sbs: subst) (expected: typ list) (args: term list)
     : (typed_term list * subst, check_error) result =
   let rec go sbs acc expected args =
     match expected, args with
       [], [] -> Ok (List.rev acc, sbs)
-    | (_, exp) :: exps, arg :: args ->
+    | exp :: exps, arg :: args ->
         let* (arg', _, sbs) = check ctx sbs arg exp in
         go sbs (arg' :: acc) exps args
     | _ -> failwith "check_args: arity mismatch"
@@ -1223,7 +1246,7 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
               let outer_metas = List.concat_map (fun ty ->
                 metas_of (apply_subst sbs ty)
               ) (result_ty :: type_args @
-                 List.map (fun (_, (_, ty)) -> ty) (Ident.to_list ctx.term_vars))
+                 List.map snd (Ident.to_list ctx.term_vars))
               in
               (* For GADT refinement: convert rigid type variables in scrutinee type to
                 fresh metas, so they can be unified with constructor result types.
@@ -1293,7 +1316,7 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
               in
               let* (body', _, branch_sbs) = check ctx' branch_sbs body refined_result_ty in
               let* () = check_usage ctx branch_sbs body'
-                (List.map2 (fun v (_, ty) -> (v, ty)) tm_vars inst_args') in
+                (List.combine tm_vars inst_args') in
               (* After type-checking, convert local GADT metas back to their original TVars.
                 This ensures the typed term doesn't leak branch-local metavariables. *)
               let meta_to_tvar = List.fold_left (fun s (orig_var, meta_var) ->
@@ -1379,7 +1402,7 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 - [arg1; ...; argN] are extra parameters the branch binds *)
               let (result_ty, param_types) = match inst_args' with
                   [] -> (apply_subst sbs inst_main, [])  (* No arguments *)
-                | (_, arg0) :: rest -> (arg0, rest)
+                | arg0 :: rest -> (arg0, rest)
               in
               if List.length tm_vars <> List.length param_types then
                 Error (XtorArityMismatch
@@ -1391,7 +1414,7 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 let ctx' = extend_vars ctx' (List.combine tm_vars param_types) in
                 let* (body', _, sbs) = check ctx' sbs body result_ty in
                 let* () = check_usage ctx sbs body'
-                  (List.map2 (fun v (_, ty) -> (v, ty)) tm_vars param_types) in
+                  (List.combine tm_vars param_types) in
                 let clause =
                   (xtor_name, ty_vars, tm_vars, resolve_names sbs names body') in
                 go sbs (clause :: acc) rest)

@@ -433,10 +433,13 @@ and generate_for_command (cmd: Terms.command): unit gen =
 
 (** Generate constraints for a definition *)
 let generate_for_definition (def: Terms.definition): unit gen =
-  (* Bind type parameters for this definition *)
-  let tparams_indexed = List.mapi (fun i (v, _k) -> (v, i)) def.type_params in
-  with_current_def def.path (
-    with_tparams tparams_indexed (generate_for_command def.body))
+  fun ctx ->
+    (* Numbered as in the vectors that calls send: inhabitable kinds only *)
+    let tparams_indexed =
+      List.filter (fun (_v, k) -> is_inhabitable_kind ctx.types k) def.type_params
+      |> List.mapi (fun i (v, _k) -> (v, i)) in
+    with_current_def def.path (
+      with_tparams tparams_indexed (generate_for_command def.body)) ctx
 
 (* ========================================================================= *)
 (* Main entry point for constraint generation                                *)

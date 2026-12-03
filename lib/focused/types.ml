@@ -9,7 +9,6 @@
 *)
 
 open Common.Types
-open Common.Uses
 
 module FocusedBase = struct
   type polarity = Typ
@@ -18,20 +17,13 @@ module FocusedBase = struct
   let code_polarity = Typ
   let polarities = [Typ]
   
-  type 'a chiral = Prd of use * 'a | Cns of use * 'a
-  let chiral_map f = function Prd (u, x) -> Prd (u, f x) | Cns (u, x) -> Cns (u, f x)
-  let strip_chirality = function Prd (_, x) | Cns (_, x) -> x
-  let chiral_use = function Prd (u, _) | Cns (u, _) -> u
-  let mk_producer (u, x) = Prd (u, x)
-  let mk_consumer (u, x) = Cns (u, x)
+  type 'a chiral = Prd of 'a | Cns of 'a
+  let chiral_map f = function Prd x -> Prd (f x) | Cns x -> Cns (f x)
+  let strip_chirality = function Prd x | Cns x -> x
+  let mk_producer x = Prd x
+  let mk_consumer x = Cns x
   let is_producer = function Prd _ -> true | Cns _ -> false
   let is_consumer = function Prd _ -> false | Cns _ -> true
-  let chiral_sub typ_eq ct1 ct2 =
-    let t1, t2 = strip_chirality ct1, strip_chirality ct2 in
-    if not (typ_eq t1 t2) then false
-    else match ct1, ct2 with
-      | Prd (u1, _), Prd (u2, _) | Cns (u1, _), Cns (u2, _) -> Use.leq u1 u2
-      | _ -> false  (* chirality mismatch *)
 end
 
 module FocusedTypes = TypeSystem(FocusedBase)

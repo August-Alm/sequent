@@ -409,7 +409,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       CAxiomDest { ctx; typ; v; k }
 
   | Lit (n, v, body) ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CLit { ctx; n; v; body = check_cmd defs new_ctx body }
 
   | NewInt { k; v = param; captured_ctx; remaining_ctx; branch; cont } ->
@@ -427,7 +427,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       ) remaining_ctx in
       let k_ctx = (k, cns (Ext Int)) :: remaining_typed_ctx in
       (* Branch: param at TAIL (like args in CNew methods), captured at HEAD *)
-      let param_ctx = captured_typed_ctx @ [(param, Prd (Unr, Ext Int))] in
+      let param_ctx = captured_typed_ctx @ [(param, Prd (Ext Int))] in
       CNewInt
         { ctx
         ; k
@@ -448,7 +448,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       ) remaining_ctx in
       let k_ctx = (k, cns (Dest ty)) :: remaining_typed_ctx in
       (* Branch: d at TAIL (like args in CNew methods), captured at HEAD *)
-      let d_ctx = captured_typed_ctx @ [(d, Prd (Lin, Dest ty))] in
+      let d_ctx = captured_typed_ctx @ [(d, Prd (Dest ty))] in
       CNewDest
         { ctx
         ; k
@@ -461,23 +461,23 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
         }
 
   | Add (x, y, v, body) ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CAdd { ctx; x; y; v; body = check_cmd defs new_ctx body }
 
   | Sub (x, y, v, body) ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CSub { ctx; x; y; v; body = check_cmd defs new_ctx body }
 
   | Mul (x, y, v, body) ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CMul { ctx; x; y; v; body = check_cmd defs new_ctx body }
 
   | Div (x, y, v, body) ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CDiv { ctx; x; y; v; body = check_cmd defs new_ctx body }
 
   | Rem (x, y, v, body) ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CRem { ctx; x; y; v; body = check_cmd defs new_ctx body }
 
   | Ifz (v, then_cmd, else_cmd) ->
@@ -491,8 +491,8 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
   (* Destination primitives *)
 
   | Alloc (v, d, ty, body) ->
-      let v_typ = Prd (Unr, ty) in
-      let d_typ = Prd (Lin, Dest ty) in
+      let v_typ = Prd ty in
+      let d_typ = Prd (Dest ty) in
       (* d at head, v second *)
       let ctx1 = (v, v_typ) :: ctx in
       let ctx2 = (d, d_typ) :: ctx1 in
@@ -517,7 +517,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       (* Each xi gets type prd[1] dest(τi) *)
       let xi_bindings = List.map2 (fun xi arg_ct ->
         let arg_ty = strip_chirality arg_ct in
-        (xi, Prd (Lin, Dest arg_ty))
+        (xi, Prd (Dest arg_ty))
       ) xi_vars xtor.argument_types in
       (* xi's prepended at head of tail_ctx *)
       let new_ctx = xi_bindings @ tail_ctx in

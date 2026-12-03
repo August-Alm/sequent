@@ -377,13 +377,13 @@ let binding_use (ctx: context) (ct: chiral_typ) : use =
 (** Check that a chiral type is Prd and extract the type *)
 let expect_prd (ct: chiral_typ) : (typ, check_error) result =
   match ct with
-    Prd (_, t) -> Ok t
+    Prd t -> Ok t
   | Cns _ -> Error (ChiralityMismatch { expected_chirality = `Prd; actual = ct })
 
 (** Check that a chiral type is Cns and extract the type *)
 let expect_cns (ct: chiral_typ) : (typ, check_error) result =
   match ct with
-    Cns (_, t) -> Ok t
+    Cns t -> Ok t
   | Prd _ -> Error (ChiralityMismatch { expected_chirality = `Cns; actual = ct })
 
 (** Expect a type to be a signature *)
@@ -781,7 +781,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
 
   (* lit n { v => s } - introduces v : Prd Int at head *)
   | Lit (_, v, body) ->
-      let v_typ = Prd (Unr, Ext Int) in
+      let v_typ = Prd (Ext Int) in
       check_command (prepend ctx v v_typ) subs body
 
   (* add(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
@@ -797,7 +797,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (prepend ctx v v_typ) subs'' body))
 
   (* sub(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
@@ -813,7 +813,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (prepend ctx v v_typ) subs'' body))
 
   (* mul(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
@@ -829,7 +829,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (prepend ctx v v_typ) subs'' body))
 
   (* div(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
@@ -845,7 +845,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (prepend ctx v v_typ) subs'' body))
 
   (* rem(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
@@ -861,7 +861,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (prepend ctx v v_typ) subs'' body))
 
   (* new k = { v => s1 }; s2 - Int consumer binding
@@ -876,7 +876,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       (* Build typed contexts from var lists - preserves captured_ctx order *)
       let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
       (* Branch: captured_ctx at head, v at tail (like New methods) *)
-      let branch_ctx = append_many captured_typed_ctx [(v, Prd (Unr, int_ty))] in
+      let branch_ctx = append_many captured_typed_ctx [(v, Prd int_ty)] in
       let* _ = check_command branch_ctx subs branch in
       (* Continuation: k prepended to remaining_ctx *)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
@@ -893,7 +893,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       (* Build typed contexts from var lists - preserves captured_ctx order *)
       let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
       (* Branch: captured_ctx at head, d at tail (like New methods) *)
-      let branch_ctx = append_many captured_typed_ctx [(d, Prd (Lin, dest_ty))] in
+      let branch_ctx = append_many captured_typed_ctx [(d, Prd dest_ty)] in
       let* _ = check_command branch_ctx subs branch in
       (* Continuation: k prepended to remaining_ctx *)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
@@ -930,8 +930,8 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
 
     Creates uninitialized v and destination d. d is at head, v next. *)
   | Alloc (v, d, ty, body) ->
-      let v_typ = Prd (Unr, ty) in
-      let d_typ = Prd (Lin, Dest ty) in
+      let v_typ = Prd ty in
+      let d_typ = Prd (Dest ty) in
       (* d at head, v second *)
       let ctx1 = prepend ctx v v_typ in
       let ctx2 = prepend ctx1 d d_typ in
@@ -987,7 +987,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             (* Each xi gets type prd[1] dest(τi) where τi is the arg type *)
             let xi_bindings = List.map2 (fun xi arg_ct ->
               let arg_ty = strip_chirality arg_ct in
-              (xi, Prd (Lin, Dest arg_ty))
+              (xi, Prd (Dest arg_ty))
             ) xi_vars xtor.argument_types in
             (* xi's are prepended at head of tail context *)
             let new_ctx = prepend_many tail_ctx xi_bindings in

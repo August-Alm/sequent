@@ -75,15 +75,17 @@ and pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
   | TVar id -> pp_ident id
   | TMeta id -> "?" ^ pp_ident id
   | Sgn (name, []) -> pp_path name
-  | Sgn (s, [dom; cod]) when Path.equal s Common.Types.Prim.fun_sym ->
+  | Sgn (s, [dom; cod]) when Common.Types.Prim.arrow_dtor s <> None ->
       (* Depolarize to show user-level types *)
       let dom_str = match dom with
-          Sgn (s, [_; _]) when Path.equal s Common.Types.Prim.fun_sym ->
+          Sgn (s, [_; _]) when Common.Types.Prim.arrow_dtor s <> None ->
             parens (pp_typ ~cfg ~nested:true dom)
         | Forall _ -> parens (pp_typ ~cfg ~nested:true dom)
         | _ -> pp_typ ~cfg ~nested:true dom
       in
-      let inner = dom_str ^ " -> " ^ pp_typ ~cfg ~nested:false cod in
+      let arrow =
+        if Path.equal s Common.Types.Prim.lolli_sym then " -o " else " -> " in
+      let inner = dom_str ^ arrow ^ pp_typ ~cfg ~nested:false cod in
       if nested then parens inner else inner
   | Sgn (name, args) ->
       let name_str = pp_path name in
@@ -215,12 +217,13 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   | Ins (t, ty) ->
       pp_term_app ~cfg ~lvl t ^ braces (pp_typ ~cfg ty)
   
-  | Lam (x, ty_opt, body) ->
+  | Lam (u, x, ty_opt, body) ->
       let ty_str = match ty_opt with
           None -> pp_ident x
         | Some ty -> parens (pp_ident x ^ ": " ^ pp_typ ~cfg ty)
       in
-      "fun " ^ ty_str ^ " => " ^ pp_term ~cfg ~lvl body
+      "fun " ^ ty_str ^ (if u = Common.Uses.Lin then " =o " else " => ") ^
+      pp_term ~cfg ~lvl body
   
   | All ((x, k), body) ->
       let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg k else "" in
@@ -353,9 +356,12 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   | TypedIns (t, ty, _, _) ->
       pp_typed_term_app ~cfg ~lvl t ^ braces (pp_typ ~cfg ty)
   
-  | TypedLam (x, ty, body, _) ->
+  | TypedLam (x, ty, body, fun_ty) ->
+      let arrow = match fun_ty with
+          Sgn (s, _) when Path.equal s Common.Types.Prim.lolli_sym -> " =o "
+        | _ -> " => " in
       "fun " ^ parens (pp_ident x ^ ": " ^ pp_typ ~cfg ty) ^
-      " => " ^ pp_typed_term ~cfg ~lvl body
+      arrow ^ pp_typed_term ~cfg ~lvl body
   
   | TypedAll ((x, k), body, _) ->
       let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg k else "" in

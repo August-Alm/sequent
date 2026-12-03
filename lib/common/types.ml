@@ -29,6 +29,14 @@ module Prim = struct
   let lack_ctor_sym = Path.access lack_sym "mk"
   let boxed_sym = Path.of_primitive 6 "boxed"
   let boxed_ctor_sym = Path.access boxed_sym "mk"
+  let lolli_sym = Path.of_primitive 7 "lolli"
+  let call_sym = Path.access lolli_sym "call"
+
+  (* The destructor of a function type: apply for ->, call for -o *)
+  let arrow_dtor (sym: Path.t) : Path.t option =
+    if Path.equal sym fun_sym then Some apply_sym
+    else if Path.equal sym lolli_sym then Some call_sym
+    else None
 end
 
 (* Definitions usable in types. The types of all stages share one table,
@@ -66,16 +74,10 @@ module type BASE = sig
   type 'a chiral
   val chiral_map: ('a -> 'b) -> 'a chiral -> 'b chiral
   val strip_chirality: 'a chiral -> 'a
-  val chiral_use: 'a chiral -> use
-  val mk_producer: use * 'a -> 'a chiral
-  val mk_consumer: use * 'a -> 'a chiral
+  val mk_producer: 'a -> 'a chiral
+  val mk_consumer: 'a -> 'a chiral
   val is_producer: 'a chiral -> bool
   val is_consumer: 'a chiral -> bool
-  (* chiral_sub typ_eq ct1 ct2: can ct1 be used where ct2 is expected?
-     Usage is the multiplicity of a binding: how often the bound variable is
-     used, for producers and consumers alike. So it is covariant for both:
-     chi u1 T ≤ chi u2 T when Use.leq u1 u2. *)
-  val chiral_sub: ('a -> 'a -> bool) -> 'a chiral -> 'a chiral -> bool
 end
 
 type data_sort = Data | Codata
@@ -105,20 +107,10 @@ module TypeSystem(Base: BASE) = struct
 
   let chiral_map = Base.chiral_map
 
-  let chiral_sub = Base.chiral_sub
+  (* How a binding may be used follows from its type: see typ_usage *)
+  let prd t = Base.mk_producer t
 
-  (* Destinations are the only linear types for now *)
-  let use_of_typ = function Dest _ -> Lin | _ -> Unr
-
-  let prd t = Base.mk_producer (use_of_typ t, t)
-
-  let cns t = Base.mk_consumer (Unr, t)
-
-  (* A producer of a destination is linear whatever usage was declared,
-     since substitution can turn a type variable into a destination *)
-  let chiral_use ct =
-    if Base.is_producer ct && use_of_typ (strip_chirality ct) = Lin then Lin
-    else Base.chiral_use ct
+  let cns t = Base.mk_consumer t
 
   let polarity_of_data_sort = function
       Data -> Base.data_polarity | Codata -> Base.code_polarity
@@ -142,7 +134,7 @@ module TypeSystem(Base: BASE) = struct
       type of codata types *)
     ; main: typ
     (* Original position in the declaration's xtor list.
-       Used for consistent tag dispatch across instantiations. *)
+      Used for consistent tag dispatch across instantiations. *)
     ; original_index: int
     }
 
@@ -164,8 +156,8 @@ module TypeSystem(Base: BASE) = struct
     }
 
   (* Usage of the values of a type. Destinations are linear, a declared type
-     has its declared usage, and a type variable the usage it is bound by.
-     Data holds its type arguments, so it is linear if one of them is. *)
+    has its declared usage, and a type variable the usage it is bound by.
+    Data holds its type arguments, so it is linear if one of them is. *)
   let rec typ_usage (decs: dec Path.tbl) (var_use: Ident.t -> use) (t: typ)
       : use =
     match t with
@@ -268,8 +260,10 @@ module TypeSystem(Base: BASE) = struct
     | PromotedFun (f, args) ->
         PromotedFun (f, List.map (apply_fresh_subst sbs) args)
     | Forall (x, k, body) ->
-        (* Avoid capture: if x is in sbs, we need to rename *)
-        if Ident.contains_key x sbs then
+        (* Avoid capture: x is renamed if sbs replaces it or brings it in *)
+        let clashes = Ident.contains_key x sbs
+          || List.exists (fun (_, t') -> occurs x t') (Ident.to_list sbs) in
+        if clashes then
           let x' = Ident.mk (Ident.name x) in
           let body' = apply_fresh_subst (Ident.add x (TVar x') Ident.emptytbl) body in
           Forall (x', apply_fresh_subst sbs k, apply_fresh_subst sbs body')
@@ -282,7 +276,7 @@ module TypeSystem(Base: BASE) = struct
     Sgn (name, List.map of_kind args)
 
   (* Unfold a call. Error has the matched argument that is not a constructor,
-     if the definition is known. *)
+    if the definition is known. *)
   let rec unfold (f: Path.t) (args: typ list) : (typ, typ option) result =
     match Promoted.find f with
       Some (Ok fn) when List.length fn.params = List.length args ->
@@ -368,8 +362,8 @@ module TypeSystem(Base: BASE) = struct
     | _ -> false
 
   (* Set while checking code that runs only if an undecided equation holds.
-     What follows from the equation is not derived; instead, type-level
-     values that differ are let through. *)
+    What follows from the equation is not derived; instead, type-level
+    values that differ are let through. *)
   let assuming = ref false
 
   let assume (check: unit -> 'a) : 'a =
@@ -378,7 +372,7 @@ module TypeSystem(Base: BASE) = struct
     Fun.protect ~finally:(fun () -> assuming := outer) check
 
   (* An equation with a stuck call can be neither solved nor refuted:
-     undecided says if it may pass, and nothing is learned from it. *)
+    undecided says if it may pass, and nothing is learned from it. *)
   let rec unify_with (undecided: typ -> typ -> bool) t1 t2 sbs =
     let unify = unify_with undecided in
     let rec fold_zip acc = function
@@ -791,9 +785,12 @@ module TypeSystem(Base: BASE) = struct
       We maintain a mapping from generated metas back to original types so we
       can build the correct instantiation substitution. *)
     let tvar_to_meta = ref Ident.emptytbl in
-    let rec typ_vars_to_metas t =
+    (* bound: the variables of the enclosing ∀ types, which stay as they are *)
+    let rec to_metas bound t =
+      let typ_vars_to_metas = to_metas bound in
       match t with
-        TVar v -> 
+        TVar v when List.exists (Ident.equal v) bound -> t
+      | TVar v -> 
           (* Check if we already have a meta for this TVar *)
           (match Ident.find_opt v !tvar_to_meta with
             Some m -> TMeta m
@@ -806,10 +803,10 @@ module TypeSystem(Base: BASE) = struct
       | Sgn (n, args) -> Sgn (n, List.map typ_vars_to_metas args)
       | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map typ_vars_to_metas args)
       | PromotedFun (f, args) -> PromotedFun (f, List.map typ_vars_to_metas args)
-      | Forall (x, k, body) -> Forall (x, typ_vars_to_metas k, typ_vars_to_metas body)
+      | Forall (x, k, body) -> Forall (x, typ_vars_to_metas k, to_metas (x :: bound) body)
       | _ -> t
     in
-    let meta_type_args = List.map typ_vars_to_metas type_args in
+    let meta_type_args = List.map (to_metas []) type_args in
     let meta_scrutinee = Sgn (dec.name, meta_type_args) in
     (* Build reverse mapping: meta -> original TVar *)
     let meta_to_tvar = Ident.of_list
@@ -871,10 +868,10 @@ module TypeSystem(Base: BASE) = struct
   (* fun[a, b] is the negative (codata) function type.
     apply destructor takes: (continuation: Cns b, arg: Prd a)
     Order: [Cns b; Prd a] = [continuation; argument] *)
-  let apply_xtor =
+  let arrow_xtor (dtor: Path.t) (sym: Path.t) =
     let a = Ident.mk "a" in
     let b = Ident.mk "b" in
-    { name = Prim.apply_sym
+    { name = dtor
     ; quantified =
       [ (a, as_typ Base.data_polarity)
       ; (b, as_typ Base.code_polarity)
@@ -885,9 +882,11 @@ module TypeSystem(Base: BASE) = struct
         [ cns (TVar b)
         ; prd (TVar a)
         ]
-    ; main = Sgn (Prim.fun_sym, [TVar a; TVar b])
+    ; main = Sgn (sym, [TVar a; TVar b])
     ; original_index = 0
     }
+
+  let apply_xtor = arrow_xtor Prim.apply_sym Prim.fun_sym
   
   let fun_dec =
     { name = Prim.fun_sym
@@ -899,6 +898,26 @@ module TypeSystem(Base: BASE) = struct
     }
 
   let fun_sgn a b = Sgn (Prim.fun_sym, [a; b])
+
+  (* lolli[a, b] is the one-shot function type: like fun, but its values are
+    linear, so they can hold linear values *)
+  let call_xtor = arrow_xtor Prim.call_sym Prim.lolli_sym
+
+  let lolli_dec =
+    { fun_dec with name = Prim.lolli_sym; usage = Lin; xtors = [ call_xtor ] }
+
+  let lolli_sgn a b = Sgn (Prim.lolli_sym, [a; b])
+
+  (* The function type whose values have the given usage *)
+  let arrow_sgn (u: use) a b =
+    if u = Lin then lolli_sgn a b else fun_sgn a b
+
+  (* Usage of its values, domain and codomain of a function type *)
+  let as_arrow (t: typ) : (use * typ * typ) option =
+    match t with
+      Sgn (s, [dom; cod]) when Path.equal s Prim.fun_sym -> Some (Unr, dom, cod)
+    | Sgn (s, [dom; cod]) when Path.equal s Prim.lolli_sym -> Some (Lin, dom, cod)
+    | _ -> None
 
   (* raise[a] is the positive (data) type wrapping a negative.
     thunk constructor takes: (producer of a) - the wrapped codata value *)
@@ -955,7 +974,7 @@ module TypeSystem(Base: BASE) = struct
       ; promoted_ctors = Path.emptytbl
       ; typ_vars = Ident.emptytbl
       } 
-      [ unit_dec; fun_dec; raise_dec; lower_dec ]
+      [ unit_dec; fun_dec; lolli_dec; raise_dec; lower_dec ]
     |> Option.get 
 
 end

@@ -76,7 +76,7 @@ let fresh_location2 (ctx: ctx) : Register.t =
     - location2 = code address
     This unifies CNewInt with CNew and CAxiom with CInvoke. *)
 let is_ext_type (ct: chiral_typ) : bool =
-  match ct with Prd (_, Ext _) -> true | _ -> false
+  match ct with Prd (Ext _) -> true | _ -> false
 
 (* ========================================================================= *)
 (* Control Flow Helpers                                                      *)
@@ -832,7 +832,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Literal: create integer value *)
   | CLit { ctx; n; v; body } ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let* rest = code_command lmap switch_defs body in
       return (
         MOVI (symbol_location2 new_ctx v, n) ::
@@ -854,10 +854,10 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       (* Arg incoming at X4, matching CAxiom's convention *)
       let arg_incoming_reg = Register.mk (Register.reserved + 1) in (* X4 *)
       (* Method context after load = captured_ctx @ [param] *)
-      let param_ctx = captured_ctx @ [(param, Prd (Unr, Ext Int))] in
+      let param_ctx = captured_ctx @ [(param, Prd (Ext Int))] in
       let arg_expected_reg = symbol_location2 param_ctx param in
       (* tail_ctx for load/release = [param] *)
-      let tail_ctx = [(param, Prd (Unr, Ext Int))] in
+      let tail_ctx = [(param, Prd (Ext Int))] in
       let* stores = store captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
@@ -890,10 +890,10 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       (* Arg incoming at X4, matching CAxiomDest's convention *)
       let arg_incoming_reg = Register.mk (Register.reserved + 1) in (* X4 *)
       (* Method context after load = captured_ctx @ [d] *)
-      let d_ctx = captured_ctx @ [(d, Prd (Lin, Dest ty))] in
+      let d_ctx = captured_ctx @ [(d, Prd (Dest ty))] in
       let arg_expected_reg = symbol_location2 d_ctx d in
       (* tail_ctx for load/release = [d] *)
-      let tail_ctx = [(d, Prd (Lin, Dest ty))] in
+      let tail_ctx = [(d, Prd (Dest ty))] in
       let* stores = store captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
@@ -918,7 +918,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Add: integer addition *)
   | CAdd { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let* rest = code_command lmap switch_defs body in
       return (
         ADD (symbol_location2 new_ctx v, symbol_location2 ctx x, 
@@ -927,7 +927,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Sub: integer subtraction *)
   | CSub { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let x_reg = symbol_location2 ctx x in
       let y_reg = symbol_location2 ctx y in
       let v_reg = symbol_location2 new_ctx v in
@@ -939,7 +939,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Mul: integer multiplication *)
   | CMul { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let* rest = code_command lmap switch_defs body in
       return (
         MUL (symbol_location2 new_ctx v, symbol_location2 ctx x, 
@@ -948,7 +948,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Div: integer division *)
   | CDiv { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let* rest = code_command lmap switch_defs body in
       return (
         SDIV (symbol_location2 new_ctx v, symbol_location2 ctx x, 
@@ -957,7 +957,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Rem: integer remainder (x % y = x - (x / y) * y) *)
   | CRem { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Unr, Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let x_reg = symbol_location2 ctx x in
       let y_reg = symbol_location2 ctx y in
       let v_reg = symbol_location2 new_ctx v in
@@ -990,8 +990,8 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     
     The block is marked with indirect_tag and its fields are zeroed. *)
   | CAlloc { ctx; v; d; ty; body } ->
-      let v_typ = Prd (Unr, ty) in
-      let d_typ = Prd (Lin, Dest ty) in
+      let v_typ = Prd ty in
+      let d_typ = Prd (Dest ty) in
       let new_ctx = (d, d_typ) :: (v, v_typ) :: ctx in
       (* Acquire block for v's data *)
       let accu = fresh_location2 ctx in

@@ -108,9 +108,10 @@ let rec for_dec (ctx: transform_ctx) (a: Ident.t) (k: typ) (body: typ): dec =
       (* Registered before its destructors: their types can mention it *)
       ctx.for_decs := (key, dec) :: !(ctx.for_decs);
       let xtors = List.mapi (fun idx inst ->
-        let subst = Ident.add a (ground_arg_to_typ inst) Ident.emptytbl in
+        let (index, inst_typs) = open_instantiation ctx.types_ctx [inst] in
+        let subst = Ident.add a (List.hd inst_typs) Ident.emptytbl in
         { name = dtor_name_for_inst name idx
-        ; quantified = []
+        ; quantified = index
         ; existentials = []
         ; argument_types = [cns (translate_typ ctx (apply_fresh_subst subst body))]
         ; main = Sgn (name, [])
@@ -252,11 +253,13 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
           let for_typ = Sgn (for_codata.name, []) in
           let inst = typ_to_ground_arg inst_typ in
           let insts = forall_instantiations ctx (Forall (a, k, body)) in
-          (match List.find_index (fun i -> i = inst) insts with
+          (match List.find_index (fun i -> [i] = canonical ctx.types_ctx [inst]) insts with
             Some idx ->
               let* f' = transform_term ctx f in
+              let index_args = List.map (fun (v, _) -> TVar v)
+                (index_vars ctx.types_ctx [inst]) in
               let dtor = T.Dtor (for_codata,
-                dtor_name_for_inst for_codata.name idx, [], [T.Var var]) in
+                dtor_name_for_inst for_codata.name idx, index_args, [T.Var var]) in
               Ok (T.MuPrd (translate_typ ctx typ, var,
                 T.Cut (translate_typ ctx cut_typ, f',
                   T.Match (translate_dec ctx raise_dec,
@@ -279,9 +282,10 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
       *)
       let for_codata = for_dec ctx tvar kind body_typ in
       let* branches = traverse_result (List.mapi (fun idx inst ->
-        let subst = Ident.add tvar (ground_arg_to_typ inst) Ident.emptytbl in
+        let (index, inst_typs) = open_instantiation ctx.types_ctx [inst] in
+        let subst = Ident.add tvar (List.hd inst_typs) Ident.emptytbl in
         let* cmd' = transform_command ctx (subst_command subst cmd) in
-        Ok (dtor_name_for_inst for_codata.name idx, [], [cont], cmd')
+        Ok (dtor_name_for_inst for_codata.name idx, List.map fst index, [cont], cmd')
       ) (forall_instantiations ctx (Forall (tvar, kind, body_typ)))) in
       Ok (T.Comatch (for_codata, branches))
 
@@ -361,12 +365,17 @@ and transform_command (ctx: transform_ctx) (cmd: T.command): T.command mono_chec
           let data_kind_type_args = List.filter_map (fun (ty_arg, (_var, kind)) ->
             if Mono_spec.is_inhabitable_kind ctx.types_ctx kind then None else Some ty_arg
           ) paired in
+          let current_inst = List.map typ_to_ground_arg inhabitable_type_args in
+          let known =
+            List.mem (canonical ctx.types_ctx current_inst) info.instantiations in
           
           (* Check if any INHABITABLE-kind type argument uses forall-bound type variables
             or has ANY type variable. Data-kind type args with TVars are fine - they
-            pass through as existentials on the destructor. *)
-          if List.exists (typ_uses_vars ctx.forall_bound) inhabitable_type_args 
-             || List.exists typ_has_tvar inhabitable_type_args then begin
+            pass through as existentials on the destructor, and so do the index
+            variables of an instantiation that the analysis found. *)
+          if not known
+             && (List.exists (typ_uses_vars ctx.forall_bound) inhabitable_type_args 
+                 || List.exists typ_has_tvar inhabitable_type_args) then begin
             (* Keep call as-is, but transform term arguments *)
             let* term_args' = traverse_result (List.map (transform_term ctx) term_args) in
             Ok (T.Call (def_path, type_args, term_args'))
@@ -377,17 +386,18 @@ and transform_command (ctx: transform_ctx) (cmd: T.command): T.command mono_chec
               becomes:   Call(foo.mono, [], [Dtor(For, inst_i, [k], args)]) *)
             let* transformed_args = traverse_result (List.map (transform_term ctx) term_args) in
             
-            (* Build the current instantiation from inhabitable type_args only *)
-            let current_inst = List.map typ_to_ground_arg inhabitable_type_args in
-            
             (* Find the matching instantiation index *)
-            (match List.find_index (fun i -> i = current_inst) info.instantiations with
+            (match List.find_index (fun i -> i = canonical ctx.types_ctx current_inst)
+              info.instantiations with
               None -> 
                 Error (NoMatchingInstantiation { def_path; instantiation = current_inst })
             | Some idx ->
                 let dtor_path = dtor_name_for_inst info.generated_codata.name idx in
-                (* Build: Call(foo.mono, [], [Dtor(For, inst_i, [data_kind_args], term_args)]) *)
-                let dtor = T.Dtor (info.generated_codata, dtor_path, data_kind_type_args, transformed_args) in
+                let index_args = List.map (fun (v, _) -> TVar v)
+                  (index_vars ctx.types_ctx current_inst) in
+                (* Build: Call(foo.mono, [], [Dtor(For, inst_i, [data_kind_args; index_args], term_args)]) *)
+                let dtor = T.Dtor (info.generated_codata, dtor_path,
+                  data_kind_type_args @ index_args, transformed_args) in
                 Ok (T.Call (info.mono_path, [], [dtor])))
           end)
   
@@ -490,16 +500,17 @@ let transform_definition
   
   (* Generate one branch per instantiation *)
   let* branches = traverse_result (List.mapi (fun idx inst ->
+    let (index, inst_typs) = open_instantiation ctx.types_ctx inst in
     (* Create substitution: inhabitable type_param_i -> inst_arg_i *)
     let subst = List.fold_left2 (fun acc (tvar, _kind) arg ->
-      Ident.add tvar (ground_arg_to_typ arg) acc
-    ) Ident.emptytbl inhabitable_type_params inst in
+      Ident.add tvar arg acc
+    ) Ident.emptytbl inhabitable_type_params inst_typs in
     
     (* The branch binds the original term parameter names *)
     let param_vars = List.map fst def.term_params in
     
     (* Data-kind type vars for this branch (quantified on the dtor) *)
-    let data_kind_tvars = List.map fst data_kind_params in
+    let data_kind_tvars = List.map fst (data_kind_params @ index) in
     
     (* Specialize the body by applying the type substitution *)
     let specialized_body = subst_command subst def.body in

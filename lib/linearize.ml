@@ -52,7 +52,7 @@ let boxed_dec : FTy.dec =
        ; quantified = []
        ; existentials = []
        ; argument_types =
-           [FB.Prd (Common.Uses.Unr, FTy.Ext Common.External.Int)]
+           [FB.Prd (FTy.Ext Common.External.Int)]
        ; main = boxed_typ
        ; original_index = 0
        }]
@@ -90,7 +90,7 @@ let rec convert_typ (t: FTy.typ) : ATy.typ =
 
 let convert_chiral (ct: FTy.chiral_typ) : ATy.chiral_typ =
   match ct with
-    FB.Prd (u, t) -> AB.Prd (u, convert_typ t) | FB.Cns (u, t) -> AB.Cns (u, convert_typ t)
+    FB.Prd t -> AB.Prd (convert_typ t) | FB.Cns t -> AB.Cns (convert_typ t)
 
 let convert_xtor (x: FTy.xtor) : ATy.xtor =
   { ATy.name = x.FTy.name
@@ -110,7 +110,7 @@ let convert_dec (d: FTy.dec) : ATy.dec =
   let convert_xtor (x: FTy.xtor) =
     { (convert_xtor x) with
       argument_types = box_first convert_chiral
-        (AB.Prd (Common.Uses.Unr, convert_typ boxed_typ)) x.argument_types }
+        (AB.Prd (convert_typ boxed_typ)) x.argument_types }
   in
   { ATy.name = d.FTy.name
   ; data_sort = d.data_sort

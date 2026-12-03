@@ -49,8 +49,13 @@ let rec token lexbuf =
   | "(*" -> comment lexbuf; token lexbuf
   | "---" -> line_comment lexbuf; token lexbuf
   | "->" -> ARROW
+  (* -o and =o are no tokens in front of an identifier: n -offset, x =other *)
+  | "-o", ident_char -> Sedlexing.rollback lexbuf; operator lexbuf
+  | "-o" -> LOLLI
   | "-" -> MINUS
   | "=>" -> DBLARROW
+  | "=o", ident_char -> Sedlexing.rollback lexbuf; operator lexbuf
+  | "=o" -> DBLLOLLI
   | "(" -> LPAREN
   | ")" -> RPAREN
   | "{" -> LBRACE
@@ -82,6 +87,13 @@ let rec token lexbuf =
                   tok
                   pos.Lexing.pos_lnum
                   (pos.Lexing.pos_cnum - pos.Lexing.pos_bol))
+
+(* The operator that starts what looked like -o or =o *)
+and operator lexbuf =
+  match%sedlex lexbuf with
+    "-" -> MINUS
+  | "=" -> EQUAL
+  | _ -> failwith "Unexpected in operator"
 
 (* Handle nested comments *)
 and comment lexbuf =

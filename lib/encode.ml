@@ -60,10 +60,10 @@ let rec encode_type (sorts: data_sort Path.tbl) (t: MTy.typ) : CTy.typ =
 
 (** Encode an xtor definition *)
 let encode_xtor (sorts: data_sort Path.tbl) (ds: data_sort) (x: MTy.xtor) : CTy.xtor =
-  let encode_xtor_arg i ((use, ty): MTy.chiral_typ) : CTy.chiral_typ =
+  let encode_xtor_arg i (ty: MTy.chiral_typ) : CTy.chiral_typ =
     (* First argument of Melcore dtor is consumer *)
     if i = 0 && ds = Codata then CTy.cns (encode_type sorts ty) else
-      CB.Prd (use, encode_type sorts ty)  (* All other arguments are producers *)
+      CTy.prd (encode_type sorts ty)  (* All other arguments are producers *)
   in
   (* For codata, the xtor.main is the "internal" type used in cuts after unwrapping.
      It should NOT be wrapped in raise - that wrapping happens at use sites.
@@ -226,11 +226,12 @@ let rec encode_partial_application
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_forall_ty] in
       CTm.Ctor (raise_dec, Prim.thunk_sym, [], [new_forall])
       
-  | MTy.Sgn (sym, [dom; cod]) when sym = Common.Types.Prim.fun_sym ->
-      
+  | MTy.Sgn (sym, [dom; cod]) when Prim.arrow_dtor sym <> None ->
+      (* fun with apply, or lolli with call *)
+      let dtor = Option.get (Prim.arrow_dtor sym) in
       let dom' = encode_type ctx.data_sorts dom in
       let cod' = encode_type ctx.data_sorts cod in
-      let inner_fun_ty = CTy.Sgn (Prim.fun_sym, [dom'; cod']) in
+      let inner_fun_ty = CTy.Sgn (sym, [dom'; cod']) in
       
       let k = Ident.fresh () in
       let x = Ident.fresh () in
@@ -249,9 +250,9 @@ let rec encode_partial_application
             List.map (fun v -> CTm.Var v) bound @ [CTm.Var k])
       in
       
-      let fun_dec = get_instantiated_dec ctx Prim.fun_sym [dom'; cod'] in
+      let fun_dec = get_instantiated_dec ctx sym [dom'; cod'] in
       let comatch = CTm.Comatch (fun_dec,
-        [(Prim.apply_sym, [], [k; x], call_cmd)]) in
+        [(dtor, [], [k; x], call_cmd)]) in
       
       (* Wrap in thunk to produce raise(fun(...)) *)
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_fun_ty] in
@@ -388,20 +389,23 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
         
         Note: We do NOT unwrap raise here. The body encoding will handle
         unwrapping when x is used (e.g., in application). This ensures
-        consistency between the bound variable type and how the body sees it. *)
-      let (dom, cod) = match fun_ty with
-          MTy.Sgn (s, [d; c]) when Path.equal s Prim.fun_sym -> 
-            (encode_type ctx.data_sorts d, encode_type ctx.data_sorts c)
+        consistency between the bound variable type and how the body sees it.
+
+        A one-shot lambda is the same with lolli and call. *)
+      let (sym, dtor, dom, cod) = match fun_ty with
+          MTy.Sgn (s, [d; c]) when Prim.arrow_dtor s <> None ->
+            (s, Option.get (Prim.arrow_dtor s),
+             encode_type ctx.data_sorts d, encode_type ctx.data_sorts c)
         | _ -> failwith "TypedLam must have Fun type"
       in
       let body' = encode_term ctx body in
       let body_ty = encode_type ctx.data_sorts (MTm.get_type body) in
       let k = Ident.fresh () in
       let inner_cmd = wrap_body_for_cod ctx body' body_ty cod k in
-      let inner_fun_ty = CTy.Sgn (Prim.fun_sym, [dom; cod]) in
-      let fun_dec = get_instantiated_dec ctx Prim.fun_sym [dom; cod] in
+      let inner_fun_ty = CTy.Sgn (sym, [dom; cod]) in
+      let fun_dec = get_instantiated_dec ctx sym [dom; cod] in
       let comatch = CTm.Comatch (fun_dec,
-        [(Prim.apply_sym, [], [k; x], inner_cmd)]) in
+        [(dtor, [], [k; x], inner_cmd)]) in
       (* Wrap in thunk to produce raise(fun(...)) *)
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_fun_ty] in
       CTm.Ctor (raise_dec, Prim.thunk_sym, [], [comatch])
@@ -448,25 +452,26 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let f_ty = encode_type ctx.data_sorts (MTm.get_type f) in
       let result_ty' = encode_type ctx.data_sorts result_ty in
       
-      (* f_ty should be raise(fun(dom, cod)) *)
-      let (inner_fun_ty, dom, cod) = match f_ty with
+      (* f_ty should be raise(fun(dom, cod)), or the same with lolli *)
+      let (inner_fun_ty, fun_sym, dom, cod) = match f_ty with
           CTy.Sgn (s, [CTy.Sgn (fun_s, [d; c])]) 
-            when Path.equal s Prim.raise_sym && Path.equal fun_s Prim.fun_sym ->
-            (CTy.Sgn (Prim.fun_sym, [d; c]), d, c)
-        | CTy.Sgn (fun_s, [d; c]) when Path.equal fun_s Prim.fun_sym ->
+            when Path.equal s Prim.raise_sym && Prim.arrow_dtor fun_s <> None ->
+            (CTy.Sgn (fun_s, [d; c]), fun_s, d, c)
+        | CTy.Sgn (fun_s, [d; c]) when Prim.arrow_dtor fun_s <> None ->
             (* Fallback: f_ty is already fun(dom, cod) - shouldn't happen but handle it *)
-            (f_ty, d, c)
+            (f_ty, fun_s, d, c)
         | _ -> failwith "TypedApp: f must have function type"
       in
+      let dtor = Option.get (Prim.arrow_dtor fun_sym) in
       
-      let fun_dec = get_instantiated_dec ctx Prim.fun_sym [dom; cod] in
+      let fun_dec = get_instantiated_dec ctx fun_sym [dom; cod] in
       let raise_dec = get_instantiated_dec ctx Prim.raise_sym [inner_fun_ty] in
       let g = Ident.fresh () in
       
       (* Build the application command *)
       let build_app_cmd (result_cont: CTm.term) : CTm.command =
         make_cut inner_fun_ty (CTm.Var g)
-          (CTm.Dtor (fun_dec, Prim.apply_sym, [], [result_cont; arg']))
+          (CTm.Dtor (fun_dec, dtor, [], [result_cont; arg']))
       in
       
       (match cod with

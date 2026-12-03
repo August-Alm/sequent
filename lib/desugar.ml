@@ -125,8 +125,8 @@ let rec subst_ast_typ (subst: (string * ast_typ) list) (ty: ast_typ) : ast_typ =
       | None -> ty)
   | AST_TyApp (t, args) ->
       AST_TyApp (subst_ast_typ subst t, List.map (subst_ast_typ subst) args)
-  | AST_TyFun (t1, t2) ->
-      AST_TyFun (subst_ast_typ subst t1, subst_ast_typ subst t2)
+  | AST_TyFun (u, t1, t2) ->
+      AST_TyFun (u, subst_ast_typ subst t1, subst_ast_typ subst t2)
   | AST_TyAll ((x, k), t) ->
       (* Remove shadowed binding from substitution *)
       let subst' = List.filter (fun (y, _) -> y <> x) subst in
@@ -228,8 +228,8 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
               (* Complex type in function position - not supported *)
               failwith "Complex type application not supported"))
 
-  | AST_TyFun (t1, t2) -> (* TODO: Is this really correct? Doesn't handle polarization *)
-      MT.fun_sgn (typ_of_ast ctx t1) (typ_of_ast ctx t2)
+  | AST_TyFun (u, t1, t2) -> (* TODO: Is this really correct? Doesn't handle polarization *)
+      MT.arrow_sgn u (typ_of_ast ctx t1) (typ_of_ast ctx t2)
 
   | AST_TyAll ((x, k_opt), t) ->
       let k = match k_opt with Some k -> kind_of_ast_ctx ctx k | None -> default_kind in
@@ -515,7 +515,7 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
             Trm.App (acc, term_of_ast ctx tm)
           ) with_types tm_args)
   
-  | AST_Lam (ty_args, tm_args, body) ->
+  | AST_Lam (u, ty_args, tm_args, body) ->
       (* Process type args into nested All, then term args into nested Lam *)
       let rec process_ty_args ctx_ty = function
           [] -> process_tm_args ctx_ty tm_args
@@ -530,7 +530,7 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
             let x_id = Ident.mk x in
             let ty_opt' = Option.map (typ_of_ast ctx_tm) ty_opt in
             let ctx_tm' = add_term_var ctx_tm x x_id in
-            Trm.Lam (x_id, ty_opt', process_tm_args ctx_tm' rest)
+            Trm.Lam (u, x_id, ty_opt', process_tm_args ctx_tm' rest)
       in
       process_ty_args ctx ty_args
   

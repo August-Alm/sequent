@@ -18,7 +18,8 @@ type ast_kind =
 type ast_typ =
     AST_TyVar of string
   | AST_TyApp of ast_typ * (ast_typ list)
-  | AST_TyFun of ast_typ * ast_typ
+  (* a -> b (Unr) or a -o b (Lin): the usage of the function values *)
+  | AST_TyFun of Common.Uses.use * ast_typ * ast_typ
   | AST_TyAll of (string * ast_kind option) * ast_typ
 
 type ast =
@@ -44,8 +45,8 @@ type ast =
   | AST_App of ast * ast
   (* t{ty} *)
   | AST_Ins of ast * ast_typ
-  (* (fun {a: k} x (y: a) => t)  *)
-  | AST_Lam of type_args * term_args * ast
+  (* (fun {a: k} x (y: a) => t), or with =o for a one-shot function (Lin) *)
+  | AST_Lam of Common.Uses.use * type_args * term_args * ast
   (* let x = t in u or let x: a = t in u *)
   | AST_Let of string * (ast_typ option) * ast * ast
   (* match t with clauses *)
@@ -158,12 +159,12 @@ let rec typ_to_string = function
     let t_str = typ_app_base_to_string t in
     let args_str = List.map (fun arg -> "(" ^ typ_to_string arg ^ ")") args in
     t_str ^ String.concat "" args_str
-  | AST_TyFun (t1, t2) ->
+  | AST_TyFun (u, t1, t2) ->
     let t1_str = match t1 with
         AST_TyFun _ -> "(" ^ typ_to_string t1 ^ ")"
       | _ -> typ_to_string t1
     in
-    t1_str ^ " -> " ^ typ_to_string t2
+    t1_str ^ (if u = Common.Uses.Lin then " -o " else " -> ") ^ typ_to_string t2
   | AST_TyAll ((x, k_opt), t) ->
     let k_str = match k_opt with
         None -> "" | Some k -> ": " ^ kind_to_string k
@@ -201,10 +202,11 @@ let rec ast_to_string (lvl: int) = function
     ast_app_to_string lvl t ^ "(" ^ ast_to_string lvl u ^ ")"
   | AST_Ins (t, ty) ->
     ast_app_to_string lvl t ^ "{" ^ typ_to_string ty ^ "}"
-  | AST_Lam (ty_args, tm_args, body) ->
+  | AST_Lam (u, ty_args, tm_args, body) ->
     let ty_args_str = String.concat "" (List.map type_arg_to_string ty_args) in
     let tm_args_str = String.concat "" (List.map term_arg_to_string tm_args) in
-    "fun " ^ ty_args_str ^ tm_args_str ^ " => " ^ ast_to_string lvl body
+    "fun " ^ ty_args_str ^ tm_args_str ^
+    (if u = Common.Uses.Lin then " =o " else " => ") ^ ast_to_string lvl body
   | AST_Let (x, ty_opt, t, u) ->
     let ty_str = match ty_opt with
         None -> "" | Some ty -> ": " ^ typ_to_string ty

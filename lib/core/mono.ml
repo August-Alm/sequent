@@ -51,6 +51,13 @@
     value is built. The constructor gets one variant per type it is built
     at (pack.inst_0, pack.inst_1, ...), and a match gets one branch per
     variant, with the type variable replaced.
+  
+  Data kinds:
+  
+    A type parameter of a data kind, as k in len{a}{k: nat}, is not
+    monomorphized: it stays a type parameter of the destructor. Likewise
+    the variables of such kinds in an instantiation: id{vec(int)(k)} uses
+    the destructor inst_i: {k: nat} ... of id.For and passes k to it.
 *)
 
 open Common.Identifiers
@@ -86,6 +93,7 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
       let forall_insts = List.fold_left (fun acc (flow: Mono_spec.ground_flow) ->
         match flow.dst, flow.src with
           Mono_spec.AtForall forall_typ, [inst] ->
+            let inst = List.hd (canonical exe.types [inst]) in
             let insts = Option.value (List.assoc_opt forall_typ acc) ~default:[] in
             (forall_typ, List.sort_uniq compare (inst :: insts))
             :: List.remove_assoc forall_typ acc
@@ -111,7 +119,9 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
         |> List.filter_map (fun (path, (def: T.definition)) ->
             let instantiations = 
               match Path.find_opt path flows_by_def with
-                Some insts -> List.sort_uniq compare insts | None -> []
+                Some insts ->
+                  List.sort_uniq compare (List.map (canonical exe.types) insts)
+              | None -> []
             in
             (* Check if this definition has any inhabitable-kind type params *)
             let has_inhabitable_params = List.exists (fun (_v, kind) ->

@@ -213,13 +213,13 @@ let extend_tyvar (ctx: context) (v: var) (k: typ) : context =
 (** Check that a chiral type is Prd and extract the type *)
 let expect_prd (ct: chiral_typ) : (typ, check_error) result =
   match ct with
-    Prd (_, t) -> Ok t
+    Prd t -> Ok t
   | Cns _ -> Error (ChiralityMismatch { expected_chirality = `Prd; actual = ct })
 
 (** Check that a chiral type is Cns and extract the type *)
 let expect_cns (ct: chiral_typ) : (typ, check_error) result =
   match ct with
-    Cns (_, t) -> Ok t
+    Cns t -> Ok t
   | Prd _ -> Error (ChiralityMismatch { expected_chirality = `Cns; actual = ct })
 
 (** Expect a type to be a signature *)
@@ -509,7 +509,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
 
   (* lit n { v => s } *)
   | Lit (_, v, body) ->
-      let v_typ = Prd (Unr, Ext Int) in
+      let v_typ = Prd (Ext Int) in
       check_command (extend ctx v v_typ) subs body
 
   (* add(x, y) { v => s } *)
@@ -525,7 +525,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (extend ctx v v_typ) subs'' body))
 
   (* sub(x, y) { v => s } *)
@@ -541,7 +541,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (extend ctx v v_typ) subs'' body))
 
   (* mul(x, y) { v => s } *)
@@ -557,7 +557,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (extend ctx v v_typ) subs'' body))
 
   (* div(x, y) { v => s } *)
@@ -573,7 +573,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (extend ctx v v_typ) subs'' body))
 
   (* rem(x, y) { v => s } *)
@@ -589,22 +589,22 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           (match unify y_ty int_ty subs' with
             None -> Error (UnificationFailed (y_ty, int_ty))
           | Some subs'' ->
-              let v_typ = Prd (Unr, int_ty) in
+              let v_typ = Prd int_ty in
               check_command (extend ctx v v_typ) subs'' body))
 
   (* new k = { v => s1 }; s2 - Int consumer binding, k : Cns Int *)
   | NewInt (k, v, branch_body, cont) ->
       let int_ty = Ext Int in
       (* Check branch with v : Prd Int *)
-      let* _ = check_command (extend ctx v (Prd (Unr, int_ty))) subs branch_body in
+      let* _ = check_command (extend ctx v (Prd int_ty)) subs branch_body in
       (* Check continuation with k : Cns Int *)
       check_command (extend ctx k (cns int_ty)) subs cont
 
   (* new k = { d => s1 }; s2 - Dest consumer binding, k : Cns dest(ty) *)
   | NewDest (k, d, ty, branch_body, cont) ->
       let dest_ty = Dest ty in
-      (* Check branch with d : Prd (Lin) dest(ty) *)
-      let* _ = check_command (extend ctx d (Prd (Lin, dest_ty))) subs branch_body in
+      (* Check branch with d : Prd dest(ty) *)
+      let* _ = check_command (extend ctx d (Prd dest_ty)) subs branch_body in
       (* Check continuation with k : Cns dest(ty) *)
       check_command (extend ctx k (cns dest_ty)) subs cont
 
@@ -671,8 +671,8 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
   (* let (v, d) = alloc{T}; s
      Extends context with v: prd[ω] ty and d: prd[1] dest(ty) *)
   | Alloc (v, d, ty, body) ->
-      let v_typ = Prd (Unr, ty) in
-      let d_typ = Prd (Lin, Dest ty) in
+      let v_typ = Prd ty in
+      let d_typ = Prd (Dest ty) in
       let ctx' = extend (extend ctx v v_typ) d d_typ in
       check_command ctx' subs body
 
@@ -713,7 +713,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             (* Each xi gets type prd[1] dest(τi) where τi is the arg type *)
             let ctx' = List.fold_left2 (fun c xi arg_ct ->
               let arg_ty = strip_chirality arg_ct in
-              extend c xi (Prd (Lin, Dest arg_ty))
+              extend c xi (Prd (Dest arg_ty))
             ) ctx xi_vars xtor.argument_types in
             check_command ctx' subs body)
 

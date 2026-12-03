@@ -5,7 +5,6 @@
 
 open Common.Identifiers
 open Common.External
-open Common.Uses
 open Types.CoreBase
 open Types.CoreTypes
 open Terms
@@ -94,10 +93,9 @@ let typ_to_string (t: typ) : string = pp_typ ~nested:false t
 (* ========================================================================= *)
 
 let pp_chiral_typ (ct: chiral_typ) : string =
-  let u = Use.pp (chiral_use ct) in
   match ct with
-    Prd (_, t) -> "prd[" ^ u ^ "]" ^ "(" ^ pp_typ t ^ ")"
-  | Cns (_, t) -> "cns[" ^ u ^ "]" ^ "(" ^ pp_typ t ^ ")"
+    Prd t -> "prd(" ^ pp_typ t ^ ")"
+  | Cns t -> "cns(" ^ pp_typ t ^ ")"
 
 (* ========================================================================= *)
 (* Term Printing                                                             *)
