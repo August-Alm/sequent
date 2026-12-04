@@ -201,27 +201,15 @@ let rec free_vars_cmd (cmd: FTm.command) : int VarMap.t =
       let cont_fv = free_vars_cmd cont in
       let cont_fv' = VarMap.remove k cont_fv in
       merge_counts branch_fv' cont_fv'
-  | FTm.Add (x, y, r, body) ->
+  | FTm.Binop (_op, x, y, r, body) ->
       let body_fv = free_vars_cmd body in
       let body_fv' = VarMap.remove r body_fv in
       add_vars [x; y] body_fv'
-  | FTm.Sub (x, y, r, body) ->
+  | FTm.Unop (_op, x, r, body) ->
       let body_fv = free_vars_cmd body in
       let body_fv' = VarMap.remove r body_fv in
-      add_vars [x; y] body_fv'
-  | FTm.Mul (x, y, r, body) ->
-      let body_fv = free_vars_cmd body in
-      let body_fv' = VarMap.remove r body_fv in
-      add_vars [x; y] body_fv'
-  | FTm.Div (x, y, r, body) ->
-      let body_fv = free_vars_cmd body in
-      let body_fv' = VarMap.remove r body_fv in
-      add_vars [x; y] body_fv'
-  | FTm.Rem (x, y, r, body) ->
-      let body_fv = free_vars_cmd body in
-      let body_fv' = VarMap.remove r body_fv in
-      add_vars [x; y] body_fv'
-  | FTm.Ifz (v, then_cmd, else_cmd) ->
+      add_var x body_fv'
+  | FTm.If (v, then_cmd, else_cmd) ->
       let then_fv = free_vars_cmd then_cmd in
       let else_fv = free_vars_cmd else_cmd in
       add_var v (merge_counts then_fv else_fv)
@@ -603,46 +591,20 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let body' = linearize_cmd st (v :: new_ctx) rename_map body in
       wrap_with_reordering ctx subst (ATm.Lit (n, v, body'))
 
-  | FTm.Add (x, y, r, body) ->
+  | FTm.Binop (op, x, y, r, body) ->
       let actual_x = apply_rename rename_map x in
       let actual_y = apply_rename rename_map y in
-      (* Add does NOT consume x and y - unrestricted discipline for primitives.
+      (* An operator does NOT consume x and y - unrestricted discipline for primitives.
         Just need x, y present in context; r is prepended for body *)
       let (subst, new_ctx) = build_reordering st ctx [] fv in
       let body' = linearize_cmd st (r :: new_ctx) rename_map body in
-      wrap_with_reordering ctx subst (ATm.Add (actual_x, actual_y, r, body'))
+      wrap_with_reordering ctx subst (ATm.Binop (op, actual_x, actual_y, r, body'))
 
-  | FTm.Sub (x, y, r, body) ->
+  | FTm.Unop (op, x, r, body) ->
       let actual_x = apply_rename rename_map x in
-      let actual_y = apply_rename rename_map y in
-      (* Sub does NOT consume x and y - unrestricted discipline for primitives *)
       let (subst, new_ctx) = build_reordering st ctx [] fv in
       let body' = linearize_cmd st (r :: new_ctx) rename_map body in
-      wrap_with_reordering ctx subst (ATm.Sub (actual_x, actual_y, r, body'))
-
-  | FTm.Mul (x, y, r, body) ->
-      let actual_x = apply_rename rename_map x in
-      let actual_y = apply_rename rename_map y in
-      (* Mul does NOT consume x and y - unrestricted discipline for primitives *)
-      let (subst, new_ctx) = build_reordering st ctx [] fv in
-      let body' = linearize_cmd st (r :: new_ctx) rename_map body in
-      wrap_with_reordering ctx subst (ATm.Mul (actual_x, actual_y, r, body'))
-
-  | FTm.Div (x, y, r, body) ->
-      let actual_x = apply_rename rename_map x in
-      let actual_y = apply_rename rename_map y in
-      (* Div does NOT consume x and y - unrestricted discipline for primitives *)
-      let (subst, new_ctx) = build_reordering st ctx [] fv in
-      let body' = linearize_cmd st (r :: new_ctx) rename_map body in
-      wrap_with_reordering ctx subst (ATm.Div (actual_x, actual_y, r, body'))
-
-  | FTm.Rem (x, y, r, body) ->
-      let actual_x = apply_rename rename_map x in
-      let actual_y = apply_rename rename_map y in
-      (* Rem does NOT consume x and y - unrestricted discipline for primitives *)
-      let (subst, new_ctx) = build_reordering st ctx [] fv in
-      let body' = linearize_cmd st (r :: new_ctx) rename_map body in
-      wrap_with_reordering ctx subst (ATm.Rem (actual_x, actual_y, r, body'))
+      wrap_with_reordering ctx subst (ATm.Unop (op, actual_x, r, body'))
 
   (* NewInt(k, v, branch, cont) - integer continuation
     Similar to New, we need contraction for vars used in both branch and cont
@@ -697,14 +659,14 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
         ; cont = cont'
         })
 
-  | FTm.Ifz (v, then_cmd, else_cmd) ->
+  | FTm.If (v, then_cmd, else_cmd) ->
       let actual_v = apply_rename rename_map v in
-      (* Ifz does NOT consume v - unrestricted discipline for primitives.
+      (* If does NOT consume v - unrestricted discipline for primitives.
         Both branches get the same context with v still present *)
       let (subst, new_ctx) = build_reordering st ctx [] fv in
       let then' = linearize_cmd st new_ctx rename_map then_cmd in
       let else' = linearize_cmd st new_ctx rename_map else_cmd in
-      wrap_with_reordering ctx subst (ATm.Ifz (actual_v, then', else'))
+      wrap_with_reordering ctx subst (ATm.If (actual_v, then', else'))
 
   (* NewDest(k, d, ty, branch, cont) - destination continuation
     Like NewInt but for dest(ty) type. *)
@@ -829,10 +791,9 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
       FTm.Let (_, dec, _, args, _) | FTm.Invoke (_, dec, _, args) ->
         if boxes_value dec then List.tl args else args
     | FTm.Jump (_, args) -> args
-    | FTm.Add (x, y, _, _) | FTm.Sub (x, y, _, _) | FTm.Mul (x, y, _, _)
-    | FTm.Div (x, y, _, _) | FTm.Rem (x, y, _, _) -> [x; y]
-    | FTm.Axiom (_, v, _) | FTm.Ifz (v, _, _) | FTm.Fill (_, v, _, _)
-    | FTm.Ret (_, v) -> [v]
+    | FTm.Binop (_, x, y, _, _) -> [x; y]
+    | FTm.Unop (_, v, _, _) | FTm.Axiom (_, v, _) | FTm.If (v, _, _)
+    | FTm.Fill (_, v, _, _) | FTm.Ret (_, v) -> [v]
     | _ -> []
   in
   match List.find_opt (fun v -> VarSet.mem v boxed) plain_uses with
@@ -867,13 +828,10 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
           FTm.NewInt (k, v, go branch, go cont)
       | FTm.NewDest (k, d, ty, branch, cont) ->
           FTm.NewDest (k, d, ty, go branch, go cont)
-      | FTm.Add (x, y, r, body) -> FTm.Add (x, y, r, go body)
-      | FTm.Sub (x, y, r, body) -> FTm.Sub (x, y, r, go body)
-      | FTm.Mul (x, y, r, body) -> FTm.Mul (x, y, r, go body)
-      | FTm.Div (x, y, r, body) -> FTm.Div (x, y, r, go body)
-      | FTm.Rem (x, y, r, body) -> FTm.Rem (x, y, r, go body)
-      | FTm.Ifz (v, then_cmd, else_cmd) ->
-          FTm.Ifz (v, go then_cmd, go else_cmd)
+      | FTm.Binop (op, x, y, r, body) -> FTm.Binop (op, x, y, r, go body)
+      | FTm.Unop (op, x, r, body) -> FTm.Unop (op, x, r, go body)
+      | FTm.If (v, then_cmd, else_cmd) ->
+          FTm.If (v, go then_cmd, go else_cmd)
       | FTm.Fill (d, v, ty, body) -> FTm.Fill (d, v, ty, go body)
       | FTm.Unfold (xi_vars, d, dec, xtor, body) ->
           FTm.Unfold (xi_vars, d, dec, xtor, go body)

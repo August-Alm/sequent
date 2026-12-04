@@ -33,7 +33,7 @@ let main: int = to_int(add(pred(add(mul(three)(three))(three)))(of_int(31)))
     {|
 open Stdlib.Option
 
-let half(n: int): option(int) = ifz(n) then none{int} else some{int}(n / 2)
+let half(n: int): option(int) = if(n == 0) then none{int} else some{int}(n / 2)
 
 let main: int =
   get_or{int}(0)(map{int}{int}(fun x => x + 1)(some{int}(20)))

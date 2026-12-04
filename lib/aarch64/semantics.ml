@@ -139,6 +139,18 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       (* rd = rs3 - rs1 * rs2 *)
       set st.registers rd (get st.registers rs3 - (get st.registers rs1 * get st.registers rs2));
       { st with counter = st.counter + 4 }
+
+  | AND (rd, rs1, rs2) ->
+      set st.registers rd (get st.registers rs1 land get st.registers rs2);
+      { st with counter = st.counter + 4 }
+
+  | ORR (rd, rs1, rs2) ->
+      set st.registers rd (get st.registers rs1 lor get st.registers rs2);
+      { st with counter = st.counter + 4 }
+
+  | EORI (rd, rs, imm) ->
+      set st.registers rd (get st.registers rs lxor imm);
+      { st with counter = st.counter + 4 }
   
   | B label ->
       { st with counter = get_counter st.code label }
@@ -265,7 +277,8 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       let sign_result = result < 0 in
       { st with 
         counter = st.counter + 4
-      ; o_flag = sign1 <> sign_result
+      (* The subtraction overflows if the signs differ and the sign changes *)
+      ; o_flag = sign1 <> (comparee2 < 0) && sign1 <> sign_result
       ; s_flag = sign_result
       ; z_flag = result = 0
       }
@@ -277,10 +290,18 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       let sign_result = result < 0 in
       { st with 
         counter = st.counter + 4
-      ; o_flag = sign_cmp <> sign_result
+      ; o_flag = sign_cmp <> (imm < 0) && sign_cmp <> sign_result
       ; s_flag = sign_result
       ; z_flag = result = 0
       }
+
+  | CSETEQ rd ->
+      set st.registers rd (if st.z_flag then 1 else 0);
+      { st with counter = st.counter + 4 }
+
+  | CSETLT rd ->
+      set st.registers rd (if st.o_flag <> st.s_flag then 1 else 0);
+      { st with counter = st.counter + 4 }
   
   | BEQ label ->
       if st.z_flag 

@@ -386,32 +386,16 @@ and generate_for_command (cmd: Terms.command): unit gen =
       in
       iter term_args generate_for_term
   
-  | Add (t1, t2, t3) ->
+  | Binop (_, t1, t2, t3) ->
       let+ () = generate_for_term t1 in
       let+ () = generate_for_term t2 in
       generate_for_term t3
   
-  | Sub (t1, t2, t3) ->
+  | Unop (_, t1, t2) ->
       let+ () = generate_for_term t1 in
-      let+ () = generate_for_term t2 in
-      generate_for_term t3
+      generate_for_term t2
   
-  | Mul (t1, t2, t3) ->
-      let+ () = generate_for_term t1 in
-      let+ () = generate_for_term t2 in
-      generate_for_term t3
-  
-  | Div (t1, t2, t3) ->
-      let+ () = generate_for_term t1 in
-      let+ () = generate_for_term t2 in
-      generate_for_term t3
-  
-  | Rem (t1, t2, t3) ->
-      let+ () = generate_for_term t1 in
-      let+ () = generate_for_term t2 in
-      generate_for_term t3
-  
-  | Ifz (cond, then_cmd, else_cmd) ->
+  | If (cond, then_cmd, else_cmd) ->
       let+ () = generate_for_term cond in
       let+ () = generate_for_command then_cmd in
       generate_for_command else_cmd

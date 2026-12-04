@@ -124,12 +124,9 @@ and subst_branch (ts: TySub.t) (xtor, ty_vars, tm_vars, cmd) : CTm.branch =
 and subst_command (ts: TySub.t) (cmd: CTm.command) : CTm.command =
   match cmd with
     CTm.Cut (ty, lhs, rhs) -> CTm.Cut (subst_type ts ty, subst_term ts lhs, subst_term ts rhs)
-  | CTm.Add (m, n, k) -> CTm.Add (subst_term ts m, subst_term ts n, subst_term ts k)
-  | CTm.Sub (m, n, k) -> CTm.Sub (subst_term ts m, subst_term ts n, subst_term ts k)
-  | CTm.Mul (m, n, k) -> CTm.Mul (subst_term ts m, subst_term ts n, subst_term ts k)
-  | CTm.Div (m, n, k) -> CTm.Div (subst_term ts m, subst_term ts n, subst_term ts k)
-  | CTm.Rem (m, n, k) -> CTm.Rem (subst_term ts m, subst_term ts n, subst_term ts k)
-  | CTm.Ifz (cond, s1, s2) -> CTm.Ifz (subst_term ts cond, subst_command ts s1, subst_command ts s2)
+  | CTm.Binop (op, m, n, k) -> CTm.Binop (op, subst_term ts m, subst_term ts n, subst_term ts k)
+  | CTm.Unop (op, m, k) -> CTm.Unop (op, subst_term ts m, subst_term ts k)
+  | CTm.If (cond, s1, s2) -> CTm.If (subst_term ts cond, subst_command ts s1, subst_command ts s2)
   | CTm.Alloc (v, d, ty, body) -> CTm.Alloc (v, d, subst_type ts ty, subst_command ts body)
   | CTm.Fill (d, v, ty, body) -> CTm.Fill (d, v, subst_type ts ty, subst_command ts body)
   | CTm.Unfold (xi_vars, d, dec, xtor, body) -> 
@@ -248,12 +245,9 @@ module Target = struct
     | AdministrativeTyped of Ident.t * Ident.t * command * Ident.t * command  (* tvar, x, s1, a, s2 for ⟨µα.s1 | µ~x.s2⟩_T *)
     (* Administrative cuts at dest types (destinations can't be eta-expanded) *)
     | AdministrativeDest of Ident.t * command * Ident.t * command  (* x, s1, a, s2 for ⟨µα.s1 | µ~x.s2⟩_dest(T) *)
-    | Add of Ident.t * Ident.t * Ident.t * command
-    | Sub of Ident.t * Ident.t * Ident.t * command
-    | Mul of Ident.t * Ident.t * Ident.t * command
-    | Div of Ident.t * Ident.t * Ident.t * command
-    | Rem of Ident.t * Ident.t * Ident.t * command
-    | Ifz of Ident.t * command * command
+    | Binop of Common.External.binop * Ident.t * Ident.t * Ident.t * command
+    | Unop of Common.External.unop * Ident.t * Ident.t * command
+    | If of Ident.t * command * command
     | Call of Path.t * CTy.typ list * Ident.t list
     (* Destination primitives *)
     | Alloc of Ident.t * Ident.t * CTy.typ * command
@@ -312,17 +306,13 @@ module Target = struct
     | AdministrativeDest (x, s1, a, s2) ->
         let x' = Ident.fresh () in let a' = Ident.fresh () in
         AdministrativeDest (x', rename (Sub.add x x' h) s1, a', rename (Sub.add a a' h) s2)
-    | Add (x, y, k, cont) ->
-        let k' = Ident.fresh () in Add (Sub.apply h x, Sub.apply h y, k', rename (Sub.add k k' h) cont)
-    | Sub (x, y, k, cont) ->
-        let k' = Ident.fresh () in Sub (Sub.apply h x, Sub.apply h y, k', rename (Sub.add k k' h) cont)
-    | Mul (x, y, k, cont) ->
-        let k' = Ident.fresh () in Mul (Sub.apply h x, Sub.apply h y, k', rename (Sub.add k k' h) cont)
-    | Div (x, y, k, cont) ->
-        let k' = Ident.fresh () in Div (Sub.apply h x, Sub.apply h y, k', rename (Sub.add k k' h) cont)
-    | Rem (x, y, k, cont) ->
-        let k' = Ident.fresh () in Rem (Sub.apply h x, Sub.apply h y, k', rename (Sub.add k k' h) cont)
-    | Ifz (v, s1, s2) -> Ifz (Sub.apply h v, rename h s1, rename h s2)
+    | Binop (op, x, y, k, cont) ->
+        let k' = Ident.fresh () in
+        Binop (op, Sub.apply h x, Sub.apply h y, k', rename (Sub.add k k' h) cont)
+    | Unop (op, x, k, cont) ->
+        let k' = Ident.fresh () in
+        Unop (op, Sub.apply h x, k', rename (Sub.add k k' h) cont)
+    | If (v, s1, s2) -> If (Sub.apply h v, rename h s1, rename h s2)
     | Call (p, tys, args) -> Call (p, tys, List.map (Sub.apply h) args)
     | Alloc (v, d, ty, cont) ->
         let v' = Ident.fresh () in let d' = Ident.fresh () in
@@ -537,77 +527,36 @@ module Transform = struct
         (* Instead of CutInt(lhs', target), call k with lhs' *)
         bind_term ctx lhs h (fun i v -> k i v)
         
-    (* For Add/Sub, check if the continuation IS the target *)
-    | CTm.Add (m, n, CTm.Var cns_var) when Ident.equal cns_var target_cns ->
-        (* The result of this add should flow to k, not to cns_var *)
+    (* For an operator, check if the continuation IS the target *)
+    | CTm.Binop (op, m, n, CTm.Var cns_var) when Ident.equal cns_var target_cns ->
+        (* The result of this operator should flow to k, not to cns_var *)
         bind_term ctx m h (fun i m' ->
           bind_term ctx n (Sub.compose h i) (fun j n' ->
             let r = Ident.fresh () in
-            Target.Add (m', Sub.apply j n', r, k (Sub.compose i j) r)))
-            
-    | CTm.Sub (m, n, CTm.Var cns_var) when Ident.equal cns_var target_cns ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            let r = Ident.fresh () in
-            Target.Sub (m', Sub.apply j n', r, k (Sub.compose i j) r)))
-    
-    | CTm.Mul (m, n, CTm.Var cns_var) when Ident.equal cns_var target_cns ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            let r = Ident.fresh () in
-            Target.Mul (m', Sub.apply j n', r, k (Sub.compose i j) r)))
-    
-    | CTm.Div (m, n, CTm.Var cns_var) when Ident.equal cns_var target_cns ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            let r = Ident.fresh () in
-            Target.Div (m', Sub.apply j n', r, k (Sub.compose i j) r)))
-    
-    | CTm.Rem (m, n, CTm.Var cns_var) when Ident.equal cns_var target_cns ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            let r = Ident.fresh () in
-            Target.Rem (m', Sub.apply j n', r, k (Sub.compose i j) r)))
-              
-    (* General Add/Sub - the continuation is NOT our target, recurse normally *)
-    | CTm.Add (m, n, cns) ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx cns (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Add (m', Sub.apply j n', r, Target.CutInt (r, k')))))
-              
-    | CTm.Sub (m, n, cns) ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx cns (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Sub (m', Sub.apply j n', r, Target.CutInt (r, k')))))
+            Target.Binop (op, m', Sub.apply j n', r, k (Sub.compose i j) r)))
 
-    | CTm.Mul (m, n, cns) ->
+    | CTm.Unop (op, m, CTm.Var cns_var) when Ident.equal cns_var target_cns ->
+        bind_term ctx m h (fun i m' ->
+          let r = Ident.fresh () in
+          Target.Unop (op, m', r, k i r))
+
+    (* General operator - the continuation is NOT our target, recurse normally *)
+    | CTm.Binop (op, m, n, cns) ->
         bind_term ctx m h (fun i m' ->
           bind_term ctx n (Sub.compose h i) (fun j n' ->
             bind_term ctx cns (Sub.compose (Sub.compose h i) j) (fun _l k' ->
               let r = Ident.fresh () in
-              Target.Mul (m', Sub.apply j n', r, Target.CutInt (r, k')))))
+              Target.Binop (op, m', Sub.apply j n', r, Target.CutInt (r, k')))))
 
-    | CTm.Div (m, n, cns) ->
+    | CTm.Unop (op, m, cns) ->
         bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx cns (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Div (m', Sub.apply j n', r, Target.CutInt (r, k')))))
+          bind_term ctx cns (Sub.compose h i) (fun j k' ->
+            let r = Ident.fresh () in
+            Target.Unop (op, Sub.apply j m', r, Target.CutInt (r, k'))))
 
-    | CTm.Rem (m, n, cns) ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx cns (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Rem (m', Sub.apply j n', r, Target.CutInt (r, k')))))
-
-    | CTm.Ifz (cond, s1, s2) ->
+    | CTm.If (cond, s1, s2) ->
         bind_term ctx cond h (fun _i v ->
-          Target.Ifz (v,
+          Target.If (v,
             transform_command_with_cont ctx s1 h target_cns k,
             transform_command_with_cont ctx s2 h target_cns k))
 
@@ -637,44 +586,22 @@ module Transform = struct
     | CTm.Call (path, tys, args) ->
         bind_terms ctx args h (fun _i vs -> Target.Call (path, tys, vs))
 
-    | CTm.Add (m, n, k) ->
+    | CTm.Binop (op, m, n, k) ->
         bind_term ctx m h (fun i m' ->
           bind_term ctx n (Sub.compose h i) (fun j n' ->
             bind_term ctx k (Sub.compose (Sub.compose h i) j) (fun _l k' ->
               let r = Ident.fresh () in
-              Target.Add (m', Sub.apply j n', r, Target.CutInt (r, k')))))
+              Target.Binop (op, m', Sub.apply j n', r, Target.CutInt (r, k')))))
 
-    | CTm.Sub (m, n, k) ->
+    | CTm.Unop (op, m, k) ->
         bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx k (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Sub (m', Sub.apply j n', r, Target.CutInt (r, k')))))
+          bind_term ctx k (Sub.compose h i) (fun j k' ->
+            let r = Ident.fresh () in
+            Target.Unop (op, Sub.apply j m', r, Target.CutInt (r, k'))))
 
-    | CTm.Mul (m, n, k) ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx k (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Mul (m', Sub.apply j n', r, Target.CutInt (r, k')))))
-
-    | CTm.Div (m, n, k) ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx k (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Div (m', Sub.apply j n', r, Target.CutInt (r, k')))))
-
-    | CTm.Rem (m, n, k) ->
-        bind_term ctx m h (fun i m' ->
-          bind_term ctx n (Sub.compose h i) (fun j n' ->
-            bind_term ctx k (Sub.compose (Sub.compose h i) j) (fun _l k' ->
-              let r = Ident.fresh () in
-              Target.Rem (m', Sub.apply j n', r, Target.CutInt (r, k')))))
-
-    | CTm.Ifz (cond, s1, s2) ->
+    | CTm.If (cond, s1, s2) ->
         bind_term ctx cond h (fun _i v ->
-          Target.Ifz (v, transform_command ctx s1 h, transform_command ctx s2 h))
+          Target.If (v, transform_command ctx s1 h, transform_command ctx s2 h))
 
     (* Destination primitives - directly map to Target equivalents *)
     | CTm.Alloc (v, d, ty, body) ->
@@ -989,18 +916,12 @@ module Collapse = struct
               Target.LetNewInt (k, v, inline_cut_dest br, inline_cut_dest cont)
           | Target.LetNewDest (k, v, ty, br, cont) ->
               Target.LetNewDest (k, v, ty, inline_cut_dest br, inline_cut_dest cont)
-          | Target.Add (x, y, r, cont) ->
-              Target.Add (x, y, r, inline_cut_dest cont)
-          | Target.Sub (x, y, r, cont) ->
-              Target.Sub (x, y, r, inline_cut_dest cont)  
-          | Target.Mul (x, y, r, cont) ->
-              Target.Mul (x, y, r, inline_cut_dest cont)
-          | Target.Div (x, y, r, cont) ->
-              Target.Div (x, y, r, inline_cut_dest cont)
-          | Target.Rem (x, y, r, cont) ->
-              Target.Rem (x, y, r, inline_cut_dest cont)
-          | Target.Ifz (v, s1, s2) ->
-              Target.Ifz (v, inline_cut_dest s1, inline_cut_dest s2)
+          | Target.Binop (op, x, y, r, cont) ->
+              Target.Binop (op, x, y, r, inline_cut_dest cont)
+          | Target.Unop (op, x, r, cont) ->
+              Target.Unop (op, x, r, inline_cut_dest cont)
+          | Target.If (v, s1, s2) ->
+              Target.If (v, inline_cut_dest s1, inline_cut_dest s2)
           | Target.Alloc (v, d, ty, cont) ->
               Target.Alloc (v, d, ty, inline_cut_dest cont)
           | Target.Fill (d, v, ty, cont) ->
@@ -1046,12 +967,9 @@ module Collapse = struct
             (* For now, just substitute a := x and hope s1's effects are captured *)
             let h = Sub.add a x Sub.empty in
             collapse_command ctx parity (Target.rename h s2))
-    | Target.Add (x, y, k, cont) -> FTm.Add (x, y, k, collapse_command ctx parity cont)
-    | Target.Sub (x, y, k, cont) -> FTm.Sub (x, y, k, collapse_command ctx parity cont)
-    | Target.Mul (x, y, k, cont) -> FTm.Mul (x, y, k, collapse_command ctx parity cont)
-    | Target.Div (x, y, k, cont) -> FTm.Div (x, y, k, collapse_command ctx parity cont)
-    | Target.Rem (x, y, k, cont) -> FTm.Rem (x, y, k, collapse_command ctx parity cont)
-    | Target.Ifz (v, s1, s2) -> FTm.Ifz (v, collapse_command ctx parity s1, collapse_command ctx parity s2)
+    | Target.Binop (op, x, y, k, cont) -> FTm.Binop (op, x, y, k, collapse_command ctx parity cont)
+    | Target.Unop (op, x, k, cont) -> FTm.Unop (op, x, k, collapse_command ctx parity cont)
+    | Target.If (v, s1, s2) -> FTm.If (v, collapse_command ctx parity s1, collapse_command ctx parity s2)
     | Target.Alloc (v, d, ty, cont) -> FTm.Alloc (v, d, focus_type ty, collapse_command ctx parity cont)
     | Target.Fill (d, v, ty, cont) -> FTm.Fill (d, v, focus_type ty, collapse_command ctx parity cont)
     | Target.Unfold (xi_vars, d, dec, xtor, cont) -> 

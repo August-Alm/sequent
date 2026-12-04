@@ -25,20 +25,14 @@ type ast_typ =
 type ast =
   (* () *)
     AST_Unit
-  (* n *)
-  | AST_Int of int64
-  (* t + u *)
-  | AST_Add of ast * ast
-  (* t - u *)
-  | AST_Sub of ast * ast
-  (* t * u *)
-  | AST_Mul of ast * ast
-  (* t / u *)
-  | AST_Div of ast * ast
-  (* t % u (remainder) *)
-  | AST_Rem of ast * ast
-  (* ifz(n) then t else u *)
-  | AST_Ifz of ast * ast * ast
+  (* n, true, false *)
+  | AST_Lit of Common.External.ext_value
+  (* t + u, t == u, t && u, ...: a builtin operator on two operands *)
+  | AST_Binop of Common.External.binop * ast * ast
+  (* not(t) *)
+  | AST_Unop of Common.External.unop * ast
+  (* if(c) then t else u *)
+  | AST_If of ast * ast * ast
   (* x *)
   | AST_Var of string
   (* t(u) *)
@@ -249,19 +243,14 @@ and typ_atom_to_string = function
 (* Convert term to string *)
 let rec ast_to_string (lvl: int) = function
     AST_Unit -> "()"
-  | AST_Int n -> Int64.to_string n
-  | AST_Add (t1, t2) ->
-    "(" ^ ast_to_string lvl t1 ^ " + " ^ ast_to_string lvl t2 ^ ")"
-  | AST_Sub (t1, t2) ->
-    "(" ^ ast_to_string lvl t1 ^ " - " ^ ast_to_string lvl t2 ^ ")"
-  | AST_Mul (t1, t2) ->
-    "(" ^ ast_to_string lvl t1 ^ " * " ^ ast_to_string lvl t2 ^ ")"
-  | AST_Div (t1, t2) ->
-    "(" ^ ast_to_string lvl t1 ^ " / " ^ ast_to_string lvl t2 ^ ")"
-  | AST_Rem (t1, t2) ->
-    "(" ^ ast_to_string lvl t1 ^ " % " ^ ast_to_string lvl t2 ^ ")"
-  | AST_Ifz (n, t, u) ->
-    "ifz(" ^ ast_to_string lvl n ^ ") then " ^ ast_to_string lvl t ^
+  | AST_Lit v -> Common.External.ext_value_to_string v
+  | AST_Binop (op, t1, t2) ->
+    "(" ^ ast_to_string lvl t1 ^ " " ^ Common.External.binop_to_string op ^ " " ^
+    ast_to_string lvl t2 ^ ")"
+  | AST_Unop (op, t) ->
+    Common.External.unop_to_string op ^ "(" ^ ast_to_string lvl t ^ ")"
+  | AST_If (c, t, u) ->
+    "if(" ^ ast_to_string lvl c ^ ") then " ^ ast_to_string lvl t ^
     " else " ^ ast_to_string lvl u
   | AST_Var x -> x
   | AST_App (t, u) ->
@@ -321,7 +310,7 @@ let rec ast_to_string (lvl: int) = function
     "finalize(" ^ ast_to_string lvl t ^ ")"
 
 and ast_app_to_string (lvl: int) = function
-    AST_Int _ | AST_Var _ | AST_Add _ | AST_Sub _ | AST_App _ | AST_Ins _ | AST_Xtor _
+    AST_Lit _ | AST_Var _ | AST_Binop _ | AST_Unop _ | AST_App _ | AST_Ins _ | AST_Xtor _
   | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ as t ->
       ast_to_string lvl t
   | t -> "(" ^ ast_to_string lvl t ^ ")"

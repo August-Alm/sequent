@@ -27,9 +27,12 @@ let keywords = [
   ("lin", KW_LIN);
   ("unr", KW_UNR);
   ("era", KW_ERA);
-  ("ifz", KW_IFZ);
+  ("if", KW_IF);
   ("then", KW_THEN);
   ("else", KW_ELSE);
+  ("true", KW_TRUE);
+  ("false", KW_FALSE);
+  ("not", KW_NOT);
   ("alloc", KW_ALLOC);
   ("fill", KW_FILL);
   ("update", KW_UPDATE);
@@ -70,7 +73,11 @@ let rec token lexbuf =
   | "[" -> LBRACK
   | "]" -> RBRACK
   | ":" -> COLON
+  | "==" -> EQEQ
   | "=" -> EQUAL
+  | "<" -> LESS
+  | "&&" -> AMPAMP
+  | "||" -> BARBAR
   | "+" -> PLUS
   | "*" -> STAR
   | "/" -> SLASH

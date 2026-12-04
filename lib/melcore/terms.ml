@@ -3,6 +3,7 @@
   description: Abstract syntax for the Melcore language.
 *)
 
+open Common.External
 open Common.Identifiers
 open Common.Uses
 open Types.MelcoreTypes
@@ -11,18 +12,12 @@ type var = Ident.t
 type sym = Path.t
 
 type term =
-  (* n *)
-    Int of int64
-  (* t + u *)
-  | Add of term * term
-  (* t - u *)
-  | Sub of term * term
-  (* t * u *)
-  | Mul of term * term
-  (* t / u *)
-  | Div of term * term
-  (* t % u *)
-  | Rem of term * term
+  (* n, true, false *)
+    Lit of ext_value
+  (* t + u, t == u, t && u, ...: a builtin operator on two operands *)
+  | Binop of binop * term * term
+  (* not(t) *)
+  | Unop of unop * term
   (* x *)
   | Var of var
   (* name; reference to top-level definition *)
@@ -47,8 +42,8 @@ type term =
   (* dtor{ai's}(ti's); type and term arguments;
     first path is type name, second path is dtor name *)
   | Dtor of sym * sym * (typ list) * (term list)
-  (* ifz t then u else v *)
-  | Ifz of term * term * term
+  (* if t then u else v *)
+  | If of term * term * term
   (* alloc{a}() *)
   | Alloc of typ
   (* fill(d)(t) *)
@@ -69,12 +64,9 @@ and branch =
 
 (* Typed terms: AST with type annotations *)
 type typed_term =
-    TypedInt of int64
-  | TypedAdd of typed_term * typed_term
-  | TypedSub of typed_term * typed_term
-  | TypedMul of typed_term * typed_term
-  | TypedDiv of typed_term * typed_term
-  | TypedRem of typed_term * typed_term
+    TypedLit of ext_value
+  | TypedBinop of binop * typed_term * typed_term
+  | TypedUnop of unop * typed_term
   | TypedVar of var * typ
   | TypedSym of sym * typ
   | TypedApp of typed_term * typed_term * typ
@@ -88,7 +80,7 @@ type typed_term =
   | TypedNew of typed_clause list * typ
   | TypedCtor of sym * sym * typ list * typed_term list * typ
   | TypedDtor of sym * sym * typ list * typed_term list * typ
-  | TypedIfz of typed_term * typed_term * typed_term * typ
+  | TypedIf of typed_term * typed_term * typed_term * typ
   (* Destination primitives *)
   | TypedAlloc of typ * typ  (* inner type, result type = lack(a)(dest(a)) *)
   | TypedFill of typed_term * typed_term * typ  (* d, t, unit *)
@@ -102,12 +94,9 @@ and typed_clause =
 
 let get_type (tm: typed_term) : typ =
   match tm with
-    TypedInt _ -> Ext Int
-  | TypedAdd (_, _) -> Ext Int
-  | TypedSub (_, _) -> Ext Int
-  | TypedMul (_, _) -> Ext Int
-  | TypedDiv (_, _) -> Ext Int
-  | TypedRem (_, _) -> Ext Int
+    TypedLit v -> Ext (type_of v)
+  | TypedBinop (op, _, _) -> let (_, _, result) = binop_type op in Ext result
+  | TypedUnop (op, _) -> Ext (snd (unop_type op))
   | TypedVar (_, ty) -> ty
   | TypedSym (_, ty) -> ty
   | TypedApp (_, _, ty) -> ty
@@ -119,7 +108,7 @@ let get_type (tm: typed_term) : typ =
   | TypedNew (_, ty) -> ty
   | TypedCtor (_, _, _, _, ty) -> ty
   | TypedDtor (_, _, _, _, ty) -> ty
-  | TypedIfz (_, _, _, ty) -> ty
+  | TypedIf (_, _, _, ty) -> ty
   | TypedAlloc (_, ty) -> ty
   | TypedFill (_, _, ty) -> ty
   | TypedUnfold (_, _, _, _, ty) -> ty
@@ -135,12 +124,9 @@ let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
     (xtor_name, ty_vars, tm_vars, go body)
   in
   match tm with
-    TypedInt n -> TypedInt n
-  | TypedAdd (t1, t2) -> TypedAdd (go t1, go t2)
-  | TypedSub (t1, t2) -> TypedSub (go t1, go t2)
-  | TypedMul (t1, t2) -> TypedMul (go t1, go t2)
-  | TypedDiv (t1, t2) -> TypedDiv (go t1, go t2)
-  | TypedRem (t1, t2) -> TypedRem (go t1, go t2)
+    TypedLit v -> TypedLit v
+  | TypedBinop (op, t1, t2) -> TypedBinop (op, go t1, go t2)
+  | TypedUnop (op, t) -> TypedUnop (op, go t)
   | TypedVar (x, ty) -> TypedVar (x, go_typ ty)
   | TypedSym (path, ty) -> TypedSym (path, go_typ ty)
   | TypedApp (f, arg, ty) -> TypedApp (go f, go arg, go_typ ty)
@@ -156,8 +142,8 @@ let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
       TypedCtor (d, c, List.map go_typ ty_args, List.map go args, go_typ ty)
   | TypedDtor (d, c, ty_args, args, ty) ->
       TypedDtor (d, c, List.map go_typ ty_args, List.map go args, go_typ ty)
-  | TypedIfz (cond, then_br, else_br, ty) ->
-      TypedIfz (go cond, go then_br, go else_br, go_typ ty)
+  | TypedIf (cond, then_br, else_br, ty) ->
+      TypedIf (go cond, go then_br, go else_br, go_typ ty)
   | TypedAlloc (a, ty) -> TypedAlloc (go_typ a, go_typ ty)
   | TypedFill (d, t, ty) -> TypedFill (go d, go t, go_typ ty)
   | TypedUnfold (dvars, d, (data, ctor, ty_args), body, ty) ->
@@ -183,12 +169,9 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
       (xtor_name, ty_vars, tm_vars, go body)
   in
   match tm with
-    TypedInt n -> TypedInt n
-  | TypedAdd (t1, t2) -> TypedAdd (go t1, go t2)
-  | TypedSub (t1, t2) -> TypedSub (go t1, go t2)
-  | TypedMul (t1, t2) -> TypedMul (go t1, go t2)
-  | TypedDiv (t1, t2) -> TypedDiv (go t1, go t2)
-  | TypedRem (t1, t2) -> TypedRem (go t1, go t2)
+    TypedLit v -> TypedLit v
+  | TypedBinop (op, t1, t2) -> TypedBinop (op, go t1, go t2)
+  | TypedUnop (op, t) -> TypedUnop (op, go t)
   | TypedVar (y, ty) -> 
       if Ident.equal x y then replacement else TypedVar (y, ty)
   | TypedSym (path, ty) -> TypedSym (path, ty)
@@ -210,8 +193,8 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
       TypedCtor (d, c, ty_args, List.map go args, ty)
   | TypedDtor (d, c, ty_args, args, ty) ->
       TypedDtor (d, c, ty_args, List.map go args, ty)
-  | TypedIfz (cond, then_br, else_br, ty) ->
-      TypedIfz (go cond, go then_br, go else_br, ty)
+  | TypedIf (cond, then_br, else_br, ty) ->
+      TypedIf (go cond, go then_br, go else_br, ty)
   | TypedAlloc (a, ty) -> TypedAlloc (a, ty)  (* no term variables to substitute *)
   | TypedFill (d, t, ty) -> TypedFill (go d, go t, ty)
   | TypedUnfold (dvars, d, ctor_info, body, ty) ->
@@ -229,7 +212,7 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
 (** Normalize a typed term:
     - Beta-reduce term applications to weak head normal form (WHNF)
     - Strongly reduce type instantiations (recurse under all binders)
-    - Inline let-bound values (lambdas, foralls, ints)
+    - Inline let-bound values (lambdas, foralls, literals)
     
     WHNF means we reduce until the head is not a redex, but don't reduce
     under term-level binders (lambdas). Type instantiations are reduced
@@ -276,7 +259,7 @@ let rec normalize (tm: typed_term) : typed_term =
   | TypedLet (x, t1, t2, ty) ->
       let t1' = normalize t1 in
       (match t1' with
-        TypedLam _ | TypedAll _ | TypedInt _ ->
+        TypedLam _ | TypedAll _ | TypedLit _ ->
           (* Inline value and continue normalizing *)
           let inlined = subst_term_in_typed_term x t1' t2 in
           normalize inlined
@@ -294,14 +277,11 @@ let rec normalize (tm: typed_term) : typed_term =
       TypedLam (x, a, normalize_types_only body, ty)
   
   (* Other forms: already in WHNF, but normalize subterms for type instantiations *)
-  | TypedInt _ -> tm
+  | TypedLit _ -> tm
   | TypedVar _ -> tm
   | TypedSym _ -> tm
-  | TypedAdd (t1, t2) -> TypedAdd (normalize t1, normalize t2)
-  | TypedSub (t1, t2) -> TypedSub (normalize t1, normalize t2)
-  | TypedMul (t1, t2) -> TypedMul (normalize t1, normalize t2)
-  | TypedDiv (t1, t2) -> TypedDiv (normalize t1, normalize t2)
-  | TypedRem (t1, t2) -> TypedRem (normalize t1, normalize t2)
+  | TypedBinop (op, t1, t2) -> TypedBinop (op, normalize t1, normalize t2)
+  | TypedUnop (op, t) -> TypedUnop (op, normalize t)
   | TypedMatch (scrut, branches, ty) ->
       TypedMatch (normalize scrut, List.map normalize_clause branches, ty)
   | TypedNew (branches, ty) ->
@@ -310,8 +290,8 @@ let rec normalize (tm: typed_term) : typed_term =
       TypedCtor (d, c, ty_args, List.map normalize args, ty)
   | TypedDtor (d, c, ty_args, args, ty) ->
       TypedDtor (d, c, ty_args, List.map normalize args, ty)
-  | TypedIfz (cond, then_br, else_br, ty) ->
-      TypedIfz (normalize cond, normalize then_br, normalize else_br, ty)
+  | TypedIf (cond, then_br, else_br, ty) ->
+      TypedIf (normalize cond, normalize then_br, normalize else_br, ty)
   | TypedAlloc (a, ty) -> TypedAlloc (a, ty)
   | TypedFill (d, t, ty) -> TypedFill (normalize d, normalize t, ty)
   | TypedUnfold (dvars, d, ctor_info, body, ty) ->
@@ -343,16 +323,10 @@ and normalize_types_only (tm: typed_term) : typed_term =
       TypedApp (normalize_types_only f, normalize_types_only arg, ty)
   | TypedLet (x, t1, t2, ty) ->
       TypedLet (x, normalize_types_only t1, normalize_types_only t2, ty)
-  | TypedAdd (t1, t2) ->
-      TypedAdd (normalize_types_only t1, normalize_types_only t2)
-  | TypedSub (t1, t2) ->
-      TypedSub (normalize_types_only t1, normalize_types_only t2)
-  | TypedMul (t1, t2) ->
-      TypedMul (normalize_types_only t1, normalize_types_only t2)
-  | TypedDiv (t1, t2) ->
-      TypedDiv (normalize_types_only t1, normalize_types_only t2)
-  | TypedRem (t1, t2) ->
-      TypedRem (normalize_types_only t1, normalize_types_only t2)
+  | TypedBinop (op, t1, t2) ->
+      TypedBinop (op, normalize_types_only t1, normalize_types_only t2)
+  | TypedUnop (op, t) ->
+      TypedUnop (op, normalize_types_only t)
   | TypedMatch (scrut, branches, ty) ->
       TypedMatch (normalize_types_only scrut, 
         List.map (fun (x, tv, tm, b) -> (x, tv, tm, normalize_types_only b)) branches, ty)
@@ -362,10 +336,10 @@ and normalize_types_only (tm: typed_term) : typed_term =
       TypedCtor (d, c, ty_args, List.map normalize_types_only args, ty)
   | TypedDtor (d, c, ty_args, args, ty) ->
       TypedDtor (d, c, ty_args, List.map normalize_types_only args, ty)
-  | TypedIfz (cond, then_br, else_br, ty) ->
-      TypedIfz (normalize_types_only cond, normalize_types_only then_br, 
+  | TypedIf (cond, then_br, else_br, ty) ->
+      TypedIf (normalize_types_only cond, normalize_types_only then_br, 
         normalize_types_only else_br, ty)
-  | TypedInt _ | TypedVar _ | TypedSym _ -> tm
+  | TypedLit _ | TypedVar _ | TypedSym _ -> tm
   | TypedAlloc (a, ty) -> TypedAlloc (a, ty)
   | TypedFill (d, t, ty) ->
       TypedFill (normalize_types_only d, normalize_types_only t, ty)
@@ -425,13 +399,10 @@ let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   let branch (xtor, ty_vars, tm_vars, body) =
     (path xtor, List.map var ty_vars, List.map var tm_vars, go body) in
   match tm with
-    Int _ -> tm
+    Lit _ -> tm
   | Var x -> Var (var x)
-  | Add (t, u) -> Add (go t, go u)
-  | Sub (t, u) -> Sub (go t, go u)
-  | Mul (t, u) -> Mul (go t, go u)
-  | Div (t, u) -> Div (go t, go u)
-  | Rem (t, u) -> Rem (go t, go u)
+  | Binop (op, t, u) -> Binop (op, go t, go u)
+  | Unop (op, t) -> Unop (op, go t)
   | Sym p -> Sym (path p)
   | App (t, u) -> App (go t, go u)
   | Ins (t, a) -> Ins (go t, ty a)
@@ -444,7 +415,7 @@ let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
       Ctor (path d, path c, List.map ty tys, List.map go args)
   | Dtor (d, c, tys, args) ->
       Dtor (path d, path c, List.map ty tys, List.map go args)
-  | Ifz (t, u, v) -> Ifz (go t, go u, go v)
+  | If (t, u, v) -> If (go t, go u, go v)
   | Alloc a -> Alloc (ty a)
   | Fill (t, u) -> Fill (go t, go u)
   | Unfold (vars, t, (d, c, tys), body) ->
@@ -460,12 +431,9 @@ let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
   let clause (xtor, ty_vars, tm_vars, body) =
     (path xtor, List.map var ty_vars, List.map var tm_vars, go body) in
   match tm with
-    TypedInt _ -> tm
-  | TypedAdd (t, u) -> TypedAdd (go t, go u)
-  | TypedSub (t, u) -> TypedSub (go t, go u)
-  | TypedMul (t, u) -> TypedMul (go t, go u)
-  | TypedDiv (t, u) -> TypedDiv (go t, go u)
-  | TypedRem (t, u) -> TypedRem (go t, go u)
+    TypedLit _ -> tm
+  | TypedBinop (op, t, u) -> TypedBinop (op, go t, go u)
+  | TypedUnop (op, t) -> TypedUnop (op, go t)
   | TypedVar (x, a) -> TypedVar (var x, ty a)
   | TypedSym (p, a) -> TypedSym (path p, ty a)
   | TypedApp (t, u, a) -> TypedApp (go t, go u, ty a)
@@ -480,7 +448,7 @@ let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
       TypedCtor (path d, path c, List.map ty tys, List.map go args, ty a)
   | TypedDtor (d, c, tys, args, a) ->
       TypedDtor (path d, path c, List.map ty tys, List.map go args, ty a)
-  | TypedIfz (t, u, v, a) -> TypedIfz (go t, go u, go v, ty a)
+  | TypedIf (t, u, v, a) -> TypedIf (go t, go u, go v, ty a)
   | TypedAlloc (a, b) -> TypedAlloc (ty a, ty b)
   | TypedFill (t, u, a) -> TypedFill (go t, go u, ty a)
   | TypedUnfold (vars, t, (d, c, tys), body, a) ->
@@ -774,9 +742,8 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
   let captured ty uses = Use.mul (usage_of ctx sbs ty) uses in
   match tm with
     TypedVar (y, _) -> if Ident.equal x y then Lin else Era
-  | TypedInt _ | TypedSym _ | TypedAlloc _ -> Era
-  | TypedAdd (t, u) | TypedSub (t, u) | TypedMul (t, u) | TypedDiv (t, u)
-  | TypedRem (t, u) | TypedFill (t, u, _) | TypedCompose (t, u, _) ->
+  | TypedLit _ | TypedSym _ | TypedAlloc _ -> Era
+  | TypedBinop (_, t, u) | TypedFill (t, u, _) | TypedCompose (t, u, _) ->
       sum [t; u]
   | TypedApp _ ->
       let rec spine t = match t with
@@ -790,7 +757,7 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
       (* Arguments are evaluated once, also by a partial application: the
         function type it gets says whether it holds a linear value *)
       Use.add (go head) arg_uses
-  | TypedIns (t, _, _, _) | TypedFinalize (t, _) -> go t
+  | TypedIns (t, _, _, _) | TypedFinalize (t, _) | TypedUnop (_, t) -> go t
   | TypedAll (_, t, ty) -> captured ty (go t)
   | TypedLam (y, _, body, ty) -> captured ty (under [y] body)
   | TypedLet (y, rhs, body, _) -> Use.add (go rhs) (under [y] body)
@@ -798,7 +765,7 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
       Use.add (go scrut) (alternatives clauses)
   | TypedNew (clauses, ty) -> captured ty (alternatives clauses)
   | TypedCtor (_, _, _, args, _) | TypedDtor (_, _, _, args, _) -> sum args
-  | TypedIfz (cond, thn, els, _) ->
+  | TypedIf (cond, thn, els, _) ->
       Use.add (go cond) (Use.join (go thn) (go els))
   | TypedUnfold (dvars, d, _, body, _) -> Use.add (go d) (under dvars body)
   | TypedUpdate (t, dvar, u, _) -> Use.add (go t) (under [dvar] u)
@@ -993,38 +960,24 @@ let resolve_names (sbs: subst) (names: var list) (tm: typed_term)
 let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
     : (typed_term * typ * subst, check_error) result =
   match tm with
-    Int n -> Ok (TypedInt n, Ext Int, sbs)
+    Lit v -> Ok (TypedLit v, Ext (type_of v), sbs)
 
-  | Add (t, u) ->
-      let* (t', _, sbs) = check ctx sbs t (Ext Int) in
-      let* (u', _, sbs) = check ctx sbs u (Ext Int) in
-      Ok (TypedAdd (t', u'), Ext Int, sbs)
+  | Binop (op, t, u) ->
+      let (left, right, result) = binop_type op in
+      let* (t', _, sbs) = check ctx sbs t (Ext left) in
+      let* (u', _, sbs) = check ctx sbs u (Ext right) in
+      Ok (TypedBinop (op, t', u'), Ext result, sbs)
 
-  | Sub (t, u) ->
-      let* (t', _, sbs) = check ctx sbs t (Ext Int) in
-      let* (u', _, sbs) = check ctx sbs u (Ext Int) in
-      Ok (TypedSub (t', u'), Ext Int, sbs)
+  | Unop (op, t) ->
+      let (operand, result) = unop_type op in
+      let* (t', _, sbs) = check ctx sbs t (Ext operand) in
+      Ok (TypedUnop (op, t'), Ext result, sbs)
 
-  | Mul (t, u) ->
-      let* (t', _, sbs) = check ctx sbs t (Ext Int) in
-      let* (u', _, sbs) = check ctx sbs u (Ext Int) in
-      Ok (TypedMul (t', u'), Ext Int, sbs)
-
-  | Div (t, u) ->
-      let* (t', _, sbs) = check ctx sbs t (Ext Int) in
-      let* (u', _, sbs) = check ctx sbs u (Ext Int) in
-      Ok (TypedDiv (t', u'), Ext Int, sbs)
-
-  | Rem (t, u) ->
-      let* (t', _, sbs) = check ctx sbs t (Ext Int) in
-      let* (u', _, sbs) = check ctx sbs u (Ext Int) in
-      Ok (TypedRem (t', u'), Ext Int, sbs)
-
-  | Ifz (cond, then_branch, else_branch) ->
-      let* (cond', _, sbs) = check ctx sbs cond (Ext Int) in
+  | If (cond, then_branch, else_branch) ->
+      let* (cond', _, sbs) = check ctx sbs cond (Ext Bool) in
       let* (then', then_ty, sbs) = infer ctx sbs then_branch in
       let* (else', _, sbs) = check ctx sbs else_branch then_ty in
-      Ok (TypedIfz (cond', then', else', then_ty), then_ty, sbs)
+      Ok (TypedIf (cond', then', else', then_ty), then_ty, sbs)
 
   | Var x ->
       let* ty = lookup_var_typ ctx x in
@@ -1323,11 +1276,11 @@ and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
       let* () = check_usage ctx sbs body' [(x, rhs_ty)] in
       Ok (TypedLet (x, rhs', body', expected), expected, sbs)
 
-  | Ifz (cond, then_branch, else_branch) ->
-      let* (cond', _, sbs) = check ctx sbs cond (Ext Int) in
+  | If (cond, then_branch, else_branch) ->
+      let* (cond', _, sbs) = check ctx sbs cond (Ext Bool) in
       let* (then', _, sbs) = check ctx sbs then_branch expected in
       let* (else', _, sbs) = check ctx sbs else_branch expected in
-      Ok (TypedIfz (cond', then', else', expected), expected, sbs)
+      Ok (TypedIf (cond', then', else', expected), expected, sbs)
 
   | Unfold (dvars, d, ctor, body) ->
       let* (d', bindings, sbs) = infer_unfold ctx sbs dvars d ctor in

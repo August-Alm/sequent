@@ -13,7 +13,7 @@ type token =
   | KW_WHERE
   | KW_END
   | KW_TYPE
-  | KW_IFZ
+  | KW_IF
   | KW_THEN
   | KW_ELSE
   (* Delimiters *)
@@ -54,7 +54,7 @@ let string_of_token = function
   | KW_WHERE -> "where"
   | KW_END -> "end"
   | KW_TYPE -> "type"
-  | KW_IFZ -> "ifz"
+  | KW_IF -> "if"
   | KW_THEN -> "then"
   | KW_ELSE -> "else"
   | LPAREN -> "("

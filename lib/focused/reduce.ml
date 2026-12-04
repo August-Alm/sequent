@@ -69,18 +69,12 @@ let subst_var (old_v: var) (new_v: var) (cmd: command) : command =
         let branch' = if Ident.equal d old_v then branch else go branch in
         let cont' = if Ident.equal k old_v then cont else go cont in
         NewDest (k, d, ty, branch', cont')
-    | Add (x, y, r, body) ->
-        Add (sv x, sv y, r, if Ident.equal r old_v then body else go body)
-    | Sub (x, y, r, body) ->
-        Sub (sv x, sv y, r, if Ident.equal r old_v then body else go body)
-    | Mul (x, y, r, body) ->
-        Mul (sv x, sv y, r, if Ident.equal r old_v then body else go body)
-    | Div (x, y, r, body) ->
-        Div (sv x, sv y, r, if Ident.equal r old_v then body else go body)
-    | Rem (x, y, r, body) ->
-        Rem (sv x, sv y, r, if Ident.equal r old_v then body else go body)
-    | Ifz (v, then_cmd, else_cmd) ->
-        Ifz (sv v, go then_cmd, go else_cmd)
+    | Binop (op, x, y, r, body) ->
+        Binop (op, sv x, sv y, r, if Ident.equal r old_v then body else go body)
+    | Unop (op, x, r, body) ->
+        Unop (op, sv x, r, if Ident.equal r old_v then body else go body)
+    | If (v, then_cmd, else_cmd) ->
+        If (sv v, go then_cmd, go else_cmd)
     | Alloc (v, d, ty, body) ->
         let shadowed = Ident.equal v old_v || Ident.equal d old_v in
         Alloc (v, d, ty, if shadowed then body else go body)
@@ -132,17 +126,11 @@ let rec count_uses (v: var) (cmd: command) : int =
       count_uses v branch + count_uses v cont
   | NewDest (_, _, _, branch, cont) ->
       count_uses v branch + count_uses v cont
-  | Add (x, y, _, body) ->
+  | Binop (_, x, y, _, body) ->
       cv x + cv y + count_uses v body
-  | Sub (x, y, _, body) ->
-      cv x + cv y + count_uses v body
-  | Mul (x, y, _, body) ->
-      cv x + cv y + count_uses v body
-  | Div (x, y, _, body) ->
-      cv x + cv y + count_uses v body
-  | Rem (x, y, _, body) ->
-      cv x + cv y + count_uses v body
-  | Ifz (x, then_cmd, else_cmd) ->
+  | Unop (_, x, _, body) ->
+      cv x + count_uses v body
+  | If (x, then_cmd, else_cmd) ->
       cv x + count_uses v then_cmd + count_uses v else_cmd
   | Alloc (_, _, _, body) ->
       count_uses v body
@@ -193,18 +181,12 @@ let rec replace_all_switches_with_args (v: var) (xtor: sym) (ctor_args: var list
       NewInt (k, x, go branch, go cont)
   | NewDest (k, d, ty, branch, cont) ->
       NewDest (k, d, ty, go branch, go cont)
-  | Add (x, y, r, body) ->
-      Add (x, y, r, go body)
-  | Sub (x, y, r, body) ->
-      Sub (x, y, r, go body)
-  | Mul (x, y, r, body) ->
-      Mul (x, y, r, go body)
-  | Div (x, y, r, body) ->
-      Div (x, y, r, go body)
-  | Rem (x, y, r, body) ->
-      Rem (x, y, r, go body)
-  | Ifz (x, then_cmd, else_cmd) ->
-      Ifz (x, go then_cmd, go else_cmd)
+  | Binop (op, x, y, r, body) ->
+      Binop (op, x, y, r, go body)
+  | Unop (op, x, r, body) ->
+      Unop (op, x, r, go body)
+  | If (x, then_cmd, else_cmd) ->
+      If (x, go then_cmd, go else_cmd)
   | Alloc (v, d, ty, body) ->
       Alloc (v, d, ty, go body)
   | Fill (d, v, ty, body) ->
@@ -243,18 +225,12 @@ let rec replace_all_invokes (k: var) (xtor: sym) (replacement_fn: var list -> co
       NewInt (k', x, go branch, go cont)
   | NewDest (k', d, ty, branch, cont) ->
       NewDest (k', d, ty, go branch, go cont)
-  | Add (x, y, r, body) ->
-      Add (x, y, r, go body)
-  | Sub (x, y, r, body) ->
-      Sub (x, y, r, go body)
-  | Mul (x, y, r, body) ->
-      Mul (x, y, r, go body)
-  | Div (x, y, r, body) ->
-      Div (x, y, r, go body)
-  | Rem (x, y, r, body) ->
-      Rem (x, y, r, go body)
-  | Ifz (x, then_cmd, else_cmd) ->
-      Ifz (x, go then_cmd, go else_cmd)
+  | Binop (op, x, y, r, body) ->
+      Binop (op, x, y, r, go body)
+  | Unop (op, x, r, body) ->
+      Unop (op, x, r, go body)
+  | If (x, then_cmd, else_cmd) ->
+      If (x, go then_cmd, go else_cmd)
   | Alloc (v, d, ty, body) ->
       Alloc (v, d, ty, go body)
   | Fill (d, v, ty, body) ->
@@ -330,27 +306,15 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
         (match find_and_replace_axiom k replacement_fn cont with
           Found cont' -> Found (NewDest (k', d, ty, branch, cont'))
         | other -> other)
-  | Add (x, y, r, body) ->
+  | Binop (op, x, y, r, body) ->
       (match find_and_replace_axiom k replacement_fn body with
-        Found body' -> Found (Add (x, y, r, body'))
+        Found body' -> Found (Binop (op, x, y, r, body'))
       | other -> other)
-  | Sub (x, y, r, body) ->
+  | Unop (op, x, r, body) ->
       (match find_and_replace_axiom k replacement_fn body with
-        Found body' -> Found (Sub (x, y, r, body'))
+        Found body' -> Found (Unop (op, x, r, body'))
       | other -> other)
-  | Mul (x, y, r, body) ->
-      (match find_and_replace_axiom k replacement_fn body with
-        Found body' -> Found (Mul (x, y, r, body'))
-      | other -> other)
-  | Div (x, y, r, body) ->
-      (match find_and_replace_axiom k replacement_fn body with
-        Found body' -> Found (Div (x, y, r, body'))
-      | other -> other)
-  | Rem (x, y, r, body) ->
-      (match find_and_replace_axiom k replacement_fn body with
-        Found body' -> Found (Rem (x, y, r, body'))
-      | other -> other)
-  | Ifz (v, then_cmd, else_cmd) ->
+  | If (v, then_cmd, else_cmd) ->
       (* k might be in both branches - that's OK if at most one use per branch *)
       let in_then = count_uses k then_cmd in
       let in_else = count_uses k else_cmd in
@@ -362,19 +326,19 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
       else if in_then > 0 && in_else > 0 then
         (match find_and_replace_axiom k replacement_fn then_cmd,
                find_and_replace_axiom k replacement_fn else_cmd with
-          Found then', Found else' -> Found (Ifz (v, then', else'))
-        | Found then', NotFound -> Found (Ifz (v, then', else_cmd))
-        | NotFound, Found else' -> Found (Ifz (v, then_cmd, else'))
+          Found then', Found else' -> Found (If (v, then', else'))
+        | Found then', NotFound -> Found (If (v, then', else_cmd))
+        | NotFound, Found else' -> Found (If (v, then_cmd, else'))
         | NotFound, NotFound -> NotFound
         | _ -> MultipleUses)
       (* Use in only one branch *)
       else if in_then > 0 then
         (match find_and_replace_axiom k replacement_fn then_cmd with
-          Found then' -> Found (Ifz (v, then', else_cmd))
+          Found then' -> Found (If (v, then', else_cmd))
         | other -> other)
       else
         (match find_and_replace_axiom k replacement_fn else_cmd with
-          Found else' -> Found (Ifz (v, then_cmd, else'))
+          Found else' -> Found (If (v, then_cmd, else'))
         | other -> other)
   | Alloc (v, d, ty, body) ->
       (match find_and_replace_axiom k replacement_fn body with
@@ -472,44 +436,29 @@ let rec find_and_replace_invoke (k: var) (cmd: command)
           Found (x, a, rebuild) ->
             Found (x, a, fun r -> NewDest (k', d, ty, branch, rebuild r))
         | other -> other)
-  | Add (x, y, r, body) ->
+  | Binop (op, x, y, r, body) ->
       (match find_and_replace_invoke k body with
         Found (xtor, a, rebuild) ->
-          Found (xtor, a, fun rep -> Add (x, y, r, rebuild rep))
+          Found (xtor, a, fun rep -> Binop (op, x, y, r, rebuild rep))
       | other -> other)
-  | Sub (x, y, r, body) ->
+  | Unop (op, x, r, body) ->
       (match find_and_replace_invoke k body with
         Found (xtor, a, rebuild) ->
-          Found (xtor, a, fun rep -> Sub (x, y, r, rebuild rep))
+          Found (xtor, a, fun rep -> Unop (op, x, r, rebuild rep))
       | other -> other)
-  | Mul (x, y, r, body) ->
-      (match find_and_replace_invoke k body with
-        Found (xtor, a, rebuild) ->
-          Found (xtor, a, fun rep -> Mul (x, y, r, rebuild rep))
-      | other -> other)
-  | Div (x, y, r, body) ->
-      (match find_and_replace_invoke k body with
-        Found (xtor, a, rebuild) ->
-          Found (xtor, a, fun rep -> Div (x, y, r, rebuild rep))
-      | other -> other)
-  | Rem (x, y, r, body) ->
-      (match find_and_replace_invoke k body with
-        Found (xtor, a, rebuild) ->
-          Found (xtor, a, fun rep -> Rem (x, y, r, rebuild rep))
-      | other -> other)
-  | Ifz (v, then_cmd, else_cmd) ->
+  | If (v, then_cmd, else_cmd) ->
       let in_then = count_uses k then_cmd in
       let in_else = count_uses k else_cmd in
       if in_then > 0 && in_else > 0 then MultipleUses
       else if in_then > 0 then
         (match find_and_replace_invoke k then_cmd with
           Found (x, a, rebuild) ->
-            Found (x, a, fun r -> Ifz (v, rebuild r, else_cmd))
+            Found (x, a, fun r -> If (v, rebuild r, else_cmd))
         | other -> other)
       else
         (match find_and_replace_invoke k else_cmd with
           Found (x, a, rebuild) ->
-            Found (x, a, fun r -> Ifz (v, then_cmd, rebuild r))
+            Found (x, a, fun r -> If (v, then_cmd, rebuild r))
         | other -> other)
   | Alloc (v, d, ty, body) ->
       (match find_and_replace_invoke k body with
@@ -646,18 +595,12 @@ let rec reduce_cmd (cmd: command) : command =
       AxiomDest (ty, v, k)
   | Lit (n, v, body) ->
       Lit (n, v, reduce_cmd body)
-  | Add (x, y, r, body) ->
-      Add (x, y, r, reduce_cmd body)
-  | Sub (x, y, r, body) ->
-      Sub (x, y, r, reduce_cmd body)
-  | Mul (x, y, r, body) ->
-      Mul (x, y, r, reduce_cmd body)
-  | Div (x, y, r, body) ->
-      Div (x, y, r, reduce_cmd body)
-  | Rem (x, y, r, body) ->
-      Rem (x, y, r, reduce_cmd body)
-  | Ifz (v, then_cmd, else_cmd) ->
-      Ifz (v, reduce_cmd then_cmd, reduce_cmd else_cmd)
+  | Binop (op, x, y, r, body) ->
+      Binop (op, x, y, r, reduce_cmd body)
+  | Unop (op, x, r, body) ->
+      Unop (op, x, r, reduce_cmd body)
+  | If (v, then_cmd, else_cmd) ->
+      If (v, reduce_cmd then_cmd, reduce_cmd else_cmd)
   | Alloc (v, d, ty, body) ->
       Alloc (v, d, ty, reduce_cmd body)
   | Fill (d, v, ty, body) ->

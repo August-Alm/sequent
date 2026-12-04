@@ -74,6 +74,9 @@ type instruction =
   | MUL of Register.t * Register.t * Register.t
   | SDIV of Register.t * Register.t * Register.t
   | MSUB of Register.t * Register.t * Register.t * Register.t
+  | AND of Register.t * Register.t * Register.t
+  | ORR of Register.t * Register.t * Register.t
+  | EORI of Register.t * Register.t * int
   | B of string
   | BR of Register.t
   | ADR of Register.t * string
@@ -83,6 +86,10 @@ type instruction =
   | STR of Register.t * Register.t * int
   | CMPR of Register.t * Register.t
   | CMPI of Register.t * int
+  (* 1 if the last comparison found its operands equal, else 0 *)
+  | CSETEQ of Register.t
+  (* 1 if the last comparison found the first operand less, else 0 *)
+  | CSETLT of Register.t
   | BEQ of string
   | BLT of string
   | LAB of string
@@ -119,6 +126,9 @@ module Code = struct
     | MUL (rd, rn, rm) -> Printf.sprintf "MUL %s, %s, %s" (x rd) (x rn) (x rm)
     | SDIV (rd, rn, rm) -> Printf.sprintf "SDIV %s, %s, %s" (x rd) (x rn) (x rm)
     | MSUB (rd, rn, rm1, rm2) -> Printf.sprintf "MSUB %s, %s, %s, %s" (x rd) (x rn) (x rm1) (x rm2)
+    | AND (rd, rn, rm) -> Printf.sprintf "AND %s, %s, %s" (x rd) (x rn) (x rm)
+    | ORR (rd, rn, rm) -> Printf.sprintf "ORR %s, %s, %s" (x rd) (x rn) (x rm)
+    | EORI (rd, rn, imm) -> Printf.sprintf "EOR %s, %s, %d" (x rd) (x rn) imm
     | B label -> Printf.sprintf "B %s" label
     | BR reg -> Printf.sprintf "BR %s" (x reg)
     | ADR (reg, label) -> Printf.sprintf "ADR %s, %s" (x reg) label
@@ -128,6 +138,8 @@ module Code = struct
     | STR (rt, rn, offset) -> Printf.sprintf "STR %s, [%s, %d]" (x rt) (x rn) offset
     | CMPR (rn, rm) -> Printf.sprintf "CMP %s, %s" (x rn) (x rm)
     | CMPI (rn, imm) -> Printf.sprintf "CMP %s, %d" (x rn) imm
+    | CSETEQ rd -> Printf.sprintf "CSET %s, EQ" (x rd)
+    | CSETLT rd -> Printf.sprintf "CSET %s, LT" (x rd)
     | BEQ label -> Printf.sprintf "BEQ %s" label
     | BLT label -> Printf.sprintf "BLT %s" label
     | LAB label -> Printf.sprintf "\n%s:" label

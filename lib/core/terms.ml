@@ -17,12 +17,12 @@ type command =
     Cut of typ * term * term
   (* Call a defined function with type and term args *)
   | Call of sym * typ list * term list
-  | Add of term * term * term
-  | Sub of term * term * term
-  | Mul of term * term * term
-  | Div of term * term * term
-  | Rem of term * term * term
-  | Ifz of term * command * command
+  (* op(m, n, k): the result of the builtin operator goes to k *)
+  | Binop of Common.External.binop * term * term * term
+  (* op(m, k) *)
+  | Unop of Common.External.unop * term * term
+  (* The first command if the int is not 0, else the second *)
+  | If of term * command * command
   (* Destination primitives *)
 
     (* let (v, d) = alloc{T}; s
@@ -121,8 +121,8 @@ type check_error =
   | CallTypeArityMismatch of { defn: Path.t; expected: int; got: int }
   | CallTermArityMismatch of { defn: Path.t; expected: int; got: int }
   | CallArgTypeMismatch of { defn: Path.t; index: int; expected: chiral_typ; got: chiral_typ }
-  | AddTypeMismatch of { arg1: chiral_typ; arg2: chiral_typ; result: chiral_typ }
-  | IfzConditionNotInt of chiral_typ
+  | OperatorTypeMismatch of { args: chiral_typ list; result: chiral_typ }
+  | IfConditionNotInt of chiral_typ
   | ExpectedSignature of typ
 
 type 'a check_result = ('a, check_error) result
@@ -274,13 +274,11 @@ let rec refine_cmd_types (subst: typ Ident.tbl) (cmd: command) : command =
     Cut (ty, t1, t2) -> Cut (refine_typ ty, refine_term t1, refine_term t2)
   | Call (path, type_args, term_args) ->
       Call (path, List.map refine_typ type_args, List.map refine_term term_args)
-  | Add (t1, t2, t3) -> Add (refine_term t1, refine_term t2, refine_term t3)
-  | Sub (t1, t2, t3) -> Sub (refine_term t1, refine_term t2, refine_term t3)
-  | Mul (t1, t2, t3) -> Mul (refine_term t1, refine_term t2, refine_term t3)
-  | Div (t1, t2, t3) -> Div (refine_term t1, refine_term t2, refine_term t3)
-  | Rem (t1, t2, t3) -> Rem (refine_term t1, refine_term t2, refine_term t3)
-  | Ifz (t, c1, c2) ->
-      Ifz (refine_term t, refine_cmd_types subst c1, refine_cmd_types subst c2)
+  | Binop (op, t1, t2, t3) ->
+      Binop (op, refine_term t1, refine_term t2, refine_term t3)
+  | Unop (op, t1, t2) -> Unop (op, refine_term t1, refine_term t2)
+  | If (t, c1, c2) ->
+      If (refine_term t, refine_cmd_types subst c1, refine_cmd_types subst c2)
   | Alloc (v, d, ty, body) ->
       Alloc (v, d, refine_typ ty, refine_cmd_types subst body)
   | Fill (d, v, ty, body) ->
@@ -572,13 +570,12 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
         let* _ = check_call_args ctx path inst_params term_args
           (fun c tm -> infer_typ c subs tm) subs in
         Ok ()
-  | Add (t1, t2, t3) | Sub (t1, t2, t3) | Mul (t1, t2, t3) | Div (t1, t2, t3)
-  | Rem (t1, t2, t3) ->
+  | Binop (_, t1, t2, t3) ->
       let* (t1_ct, subs') = infer_typ ctx subs t1 in
       let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
       let* (t3_ct, subs''') = infer_typ ctx subs'' t3 in
       let mismatch =
-        AddTypeMismatch { arg1 = t1_ct; arg2 = t2_ct; result = t3_ct } in
+        OperatorTypeMismatch { args = [t1_ct; t2_ct]; result = t3_ct } in
       (match unify (strip_chirality t1_ct) (Ext Int) subs''' with
         None -> Error mismatch
       | Some subs4 ->
@@ -587,10 +584,17 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
                  t1_ct, t2_ct, t3_ct with
             Some _, Prd (Ext Int), Prd (Ext Int), Cns (Ext Int) -> Ok ()
           | _ -> Error mismatch))
-  | Ifz (t, cmd1, cmd2) ->
+  | Unop (_, t1, t2) ->
+      let* (t1_ct, subs') = infer_typ ctx subs t1 in
+      let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
+      (* An int producer and a consumer of the int result *)
+      (match unify (strip_chirality t1_ct) (Ext Int) subs'', t1_ct, t2_ct with
+        Some _, Prd (Ext Int), Cns (Ext Int) -> Ok ()
+      | _ -> Error (OperatorTypeMismatch { args = [t1_ct]; result = t2_ct }))
+  | If (t, cmd1, cmd2) ->
       let* (t_ct, subs') = infer_typ ctx subs t in
       (match unify (strip_chirality t_ct) (Ext Int) subs' with
-        None -> Error (IfzConditionNotInt t_ct)
+        None -> Error (IfConditionNotInt t_ct)
       | Some subs'' ->
           let* _ = expect_prd t_ct in
           let* _ = check_command ctx subs'' cmd1 in

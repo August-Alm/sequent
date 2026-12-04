@@ -176,25 +176,14 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       ind ^ "let " ^ pp_var v ^ " = " ^ Int64.to_string n_ ^ ";\n" ^
       pp_cmd ~cfg n body
 
-  (* add(x, y) { r ⇒ body } *)
-  | Add (x, y, r, body) ->
-      ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " + " ^ pp_var y ^ ";\n" ^
+  (* op(x, y) { r ⇒ body } *)
+  | Binop (op, x, y, r, body) ->
+      ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " " ^ binop_to_string op ^ " " ^
+      pp_var y ^ ";\n" ^
       pp_cmd ~cfg n body
-  (* sub(x, y) { r ⇒ body } *)
-  | Sub (x, y, r, body) ->
-      ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " - " ^ pp_var y ^ ";\n" ^
-      pp_cmd ~cfg n body
-  (* mul(x, y) { r ⇒ body } *)
-  | Mul (x, y, r, body) ->
-      ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " * " ^ pp_var y ^ ";\n" ^
-      pp_cmd ~cfg n body
-  (* div(x, y) { r ⇒ body } *)
-  | Div (x, y, r, body) ->
-      ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " / " ^ pp_var y ^ ";\n" ^
-      pp_cmd ~cfg n body
-  (* rem(x, y) { r ⇒ body } *)
-  | Rem (x, y, r, body) ->
-      ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " % " ^ pp_var y ^ ";\n" ^
+  (* op(x) { r ⇒ body } *)
+  | Unop (op, x, r, body) ->
+      ind ^ "let " ^ pp_var r ^ " = " ^ unop_to_string op ^ "(" ^ pp_var x ^ ");\n" ^
       pp_cmd ~cfg n body
   (* new k = { v ⇒ branch }; cont *)
   | NewInt (k, v, branch, cont) ->
@@ -215,9 +204,9 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       ind ^ "};\n" ^
       pp_cmd ~cfg n cont
 
-  (* ifz v { then } { else } *)
-  | Ifz (v, then_cmd, else_cmd) ->
-      ind ^ "ifz " ^ pp_var v ^ " {\n" ^
+  (* if v { then } { else } *)
+  | If (v, then_cmd, else_cmd) ->
+      ind ^ "if " ^ pp_var v ^ " {\n" ^
       pp_cmd ~cfg (n + cfg.indent_size) then_cmd ^ "\n" ^
       ind ^ "} else {\n" ^
       pp_cmd ~cfg (n + cfg.indent_size) else_cmd ^ "\n" ^

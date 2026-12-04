@@ -4,7 +4,7 @@ code pair: type -> type -> type where
   }
 
 let fib(n: int): pair(int)(int) =
-  ifz(n) then
+  if(n == 0) then
     new pair(int)(int) { fst => 0; snd => 1 }
   else
     let ab = fib(n / 2) in
@@ -12,7 +12,7 @@ let fib(n: int): pair(int)(int) =
     let b = snd{int}{int}(ab) in
     let c = a * (b * 2 - a) in
     let d = a * a + b * b in
-    ifz(n % 2) then
+    if(n % 2 == 0) then
       new pair(int)(int) { fst => c; snd => d }
     else
       new pair(int)(int) { fst => d; snd => c + d }

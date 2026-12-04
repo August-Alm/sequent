@@ -38,7 +38,7 @@ type checked_branch =
     - CSubstitute: substitute [mapping]; body
     - CJump: jump label(args)
     - CAxiom: <v | k>
-    - CLit, CNewInt, CAdd, CSub, CIfz: primitive operations
+    - CLit, CNewInt, CBinop, CUnop, CIf: primitive operations
     - CRet, CEnd: terminals *)
 and checked_command =
   (* let v = xtor(args); body 
@@ -145,48 +145,25 @@ and checked_command =
       ; branch_body: checked_command   (* in d :: captured_ctx *)
       ; cont_body: checked_command     (* in k :: remaining_ctx *)
       }
-  (* add(x, y) { v => body } *)
-  | CAdd of
+  (* op(x, y) { v => body } *)
+  | CBinop of
       { ctx: ctx
+      ; op: binop
       ; x: var
       ; y: var
       ; v: var
       ; body: checked_command          (* in (v, Prd Int)::ctx *)
       }
-  (* sub(x, y) { v => body } *)
-  | CSub of
+  (* op(x) { v => body } *)
+  | CUnop of
       { ctx: ctx
+      ; op: unop
       ; x: var
-      ; y: var
       ; v: var
-      ; body: checked_command
+      ; body: checked_command          (* in (v, Prd Int)::ctx *)
       }
-  (* mul(x, y) { v => body } *)
-  | CMul of
-      { ctx: ctx
-      ; x: var
-      ; y: var
-      ; v: var
-      ; body: checked_command
-      }
-  (* div(x, y) { v => body } *)
-  | CDiv of
-      { ctx: ctx
-      ; x: var
-      ; y: var
-      ; v: var
-      ; body: checked_command
-      }
-  (* rem(x, y) { v => body } *)
-  | CRem of
-      { ctx: ctx
-      ; x: var
-      ; y: var
-      ; v: var
-      ; body: checked_command
-      }
-  (* ifz(v) { then; else } *)
-  | CIfz of
+  (* if(v) { then; else } *)
+  | CIf of
       { ctx: ctx
       ; v: var
       ; then_cmd: checked_command
@@ -460,28 +437,16 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
         ; cont_body = check_cmd defs k_ctx cont
         }
 
-  | Add (x, y, v, body) ->
+  | Binop (op, x, y, v, body) ->
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      CAdd { ctx; x; y; v; body = check_cmd defs new_ctx body }
+      CBinop { ctx; op; x; y; v; body = check_cmd defs new_ctx body }
 
-  | Sub (x, y, v, body) ->
+  | Unop (op, x, v, body) ->
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      CSub { ctx; x; y; v; body = check_cmd defs new_ctx body }
+      CUnop { ctx; op; x; v; body = check_cmd defs new_ctx body }
 
-  | Mul (x, y, v, body) ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      CMul { ctx; x; y; v; body = check_cmd defs new_ctx body }
-
-  | Div (x, y, v, body) ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      CDiv { ctx; x; y; v; body = check_cmd defs new_ctx body }
-
-  | Rem (x, y, v, body) ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      CRem { ctx; x; y; v; body = check_cmd defs new_ctx body }
-
-  | Ifz (v, then_cmd, else_cmd) ->
-      CIfz
+  | If (v, then_cmd, else_cmd) ->
+      CIf
         { ctx
         ; v
         ; then_cmd = check_cmd defs ctx then_cmd
@@ -606,12 +571,9 @@ let get_ctx : checked_command -> ctx = function
   | CLit { ctx; _ } -> ctx
   | CNewInt { ctx; _ } -> ctx
   | CNewDest { ctx; _ } -> ctx
-  | CAdd { ctx; _ } -> ctx
-  | CSub { ctx; _ } -> ctx
-  | CMul { ctx; _ } -> ctx
-  | CDiv { ctx; _ } -> ctx
-  | CRem { ctx; _ } -> ctx
-  | CIfz { ctx; _ } -> ctx
+  | CBinop { ctx; _ } -> ctx
+  | CUnop { ctx; _ } -> ctx
+  | CIf { ctx; _ } -> ctx
   | CAlloc { ctx; _ } -> ctx
   | CFill { ctx; _ } -> ctx
   | CUnfold { ctx; _ } -> ctx

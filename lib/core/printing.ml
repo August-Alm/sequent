@@ -188,24 +188,16 @@ and pp_command ?(cfg=default_config) ~(n: int) (cmd: command) : string =
       in
       "call " ^ pp_sym path ^ ty_args ^ tm_args
   
-  | Add (t1, t2, t3) ->
-      "add(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ", " ^ pp_term ~cfg t3 ^ ")"
+  | Binop (op, t1, t2, t3) ->
+      binop_to_string op ^ "(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ", " ^
+      pp_term ~cfg t3 ^ ")"
   
-  | Sub (t1, t2, t3) ->
-      "sub(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ", " ^ pp_term ~cfg t3 ^ ")"
+  | Unop (op, t1, t2) ->
+      unop_to_string op ^ "(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ")"
   
-  | Mul (t1, t2, t3) ->
-      "mul(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ", " ^ pp_term ~cfg t3 ^ ")"
-  
-  | Div (t1, t2, t3) ->
-      "div(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ", " ^ pp_term ~cfg t3 ^ ")"
-  
-  | Rem (t1, t2, t3) ->
-      "rem(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ", " ^ pp_term ~cfg t3 ^ ")"
-  
-  | Ifz (cond, then_cmd, else_cmd) ->
+  | If (cond, then_cmd, else_cmd) ->
       let ind = indent (n + cfg.indent_size) in
-      "ifz " ^ pp_term ~cfg cond ^ " then\n" ^
+      "if " ^ pp_term ~cfg cond ^ " then\n" ^
       ind ^ pp_command ~cfg ~n:(n + cfg.indent_size) then_cmd ^ "\n" ^
       indent n ^ "else\n" ^
       ind ^ pp_command ~cfg ~n:(n + cfg.indent_size) else_cmd
@@ -347,11 +339,11 @@ let pp_check_error (err: Terms.check_error) : string =
       "call arg type mismatch for " ^ Path.name defn ^ 
       " at index " ^ string_of_int index ^ 
       ": expected " ^ pp_chiral_typ expected ^ ", got " ^ pp_chiral_typ got
-  | Terms.AddTypeMismatch { arg1; arg2; result } ->
-      "add type mismatch: " ^ pp_chiral_typ arg1 ^ " + " ^ pp_chiral_typ arg2 ^ 
+  | Terms.OperatorTypeMismatch { args; result } ->
+      "operator type mismatch: " ^ comma_sep (List.map pp_chiral_typ args) ^
       " → " ^ pp_chiral_typ result
-  | Terms.IfzConditionNotInt ct ->
-      "ifz condition not int: " ^ pp_chiral_typ ct
+  | Terms.IfConditionNotInt ct ->
+      "if condition not int: " ^ pp_chiral_typ ct
   | Terms.ExpectedSignature ty ->
       "expected signature type but got: " ^ pp_typ ty
 

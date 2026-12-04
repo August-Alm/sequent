@@ -15,6 +15,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 - **Destination** types for functional style destination-passing
 - **Linear types** in QTT style
 - **Generative modules** in ML style
+- **Integers and booleans** with `+ - * / %`, `==`, `<`, `&&`, `||` (both operands are evaluated), `not(c)` and `if(c) then .. else ..`
 
 
 ### Compilation Pipeline

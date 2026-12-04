@@ -191,22 +191,14 @@ let pp_dec_full ?(cfg=default_config) ?(lvl=0) (d: dec) : string =
 
 let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
-    Int n -> Int64.to_string n
+    Lit v -> ext_value_to_string v
   
-  | Add (t1, t2) ->
-      parens (pp_term ~cfg ~lvl t1 ^ " + " ^ pp_term ~cfg ~lvl t2)
+  | Binop (op, t1, t2) ->
+      parens (pp_term ~cfg ~lvl t1 ^ " " ^ binop_to_string op ^ " " ^
+        pp_term ~cfg ~lvl t2)
   
-  | Sub (t1, t2) ->
-      parens (pp_term ~cfg ~lvl t1 ^ " - " ^ pp_term ~cfg ~lvl t2)
-  
-  | Mul (t1, t2) ->
-      parens (pp_term ~cfg ~lvl t1 ^ " * " ^ pp_term ~cfg ~lvl t2)
-  
-  | Div (t1, t2) ->
-      parens (pp_term ~cfg ~lvl t1 ^ " / " ^ pp_term ~cfg ~lvl t2)
-  
-  | Rem (t1, t2) ->
-      parens (pp_term ~cfg ~lvl t1 ^ " % " ^ pp_term ~cfg ~lvl t2)
+  | Unop (op, t) ->
+      unop_to_string op ^ parens (pp_term ~cfg ~lvl t)
   
   | Var x -> pp_ident x
   
@@ -272,8 +264,8 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
       let tm_args_str = List.map (fun a -> parens (pp_term ~cfg ~lvl a)) tm_args in
       name ^ String.concat "" ty_args_str ^ String.concat "" tm_args_str
   
-  | Ifz (c, t, e) ->
-      "ifz " ^ pp_term ~cfg ~lvl c ^ " then " ^
+  | If (c, t, e) ->
+      "if " ^ pp_term ~cfg ~lvl c ^ " then " ^
       pp_term ~cfg ~lvl t ^ " else " ^ pp_term ~cfg ~lvl e
   
   (* Destination primitives *)
@@ -302,7 +294,7 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
 
 and pp_term_app ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
-    Int _ | Var _ | Sym _ | Add _ | Sub _ | Mul _ | Div _ | Rem _ | App _ | Ins _ 
+    Lit _ | Var _ | Sym _ | Binop _ | Unop _ | App _ | Ins _ 
   | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _ ->
       pp_term ~cfg ~lvl tm
   | _ -> parens (pp_term ~cfg ~lvl tm)
@@ -326,22 +318,14 @@ and pp_branch ?(cfg=default_config) ?(lvl=0) ((xtor, ty_vars, tm_vars, body): br
 
 let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
-    TypedInt n -> Int64.to_string n
+    TypedLit v -> ext_value_to_string v
   
-  | TypedAdd (t1, t2) ->
-      parens (pp_typed_term ~cfg ~lvl t1 ^ " + " ^ pp_typed_term ~cfg ~lvl t2)
+  | TypedBinop (op, t1, t2) ->
+      parens (pp_typed_term ~cfg ~lvl t1 ^ " " ^ binop_to_string op ^ " " ^
+        pp_typed_term ~cfg ~lvl t2)
   
-  | TypedSub (t1, t2) ->
-      parens (pp_typed_term ~cfg ~lvl t1 ^ " - " ^ pp_typed_term ~cfg ~lvl t2)
-  
-  | TypedMul (t1, t2) ->
-      parens (pp_typed_term ~cfg ~lvl t1 ^ " * " ^ pp_typed_term ~cfg ~lvl t2)
-  
-  | TypedDiv (t1, t2) ->
-      parens (pp_typed_term ~cfg ~lvl t1 ^ " / " ^ pp_typed_term ~cfg ~lvl t2)
-  
-  | TypedRem (t1, t2) ->
-      parens (pp_typed_term ~cfg ~lvl t1 ^ " % " ^ pp_typed_term ~cfg ~lvl t2)
+  | TypedUnop (op, t) ->
+      unop_to_string op ^ parens (pp_typed_term ~cfg ~lvl t)
   
   | TypedVar (x, ty) ->
       if cfg.show_types then pp_ident x ^ " : " ^ pp_typ ~cfg ty
@@ -407,8 +391,8 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
       let args_str = List.map (fun a -> parens (pp_typed_term ~cfg ~lvl a)) args in
       name ^ ty_args_str ^ String.concat "" args_str
   
-  | TypedIfz (c, t, e, _) ->
-      "ifz " ^ pp_typed_term ~cfg ~lvl c ^ " then " ^
+  | TypedIf (c, t, e, _) ->
+      "if " ^ pp_typed_term ~cfg ~lvl c ^ " then " ^
       pp_typed_term ~cfg ~lvl t ^ " else " ^ pp_typed_term ~cfg ~lvl e
   
   (* Destination primitives *)
@@ -437,7 +421,7 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
 
 and pp_typed_term_app ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
-    TypedInt _ | TypedVar _ | TypedSym _ | TypedAdd _ | TypedSub _ | TypedApp _ 
+    TypedLit _ | TypedVar _ | TypedSym _ | TypedBinop _ | TypedUnop _ | TypedApp _ 
   | TypedIns _ | TypedCtor _ | TypedDtor _
   | TypedAlloc _ | TypedFill _ | TypedCompose _ | TypedFinalize _ -> pp_typed_term ~cfg ~lvl tm
   | _ -> parens (pp_typed_term ~cfg ~lvl tm)

@@ -158,12 +158,9 @@ type command =
       ; branch: command
       ; cont: command
       }
-  | Add of var * var * var * command (* add(x, y) { v ⇒ s } *)
-  | Sub of var * var * var * command (* sub(x, y) { v ⇒ s } *)
-  | Mul of var * var * var * command (* mul(x, y) { v ⇒ s } *)
-  | Div of var * var * var * command (* div(x, y) { v ⇒ s } *)
-  | Rem of var * var * var * command (* rem(x, y) { v ⇒ s } *)
-  | Ifz of var * command * command   (* ifz(v) { sThen; sElse } *)
+  | Binop of binop * var * var * var * command  (* op(x, y) { v ⇒ s } *)
+  | Unop of unop * var * var * command          (* op(x) { v ⇒ s } *)
+  | If of var * command * command    (* if(v) { sThen; sElse }: sThen unless v is 0 *)
 
   (* Destination primitives *)
 
@@ -784,8 +781,8 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let v_typ = Prd (Ext Int) in
       check_command (prepend ctx v v_typ) subs body
 
-  (* add(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
-  | Add (x, y, v, body) ->
+  (* op(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
+  | Binop (_, x, y, v, body) ->
       let* x_ct = lookup_var ctx x in
       let* y_ct = lookup_var ctx y in
       let* x_ty = expect_prd x_ct in
@@ -800,69 +797,15 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
               let v_typ = Prd int_ty in
               check_command (prepend ctx v v_typ) subs'' body))
 
-  (* sub(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
-  | Sub (x, y, v, body) ->
+  (* op(x) { v => s } - doesn't consume x; introduces v : Prd Int at head *)
+  | Unop (_, x, v, body) ->
       let* x_ct = lookup_var ctx x in
-      let* y_ct = lookup_var ctx y in
       let* x_ty = expect_prd x_ct in
-      let* y_ty = expect_prd y_ct in
       let int_ty = Ext Int in
       (match unify x_ty int_ty subs with
         None -> Error (UnificationFailed (x_ty, int_ty))
       | Some subs' ->
-          (match unify y_ty int_ty subs' with
-            None -> Error (UnificationFailed (y_ty, int_ty))
-          | Some subs'' ->
-              let v_typ = Prd int_ty in
-              check_command (prepend ctx v v_typ) subs'' body))
-
-  (* mul(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
-  | Mul (x, y, v, body) ->
-      let* x_ct = lookup_var ctx x in
-      let* y_ct = lookup_var ctx y in
-      let* x_ty = expect_prd x_ct in
-      let* y_ty = expect_prd y_ct in
-      let int_ty = Ext Int in
-      (match unify x_ty int_ty subs with
-        None -> Error (UnificationFailed (x_ty, int_ty))
-      | Some subs' ->
-          (match unify y_ty int_ty subs' with
-            None -> Error (UnificationFailed (y_ty, int_ty))
-          | Some subs'' ->
-              let v_typ = Prd int_ty in
-              check_command (prepend ctx v v_typ) subs'' body))
-
-  (* div(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
-  | Div (x, y, v, body) ->
-      let* x_ct = lookup_var ctx x in
-      let* y_ct = lookup_var ctx y in
-      let* x_ty = expect_prd x_ct in
-      let* y_ty = expect_prd y_ct in
-      let int_ty = Ext Int in
-      (match unify x_ty int_ty subs with
-        None -> Error (UnificationFailed (x_ty, int_ty))
-      | Some subs' ->
-          (match unify y_ty int_ty subs' with
-            None -> Error (UnificationFailed (y_ty, int_ty))
-          | Some subs'' ->
-              let v_typ = Prd int_ty in
-              check_command (prepend ctx v v_typ) subs'' body))
-
-  (* rem(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
-  | Rem (x, y, v, body) ->
-      let* x_ct = lookup_var ctx x in
-      let* y_ct = lookup_var ctx y in
-      let* x_ty = expect_prd x_ct in
-      let* y_ty = expect_prd y_ct in
-      let int_ty = Ext Int in
-      (match unify x_ty int_ty subs with
-        None -> Error (UnificationFailed (x_ty, int_ty))
-      | Some subs' ->
-          (match unify y_ty int_ty subs' with
-            None -> Error (UnificationFailed (y_ty, int_ty))
-          | Some subs'' ->
-              let v_typ = Prd int_ty in
-              check_command (prepend ctx v v_typ) subs'' body))
+          check_command (prepend ctx v (Prd int_ty)) subs' body)
 
   (* new k = { v => s1 }; s2 - Int consumer binding
      
@@ -899,8 +842,8 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
       check_command (prepend remaining_typed_ctx k (cns dest_ty)) subs cont
 
-  (* ifz(v) { then; else } - doesn't consume v *)
-  | Ifz (v, then_cmd, else_cmd) ->
+  (* if(v) { then; else } - doesn't consume v *)
+  | If (v, then_cmd, else_cmd) ->
       let* v_ct = lookup_var ctx v in
       let* v_ty = expect_prd v_ct in
       let int_ty = Ext Int in

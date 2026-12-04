@@ -69,20 +69,20 @@ let main: int = 10 - 5
 let main: int = (10 + 5) - 7
     |};
 
-  (* Test 6: Ifz - zero case *)
+  (* Test 6: If - the condition holds *)
   run_test
-    ~name:"Ifz zero case"
+    ~name:"If true case"
     ~expected:1
     {|
-let main: int = ifz(0) then 1 else 2
+let main: int = if(0 == 0) then 1 else 2
     |};
 
-  (* Test 7: Ifz - nonzero case *)
+  (* Test 7: If - the condition does not hold *)
   run_test
-    ~name:"Ifz nonzero case"
+    ~name:"If false case"
     ~expected:2
     {|
-let main: int = ifz(5) then 1 else 2
+let main: int = if(5 == 0) then 1 else 2
     |};
 
   (* Test 8: Let binding *)
@@ -118,7 +118,7 @@ let main: int =
     ~expected:0
     {|
 let countdown(n: int): int =
-  ifz(n) then 0 else countdown(n - 1)
+  if(n == 0) then 0 else countdown(n - 1)
 
 let main: int = countdown(5)
     |};
@@ -130,26 +130,18 @@ let main: int = countdown(5)
     ~expected:15
     {|
 let sum(n: int): int =
-  ifz(n) then 0 else n + sum(n - 1)
+  if(n == 0) then 0 else n + sum(n - 1)
 
 let main: int = sum(5)
     |};
 
-  (* Test 12: Simple data type - bool *)
+  (* Test 12: The primitive type bool *)
   run_test
-    ~name:"Bool data type"
+    ~name:"Bool type"
     ~expected:1
     {|
-data bool: type where
-  { true: bool
-  ; false: bool
-  }
-
 let bool_to_int(b: bool): int =
-  match b with
-  { true => 1
-  ; false => 0
-  }
+  if(b) then 1 else 0
 
 let main: int = bool_to_int(true)
     |};
@@ -159,22 +151,8 @@ let main: int = bool_to_int(true)
     ~name:"Bool negation"
     ~expected:0
     {|
-data bool: type where
-  { true: bool
-  ; false: bool
-  }
-
-let not(b: bool): bool =
-  match b with
-  { true => false
-  ; false => true
-  }
-
 let bool_to_int(b: bool): int =
-  match b with
-  { true => 1
-  ; false => 0
-  }
+  if(b) then 1 else 0
 
 let main: int = bool_to_int(not(true))
     |};
@@ -248,7 +226,7 @@ let main: int =
     ~expected:5
     {|
 let fib(n: int): int =
-  ifz(n) then 0 else ifz(n - 1) then 1
+  if(n == 0) then 0 else if(n - 1 == 0) then 1
   else fib(n - 1) + fib(n - 2)
 
 let main: int = fib(5)
@@ -366,7 +344,7 @@ let nats: stream(int) = ints_from(0)
 let take{e}(s: stream(e))(n: int): foldable(e) =
   new foldable(e)
   { fold{e}{t}(alg) =>
-      ifz(n) then
+      if(n == 0) then
         nil{e}{t}(alg)
       else
         match next{e}(s) with
@@ -570,7 +548,7 @@ data tree: type where
   }
 
 let create(i: int)(n: int): tree =
-  ifz(i / n) then
+  if(i / n == 0) then
     let t = create(i + 1)(n) in
     node(t)(t)
   else
@@ -608,7 +586,7 @@ let repeat(x: int): stream(int) =
   }
 
 let item{a}(n: int)(s: stream(a)): option(a) =
-  ifz(n) then
+  if(n == 0) then
     some{a}(state{a}(s))
   else
     match next{a}(s) with
@@ -840,7 +818,7 @@ data tree: type where
   }
 
 let create_dsp(i: int)(n: int)(d: dest(tree)): unit =
-  ifz(i / n) then
+  if(i / n == 0) then
     let (dl, dr) = d @ node in
     let _ = create_dsp(i + 1)(n)(dl) in
     create_dsp(i + 1)(n)(dr)
@@ -1044,7 +1022,7 @@ let process(q: queue(tuple(int)(dest(tree))))(n: int): unit =
       { mk_tuple{_}{_}(item)(q') =>
           match item with
           { mk_tuple{_}{_}(i)(d) =>
-              ifz(i / n) then
+              if(i / n == 0) then
                 let (dl, dr) = d @ node in
                 let q1 = enqueue{tuple(int)(dest(tree))}(mk_work_item(i + 1)(dl))(q') in
                 let q2 = enqueue{tuple(int)(dest(tree))}(mk_work_item(i + 1)(dr))(q1) in
@@ -1120,7 +1098,7 @@ let iter(f: dest(tree) -> unit)(ds: stream): unit =
   }
 
 let create_dps(i: int)(n: int)(ds: stream): unit =
-  ifz(i / n) then
+  if(i / n == 0) then
     match uncons(ds) with
     { mk_tuple{_}{_}(d)(rest) =>
         let (dl, dr) = d @ node in
@@ -1178,7 +1156,7 @@ let main: int = 0
     ~expected: "not on every path"
     {|
 let fill_if(n: int)(d: dest(int)): unit =
-  ifz(n) then fill(d)(1) else ()
+  if(n == 0) then fill(d)(1) else ()
 
 let main: int = 0
     |};
@@ -1644,7 +1622,7 @@ data tri: type where
   }
 
 let build(n: int)(d: dest(tri)): unit =
-  ifz(n) then fill(d)(tip(1))
+  if(n == 0) then fill(d)(tip(1))
   else
     let (d1, d2, d3) = d @ fork in
     let _ = build(n - 1)(d1) in
@@ -1742,12 +1720,12 @@ let main: int = run(1)
     ~name: "Reject: match branches of different types"
     ~expected: "unification failed: int ≠ unit"
     {|
-data bool: type where
-  { tt: bool
-  ; ff: bool
+data flag: type where
+  { tt: flag
+  ; ff: flag
   }
 
-let f(b: bool): int =
+let f(b: flag): int =
   let x = match b with { tt => 1 ; ff => () } in
   0
 
@@ -1954,7 +1932,7 @@ code cell: type where
 
 let read(c: cell): int = get(c)
 
-let f(n: int): int = 1 + (ifz(n) then 5 else f(n - 1))
+let f(n: int): int = 1 + (if(n == 0) then 5 else f(n - 1))
 
 let main: int =
   let c = new cell { get => 7 } in
@@ -2389,7 +2367,7 @@ end
 module IntOrd = struct
   type t = int
   let less(x: int)(y: int): int =
-    ifz(y) then 0 else ifz(x) then 1 else less(x - 1)(y - 1)
+    if(y == 0) then 0 else if(x == 0) then 1 else less(x - 1)(y - 1)
 end
 
 module Pair = functor (A: ORD) => functor (B: ORD) => struct
@@ -2399,8 +2377,8 @@ module Pair = functor (A: ORD) => functor (B: ORD) => struct
     { pair(a1)(b1) =>
         match q with
         { pair(a2)(b2) =>
-            ifz(A.less(a1)(a2)) then
-              (ifz(A.less(a2)(a1)) then B.less(b1)(b2) else 0)
+            if(A.less(a1)(a2) == 0) then
+              (if(A.less(a2)(a1) == 0) then B.less(b1)(b2) else 0)
             else 1
         }
     }
@@ -2507,7 +2485,7 @@ data list: type -> type where
   }
 
 let grow{a}(x: a)(n: int): int =
-  ifz(n) then 0 else grow{list(a)}(cons{a}(x)(nil{a}))(n - 1)
+  if(n == 0) then 0 else grow{list(a)}(cons{a}(x)(nil{a}))(n - 1)
 
 let dead(n: int): int = grow{int}(1)(n)
 
@@ -2538,6 +2516,92 @@ let main: int = helper(41)
     |}]
     {|
 let helper(n: int): int = n + 1
+    |};
+
+  (* Test 102: Order of negative numbers, and an equality that does not hold *)
+  run_test
+    ~name: "Comparisons"
+    ~expected: 1010
+    {|
+let b2i(b: bool): int = if(b) then 1 else 0
+
+let main: int =
+  b2i(0 - 5 < 3) * 1000 + b2i(3 < 0 - 5) * 100 + b2i(0 - 5 < 0 - 3) * 10
+  + b2i(7 == 8)
+    |};
+
+  (* Test 103: && binds tighter than || *)
+  run_test
+    ~name: "Boolean operators"
+    ~expected: 1011
+    {|
+let b2i(b: bool): int = if(b) then 1 else 0
+
+let main: int =
+  b2i(true || false && false) * 1000 + b2i((true || false) && false) * 100
+  + b2i(false && true || true) * 10 + b2i(not(true) || not(false))
+    |};
+
+  (* Test 104: Bools in a list, at a type parameter, from a closure, and an
+    if whose type is inferred *)
+  run_test
+    ~name: "Bools as values"
+    ~expected: 1011
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let all(xs: list(bool)): bool =
+  match xs with
+  { nil{_} => true
+  ; cons{_}(x)(rest) => x && all(rest)
+  }
+
+let any(xs: list(bool)): bool =
+  match xs with
+  { nil{_} => false
+  ; cons{_}(x)(rest) => x || any(rest)
+  }
+
+let id{a}(x: a): a = x
+
+let main: int =
+  let small = fun(x: int) => x < 10 in
+  let xs = cons{bool}(small(3))(cons{bool}(id{bool}(small(30)))(nil{bool})) in
+  let hundreds = if(all(xs)) then 100 else 0 in
+  hundreds + (if(any(xs)) then 10 else 0)
+  + (if(id{bool}(not(all(xs)))) then 1 else 0) + id{int}(1000)
+    |};
+
+  (* Test 105: A bool goes through a destination like an int *)
+  run_test
+    ~name: "Destination of a bool"
+    ~expected: 5
+    {|
+let f(d: dest(bool))(n: int): unit = fill(d)(n < 3)
+
+let main: int =
+  let init = alloc{bool}() in
+  let r = update init with { (d) => f(d)(2) } in
+  if(finalize(r)) then 5 else 6
+    |};
+
+  (* Test 106: A condition is a bool *)
+  run_reject_test
+    ~name: "Reject: int as a condition"
+    ~expected: "unification failed: bool ≠ int"
+    {|
+let main: int = if(1) then 2 else 3
+    |};
+
+  (* Test 107: A bool is not a number *)
+  run_reject_test
+    ~name: "Reject: bool as a number"
+    ~expected: "unification failed: int ≠ bool"
+    {|
+let main: int = 1 + true
     |};
 
   print_summary ()

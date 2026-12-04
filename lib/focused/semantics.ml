@@ -100,12 +100,12 @@ and cmd_name = function
   | Axiom (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩"
   | AxiomDest (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩_dest"
   | Lit (n, v, _) -> "lit " ^ Int64.to_string n ^ " → " ^ Ident.name v
-  | Add (a, b, v, _) -> Ident.name a ^ " + " ^ Ident.name b ^ " → " ^ Ident.name v
-  | Sub (a, b, v, _) -> Ident.name a ^ " - " ^ Ident.name b ^ " → " ^ Ident.name v
-  | Mul (a, b, v, _) -> Ident.name a ^ " * " ^ Ident.name b ^ " → " ^ Ident.name v
-  | Div (a, b, v, _) -> Ident.name a ^ " / " ^ Ident.name b ^ " → " ^ Ident.name v
-  | Rem (a, b, v, _) -> Ident.name a ^ " % " ^ Ident.name b ^ " → " ^ Ident.name v
-  | Ifz (v, _, _) -> "ifz " ^ Ident.name v
+  | Binop (op, a, b, v, _) ->
+      Ident.name a ^ " " ^ Common.External.binop_to_string op ^ " " ^ Ident.name b ^
+      " → " ^ Ident.name v
+  | Unop (op, a, v, _) ->
+      Common.External.unop_to_string op ^ " " ^ Ident.name a ^ " → " ^ Ident.name v
+  | If (v, _, _) -> "if " ^ Ident.name v
   | Jump (label, _) -> "jump " ^ pp_sym label
   | Alloc (v, d, _, _) -> "alloc(" ^ Ident.name v ^ ", " ^ Ident.name d ^ ")"
   | Fill (d, v, _, _) -> "fill " ^ Ident.name d ^ " " ^ Ident.name v
@@ -215,65 +215,23 @@ let step ((cmd, e): config) : config option =
       let e' = extend e v (IntVal n) in
       Some (body, e')
 
-  (* (add) ⟨add(v1, v2) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → E(v1) + E(v2)⟩ *)
-  | Add (v1, v2, v, body) ->
+  (* (binop) ⟨op(v1, v2) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → E(v1) op E(v2)⟩ *)
+  | Binop (op, v1, v2, v, body) ->
       (match (lookup_opt e v1, lookup_opt e v2) with
         (Some (IntVal n1), Some (IntVal n2)) ->
-          let e' = extend e v (IntVal (Int64.add n1 n2)) in
+          let e' = extend e v (IntVal (Common.External.eval_binop op n1 n2)) in
           Some (body, e')
       | (Some val1, Some val2) ->
-          failwith (Printf.sprintf "add: expected ints, got %s=%s, %s=%s"
+          failwith (Printf.sprintf "%s: expected ints, got %s=%s, %s=%s"
+            (Common.External.binop_to_string op)
             (Ident.name v1) (pp_value val1) (Ident.name v2) (pp_value val2))
-      | (None, _) -> failwith ("add: unbound " ^ Ident.name v1)
-      | (_, None) -> failwith ("add: unbound " ^ Ident.name v2))
+      | (None, _) -> failwith ("operator: unbound " ^ Ident.name v1)
+      | (_, None) -> failwith ("operator: unbound " ^ Ident.name v2))
 
-  (* (sub) ⟨sub(v1, v2) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → E(v1) - E(v2)⟩ *)
-  | Sub (v1, v2, v, body) ->
-      (match (lookup_opt e v1, lookup_opt e v2) with
-        (Some (IntVal n1), Some (IntVal n2)) ->
-          let e' = extend e v (IntVal (Int64.sub n1 n2)) in
-          Some (body, e')
-      | (Some val1, Some val2) ->
-          failwith (Printf.sprintf "sub: expected ints, got %s=%s, %s=%s"
-            (Ident.name v1) (pp_value val1) (Ident.name v2) (pp_value val2))
-      | (None, _) -> failwith ("sub: unbound " ^ Ident.name v1)
-      | (_, None) -> failwith ("sub: unbound " ^ Ident.name v2))
-
-  (* (mul) ⟨mul(v1, v2) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → E(v1) * E(v2)⟩ *)
-  | Mul (v1, v2, v, body) ->
-      (match (lookup_opt e v1, lookup_opt e v2) with
-        (Some (IntVal n1), Some (IntVal n2)) ->
-          let e' = extend e v (IntVal (Int64.mul n1 n2)) in
-          Some (body, e')
-      | (Some val1, Some val2) ->
-          failwith (Printf.sprintf "mul: expected ints, got %s=%s, %s=%s"
-            (Ident.name v1) (pp_value val1) (Ident.name v2) (pp_value val2))
-      | (None, _) -> failwith ("mul: unbound " ^ Ident.name v1)
-      | (_, None) -> failwith ("mul: unbound " ^ Ident.name v2))
-
-  (* (div) ⟨div(v1, v2) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → E(v1) / E(v2)⟩ *)
-  | Div (v1, v2, v, body) ->
-      (match (lookup_opt e v1, lookup_opt e v2) with
-        (Some (IntVal n1), Some (IntVal n2)) ->
-          let e' = extend e v (IntVal (Int64.div n1 n2)) in
-          Some (body, e')
-      | (Some val1, Some val2) ->
-          failwith (Printf.sprintf "div: expected ints, got %s=%s, %s=%s"
-            (Ident.name v1) (pp_value val1) (Ident.name v2) (pp_value val2))
-      | (None, _) -> failwith ("div: unbound " ^ Ident.name v1)
-      | (_, None) -> failwith ("div: unbound " ^ Ident.name v2))
-
-  (* (rem) ⟨rem(v1, v2) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → E(v1) % E(v2)⟩ *)
-  | Rem (v1, v2, v, body) ->
-      (match (lookup_opt e v1, lookup_opt e v2) with
-        (Some (IntVal n1), Some (IntVal n2)) ->
-          let e' = extend e v (IntVal (Int64.rem n1 n2)) in
-          Some (body, e')
-      | (Some val1, Some val2) ->
-          failwith (Printf.sprintf "rem: expected ints, got %s=%s, %s=%s"
-            (Ident.name v1) (pp_value val1) (Ident.name v2) (pp_value val2))
-      | (None, _) -> failwith ("rem: unbound " ^ Ident.name v1)
-      | (_, None) -> failwith ("rem: unbound " ^ Ident.name v2))
+  (* (unop) ⟨op(v1) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → op E(v1)⟩ *)
+  | Unop (op, v1, v, body) ->
+      let e' = extend e v (IntVal (Common.External.eval_unop op (lookup_int e v1))) in
+      Some (body, e')
 
   (* (newint) ⟨new k = { v ⇒ s1 }; s2 ∥ E⟩ → ⟨s2 ∥ E, k → intcns(E, v, s1)⟩ *)
   | NewInt (k, v, branch_body, cont) ->
@@ -287,11 +245,11 @@ let step ((cmd, e): config) : config option =
       let e' = extend e k (CodataVal (e, [(Path.of_primitive 0 "dest", [], [d], branch_body)])) in
       Some (cont, e')
 
-  (* (ifz) ⟨ifz v {s1} {s2} ∥ E⟩ → if E(v) = 0 then ⟨s1 ∥ E⟩ else ⟨s2 ∥ E⟩ *)
-  | Ifz (v, then_cmd, else_cmd) ->
+  (* (if) ⟨if v {s1} {s2} ∥ E⟩ → if E(v) = 0 then ⟨s2 ∥ E⟩ else ⟨s1 ∥ E⟩ *)
+  | If (v, then_cmd, else_cmd) ->
       let n = lookup_int e v in
-      if n = Int64.zero then Some (then_cmd, e)
-      else Some (else_cmd, e)
+      if n = Int64.zero then Some (else_cmd, e)
+      else Some (then_cmd, e)
 
   (* (jump) ⟨jump l(args) ∥ E⟩ → ⟨body ∥ E'⟩ where E' binds params to E(args) 
     Look up definition l, bind its parameters to the argument values *)
@@ -347,15 +305,15 @@ let rec run ?(trace=false) ?(steps=0) ?(max_steps=500) (cfg: config) : config * 
   if trace then begin
     Printf.printf "    [%d] %s | env has %d bindings"
       steps (cmd_name cmd) (List.length (Ident.to_list e.values));
-    (* Extra info for ifz and arithmetic *)
+    (* Extra info for if and operators *)
     (match cmd with
-      Ifz (v, _, _) -> 
-        (try Printf.printf " [ifz val = %s]" (Int64.to_string (lookup_int e v))
-        with _ -> Printf.printf " [ifz val = ?]")
-    | Add (a, b, _, _) ->
-        (try Printf.printf " [%s + %s]" (Int64.to_string (lookup_int e a))
-                                        (Int64.to_string (lookup_int e b))
-        with _ -> Printf.printf " [? + ?]")
+      If (v, _, _) -> 
+        (try Printf.printf " [if val = %s]" (Int64.to_string (lookup_int e v))
+        with _ -> Printf.printf " [if val = ?]")
+    | Binop (op, a, b, _, _) ->
+        (try Printf.printf " [%s %s %s]" (Int64.to_string (lookup_int e a))
+               (Common.External.binop_to_string op) (Int64.to_string (lookup_int e b))
+        with _ -> Printf.printf " [? %s ?]" (Common.External.binop_to_string op))
     | Axiom (_, v, _) ->
         (try Printf.printf " [val = %s]" (Int64.to_string (lookup_int e v))
         with _ -> ())

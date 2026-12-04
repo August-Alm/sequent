@@ -902,70 +902,54 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         loads @
         method_body)
 
-  (* Add: integer addition *)
-  | CAdd { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      let* rest = code_command lmap switch_defs body in
-      return (
-        ADD (symbol_location2 new_ctx v, symbol_location2 ctx x, 
-             symbol_location2 ctx y) ::
-        rest)
-
-  (* Sub: integer subtraction *)
-  | CSub { ctx; x; y; v; body } ->
+  (* Binop: a builtin operator on two values; a bool is 1 or 0 *)
+  | CBinop { ctx; op; x; y; v; body } ->
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let x_reg = symbol_location2 ctx x in
       let y_reg = symbol_location2 ctx y in
       let v_reg = symbol_location2 new_ctx v in
       let* rest = code_command lmap switch_defs body in
-      return (
-        MOVI (Register.temp, 1L) ::
-        MSUB (v_reg, Register.temp, y_reg, x_reg) ::
-        rest)
+      let code = match op with
+          Add -> [ADD (v_reg, x_reg, y_reg)]
+        | Sub ->
+            [MOVI (Register.temp, 1L); MSUB (v_reg, Register.temp, y_reg, x_reg)]
+        | Mul -> [MUL (v_reg, x_reg, y_reg)]
+        | Div -> [SDIV (v_reg, x_reg, y_reg)]
+        (* x % y = x - (x / y) * y *)
+        | Rem ->
+            [SDIV (Register.temp, x_reg, y_reg);
+             MSUB (v_reg, Register.temp, y_reg, x_reg)]
+        | Eq -> [CMPR (x_reg, y_reg); CSETEQ v_reg]
+        | Lt -> [CMPR (x_reg, y_reg); CSETLT v_reg]
+        | And -> [AND (v_reg, x_reg, y_reg)]
+        | Or -> [ORR (v_reg, x_reg, y_reg)]
+      in
+      return (code @ rest)
 
-  (* Mul: integer multiplication *)
-  | CMul { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      let* rest = code_command lmap switch_defs body in
-      return (
-        MUL (symbol_location2 new_ctx v, symbol_location2 ctx x, 
-             symbol_location2 ctx y) ::
-        rest)
-
-  (* Div: integer division *)
-  | CDiv { ctx; x; y; v; body } ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      let* rest = code_command lmap switch_defs body in
-      return (
-        SDIV (symbol_location2 new_ctx v, symbol_location2 ctx x, 
-              symbol_location2 ctx y) ::
-        rest)
-
-  (* Rem: integer remainder (x % y = x - (x / y) * y) *)
-  | CRem { ctx; x; y; v; body } ->
+  (* Unop: a builtin operator on one value *)
+  | CUnop { ctx; op; x; v; body } ->
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let x_reg = symbol_location2 ctx x in
-      let y_reg = symbol_location2 ctx y in
       let v_reg = symbol_location2 new_ctx v in
       let* rest = code_command lmap switch_defs body in
-      return (
-        SDIV (Register.temp, x_reg, y_reg) ::  (* temp = x / y *)
-        MSUB (v_reg, Register.temp, y_reg, x_reg) ::  (* v = x - temp*y *)
-        rest)
+      let code = match op with
+          Not -> [EORI (v_reg, x_reg, 1)]
+      in
+      return (code @ rest)
 
-  (* Ifz: conditional on zero *)
-  | CIfz { ctx; v; then_cmd; else_cmd } ->
+  (* If: the else branch when the value is 0 *)
+  | CIf { ctx; v; then_cmd; else_cmd } ->
       let v_reg = symbol_location2 ctx v in
       let* lab = fresh_label in
       let label = "lab" ^ string_of_int lab in
-      let* else_code = code_command lmap switch_defs else_cmd in
       let* then_code = code_command lmap switch_defs then_cmd in
+      let* else_code = code_command lmap switch_defs else_cmd in
       return (
         CMPI (v_reg, 0) ::
         BEQ label ::
-        else_code @
+        then_code @
         LAB label ::
-        then_code)
+        else_code)
 
   (* Destination primitives *)
 

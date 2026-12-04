@@ -1,15 +1,17 @@
 %{
   open Syntax
+  open Common.External
 %}
 
 (* Token declarations *)
 %token KW_FUN KW_LET KW_IN KW_MATCH KW_WITH KW_NEW KW_DATA KW_CODE KW_WHERE KW_END KW_TYPE
 %token KW_LIN KW_UNR KW_ERA
-%token KW_IFZ KW_THEN KW_ELSE
+%token KW_IF KW_THEN KW_ELSE KW_TRUE KW_FALSE KW_NOT
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
 %token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE KW_FUNCTOR KW_OPEN KW_INCLUDE
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
+%token EQEQ LESS AMPAMP BARBAR
 %token <string> IDENT
 %token <string> QIDENT
 %token <int64> INT
@@ -18,8 +20,12 @@
 (* Precedence and associativity - lowest to highest *)
 %nonassoc DBLARROW DBLLOLLI (* lowest - lambda body extends as far right as possible *)
 %nonassoc KW_IN          (* let ... in ... *)
-%nonassoc KW_THEN KW_ELSE (* ifz ... then ... else ... *)
+%nonassoc KW_THEN KW_ELSE (* if ... then ... else ... *)
 %nonassoc KW_WITH KW_END (* match ... with ... *)
+%left BARBAR             (* disjunction *)
+%left AMPAMP             (* conjunction *)
+%left EQEQ               (* equality *)
+%left LESS               (* order *)
 %left PLUS MINUS         (* addition, subtraction *)
 %left STAR SLASH PERCENT (* multiplication, division, remainder *)
 %right ARROW LOLLI       (* type arrows *)
@@ -99,24 +105,16 @@ expr:
     { AST_Let (x, None, t, u) }
   | KW_LET x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
     { AST_Let (x, Some ty, t, u) }
-  | t1 = expr PLUS t2 = expr
-    { AST_Add (t1, t2) }
-  | t1 = expr MINUS t2 = expr
-    { AST_Sub (t1, t2) }
-  | t1 = expr STAR t2 = expr
-    { AST_Mul (t1, t2) }
-  | t1 = expr SLASH t2 = expr
-    { AST_Div (t1, t2) }
-  | t1 = expr PERCENT t2 = expr
-    { AST_Rem (t1, t2) }
+  | t1 = expr op = binop t2 = expr
+    { AST_Binop (op, t1, t2) }
   | KW_MATCH t = expr KW_WITH LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
     { AST_Match (t, clauses) }
   | KW_NEW LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
     { AST_New (None, clauses) }
   | KW_NEW ty = typ LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
     { AST_New (Some ty, clauses) }
-  | KW_IFZ LPAREN n = expr RPAREN KW_THEN t = expr KW_ELSE u = expr
-    { AST_Ifz (n, t, u) }
+  | KW_IF LPAREN c = expr RPAREN KW_THEN t = expr KW_ELSE u = expr
+    { AST_If (c, t, u) }
   (* Destination primitives - update keyword *)
   | KW_UPDATE t = expr KW_WITH LBRACE LPAREN d = IDENT RPAREN DBLARROW u = expr RBRACE
     { AST_Update (t, d, u) }
@@ -138,6 +136,8 @@ expr_app:
     { AST_Compose (t, u) }
   | KW_FINALIZE LPAREN t = expr RPAREN
     { AST_Finalize t }
+  | KW_NOT LPAREN t = expr RPAREN
+    { AST_Unop (Not, t) }
   (* Constructor/destructor with type args: Xtor{T1}{T2}(x)(y) *)
   | x = name ty_args = type_applications term_args = term_applications
     { 
@@ -148,7 +148,9 @@ expr_app:
     }
 
 expr_atom:
-  | n = INT { AST_Int n }
+  | n = INT { AST_Lit (IntVal n) }
+  | KW_TRUE { AST_Lit (BoolVal true) }
+  | KW_FALSE { AST_Lit (BoolVal false) }
   | x = name { AST_Var x }
   | LPAREN RPAREN { AST_Unit }
   | LPAREN e = expr RPAREN { e }
@@ -161,6 +163,18 @@ expr_atom:
 type_applications:
   | { [] }
   | LBRACE t = typ RBRACE rest = type_applications { t :: rest }
+
+(* Inlined, so that each operator keeps its own precedence *)
+%inline binop:
+  | PLUS { Add }
+  | MINUS { Sub }
+  | STAR { Mul }
+  | SLASH { Div }
+  | PERCENT { Rem }
+  | EQEQ { Eq }
+  | LESS { Lt }
+  | AMPAMP { And }
+  | BARBAR { Or }
 
 (* Term arguments: (x)(y)... *)
 term_applications:

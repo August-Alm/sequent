@@ -401,41 +401,22 @@ and transform_command (ctx: transform_ctx) (cmd: T.command): T.command mono_chec
                 Ok (T.Call (info.mono_path, [], [dtor])))
           end)
   
-  | T.Add (t1, t2, t3) ->
+  | T.Binop (op, t1, t2, t3) ->
       let* t1' = transform_term ctx t1 in
       let* t2' = transform_term ctx t2 in
       let* t3' = transform_term ctx t3 in
-      Ok (T.Add (t1', t2', t3'))
+      Ok (T.Binop (op, t1', t2', t3'))
   
-  | T.Sub (t1, t2, t3) ->
+  | T.Unop (op, t1, t2) ->
       let* t1' = transform_term ctx t1 in
       let* t2' = transform_term ctx t2 in
-      let* t3' = transform_term ctx t3 in
-      Ok (T.Sub (t1', t2', t3'))
+      Ok (T.Unop (op, t1', t2'))
   
-  | T.Mul (t1, t2, t3) ->
-      let* t1' = transform_term ctx t1 in
-      let* t2' = transform_term ctx t2 in
-      let* t3' = transform_term ctx t3 in
-      Ok (T.Mul (t1', t2', t3'))
-  
-  | T.Div (t1, t2, t3) ->
-      let* t1' = transform_term ctx t1 in
-      let* t2' = transform_term ctx t2 in
-      let* t3' = transform_term ctx t3 in
-      Ok (T.Div (t1', t2', t3'))
-  
-  | T.Rem (t1, t2, t3) ->
-      let* t1' = transform_term ctx t1 in
-      let* t2' = transform_term ctx t2 in
-      let* t3' = transform_term ctx t3 in
-      Ok (T.Rem (t1', t2', t3'))
-  
-  | T.Ifz (cond, then_cmd, else_cmd) ->
+  | T.If (cond, then_cmd, else_cmd) ->
       let* cond' = transform_term ctx cond in
       let* then_cmd' = transform_command ctx then_cmd in
       let* else_cmd' = transform_command ctx else_cmd in
-      Ok (T.Ifz (cond', then_cmd', else_cmd'))
+      Ok (T.If (cond', then_cmd', else_cmd'))
 
   (* Destination primitives *)
   | T.Alloc (v, d, ty, body) ->

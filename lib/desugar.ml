@@ -241,6 +241,7 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
       (* Check for primitive types first *)
       (match x with
         "int" -> MT.Ext Int
+      | "bool" -> MT.Ext Bool
       | "unit" -> MT.unit_sgn
       | _ ->
           (* Check if it's a type alias *)
@@ -548,25 +549,16 @@ let rec collect_apps (trm: ast) : ast * ast_typ list * ast list =
 let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   match trm with
     AST_Unit -> Trm.Ctor (Prim.unit_sym, Prim.the_unit_sym, [], [])
-  | AST_Int n -> Trm.Int n
+  | AST_Lit v -> Trm.Lit v
   
-  | AST_Add (t1, t2) ->
-      Trm.Add (term_of_ast ctx t1, term_of_ast ctx t2)
+  | AST_Binop (op, t1, t2) ->
+      Trm.Binop (op, term_of_ast ctx t1, term_of_ast ctx t2)
   
-  | AST_Sub (t1, t2) ->
-      Trm.Sub (term_of_ast ctx t1, term_of_ast ctx t2)
+  | AST_Unop (op, t) ->
+      Trm.Unop (op, term_of_ast ctx t)
   
-  | AST_Mul (t1, t2) ->
-      Trm.Mul (term_of_ast ctx t1, term_of_ast ctx t2)
-  
-  | AST_Div (t1, t2) ->
-      Trm.Div (term_of_ast ctx t1, term_of_ast ctx t2)
-  
-  | AST_Rem (t1, t2) ->
-      Trm.Rem (term_of_ast ctx t1, term_of_ast ctx t2)
-  
-  | AST_Ifz (n, t, u) ->
-      Trm.Ifz (term_of_ast ctx n, term_of_ast ctx t, term_of_ast ctx u)
+  | AST_If (c, t, u) ->
+      Trm.If (term_of_ast ctx c, term_of_ast ctx t, term_of_ast ctx u)
   
   | AST_Var x ->
       (* First try term variable *)

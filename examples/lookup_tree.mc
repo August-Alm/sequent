@@ -37,7 +37,7 @@ let iter(f: dest(tree) -> unit)(ds: stream): unit =
   }
 
 let create_dps(i: int)(n: int)(ds: stream): unit =
-  ifz(i / n) then
+  if(i / n == 0) then
     match uncons(ds) with
     { mk_tuple{_}{_}(d)(rest) =>
         let (dl, dr) = d @ node in

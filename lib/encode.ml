@@ -39,7 +39,8 @@ let rec encode_type (sorts: data_sort Path.tbl) (t: MTy.typ) : CTy.typ =
   match t with
     MTy.Base Typ -> CTy.Base CB.Pos
   | MTy.Arrow (t1, t2) -> CTy.Arrow (encode_type sorts t1, encode_type sorts t2)
-  | MTy.Ext e -> CTy.Ext e
+  (* Core has one external type: a bool is the int 1 or 0 *)
+  | MTy.Ext (Int | Bool) -> CTy.Ext Int
   | MTy.TVar v -> CTy.TVar v
   | MTy.TMeta v -> CTy.TMeta v
   | MTy.Sgn (p, args) ->
@@ -178,7 +179,7 @@ let is_def_call (ctx: encode_ctx) (tm: MTm.typed_term) : Path.t option =
     - Consumers (codata) are terms that expect data
     
     Key encodings:
-    - Int n → Lit n
+    - Lit v → Lit n, with true as 1 and false as 0
     - Var x → Var x
     - Lam(x, a, body) → Comatch(fun_sym, [apply{dom,cod}(k, x) => ...])
     - App(f, arg) → μα.⟨f | Dtor(fun_sym, apply, [α, arg])⟩
@@ -318,7 +319,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
   match try_encode_def_call ctx tm with
     Some encoded -> encoded | None ->
   match tm with
-    MTm.TypedInt n -> CTm.Lit n
+    MTm.TypedLit v -> CTm.Lit (Common.External.word_of_value v)
 
   | MTm.TypedVar (x, _ty) -> CTm.Var x
 
@@ -337,45 +338,20 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
           let k = Ident.fresh () in
           CTm.MuPrd (ty', k, CTm.Call (path, [], [CTm.Var k])))
 
-  | MTm.TypedAdd (t1, t2) ->
-      (* add(m, n) → μα.add(m', n', α) *)
+  | MTm.TypedBinop (op, t1, t2) ->
+      (* m op n → μα.op(m', n', α) *)
       let t1' = encode_term ctx t1 in
       let t2' = encode_term ctx t2 in
       let alpha = Ident.fresh () in
       CTm.MuPrd (CTy.Ext Int, alpha,
-        CTm.Add (t1', t2', CTm.Var alpha))
+        CTm.Binop (op, t1', t2', CTm.Var alpha))
 
-  | MTm.TypedSub (t1, t2) ->
-      (* sub(m, n) → μα.sub(m', n', α) *)
-      let t1' = encode_term ctx t1 in
-      let t2' = encode_term ctx t2 in
+  | MTm.TypedUnop (op, t) ->
+      (* op(m) → μα.op(m', α) *)
+      let t' = encode_term ctx t in
       let alpha = Ident.fresh () in
       CTm.MuPrd (CTy.Ext Int, alpha,
-        CTm.Sub (t1', t2', CTm.Var alpha))
-
-  | MTm.TypedMul (t1, t2) ->
-      (* mul(m, n) → μα.mul(m', n', α) *)
-      let t1' = encode_term ctx t1 in
-      let t2' = encode_term ctx t2 in
-      let alpha = Ident.fresh () in
-      CTm.MuPrd (CTy.Ext Int, alpha,
-        CTm.Mul (t1', t2', CTm.Var alpha))
-
-  | MTm.TypedDiv (t1, t2) ->
-      (* div(m, n) → μα.div(m', n', α) *)
-      let t1' = encode_term ctx t1 in
-      let t2' = encode_term ctx t2 in
-      let alpha = Ident.fresh () in
-      CTm.MuPrd (CTy.Ext Int, alpha,
-        CTm.Div (t1', t2', CTm.Var alpha))
-
-  | MTm.TypedRem (t1, t2) ->
-      (* rem(m, n) → μα.rem(m', n', α) *)
-      let t1' = encode_term ctx t1 in
-      let t2' = encode_term ctx t2 in
-      let alpha = Ident.fresh () in
-      CTm.MuPrd (CTy.Ext Int, alpha,
-        CTm.Rem (t1', t2', CTm.Var alpha))
+        CTm.Unop (op, t', CTm.Var alpha))
 
   | MTm.TypedLam (x, _a, body, fun_ty) ->
       (* λx:a. body → thunk(Comatch(fun_sym, [apply{dom,cod}(k, x) => ⟨body' | k⟩]))
@@ -653,15 +629,15 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
                   make_cut inner_codata_ty (CTm.Var g)
                     (CTm.Dtor (inst_dec, dtor, exist_type_args, [CTm.Var alpha] @ rest')))]))))
 
-  | MTm.TypedIfz (cond, then_br, else_br, ty) ->
-      (* ifz cond then t else e → μα.ifz(cond', ⟨then' | α⟩, ⟨else' | α⟩) *)
+  | MTm.TypedIf (cond, then_br, else_br, ty) ->
+      (* if cond then t else e → μα.if(cond', ⟨then' | α⟩, ⟨else' | α⟩) *)
       let cond' = encode_term ctx cond in
       let then' = encode_term_tail ctx then_br in  (* branches are in tail position *)
       let else' = encode_term_tail ctx else_br in
       let ty' = encode_type ctx.data_sorts ty in
       let alpha = Ident.fresh () in
       CTm.MuPrd (ty', alpha,
-        CTm.Ifz (cond',
+        CTm.If (cond',
           make_cut ty' then' (CTm.Var alpha),
           make_cut ty' else' (CTm.Var alpha)))
 

@@ -31,5 +31,5 @@ module Nat = struct
 
   --- For n >= 0
   let of_int(n: int): nat =
-    ifz(n) then zero else succ(of_int(n - 1))
+    if(n == 0) then zero else succ(of_int(n - 1))
 end
