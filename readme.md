@@ -191,11 +191,12 @@ let put_into(d: dest(int)): state(int)(unit) =
 
 let main: int =
   let init = alloc{int}() in
-  let r = update init with
+  let r =
+    update init with
     { (d) =>
-      match LinState.run(put_into(d))(41) with
-      { mk_tuple(u)(z) => u
-      }
+        match LinState.run(put_into(d))(41) with
+        { mk_tuple(u)(z) => u
+        }
     }
   in
   finalize(r)
