@@ -183,7 +183,7 @@ module LinState = struct
 end
 
 let put_into(d: dest(int)): state(int)(unit) =
-  do LState {
+  do LinState {
     let! u = LinState.tick in
     let! z = LinState.get in
     return! fill(d)(z)
