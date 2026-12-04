@@ -2778,4 +2778,309 @@ data option: type -> type where
 let main: int = let x = none in 3
     |};
 
+  (* Test 117: let! is bind and return! is return of the module; return!
+    takes all of x + y *)
+  run_test
+    ~name: "Do block: option"
+    ~expected: 63
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+let half(n: int): option(int) = if(n % 2 == 0) then some(n / 2) else none
+
+let main: int =
+  let r = do Option {
+    let! x = half(84) in
+    let! y = half(x) in
+    return! x + y
+  } in
+  match r with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 118: A block is an expression: if, match and let go between the
+    let!, and a let! can say the type of its variable *)
+  run_test
+    ~name: "Do block: control flow and annotation"
+    ~expected: 200
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+let half(n: int): option(int) = if(n % 2 == 0) then some(n / 2) else none
+
+let run(n: int): option(int) =
+  do Option {
+    let! x: int = half(n) in
+    let y = x + 1 in
+    if(y < 10) then none else
+    let! z = half(y + 1) in
+    match half(z) with
+    { none => return! 0 - z
+    ; some(w) => let! v = half(w) in return! v * 100
+    }
+  }
+
+let main: int =
+  match run(28) with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 119: The monadic values are functions from a state *)
+  run_test
+    ~name: "Do block: state"
+    ~expected: 1234
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module State = struct
+  type m(a: type) = int -> tuple(a)(int)
+
+  let return{a}(x: a): int -> tuple(a)(int) = fun s => mk_tuple(x)(s)
+
+  let bind{a}{b}(x: int -> tuple(a)(int))(f: a -> int -> tuple(b)(int))
+      : int -> tuple(b)(int) =
+    fun s => match x(s) with { mk_tuple(v)(s2) => f(v)(s2) }
+
+  let tick: int -> tuple(int)(int) = fun s => mk_tuple(s)(s + 1)
+end
+
+let three: int -> tuple(int)(int) =
+  do State {
+    let! a = State.tick in
+    let! b = State.tick in
+    let! c = State.tick in
+    return! a * 100 + b * 10 + c
+  }
+
+let main: int =
+  match three(1) with
+  { mk_tuple(v)(s) => v * 10 + s
+  }
+    |};
+
+  (* Test 120: This bind takes a one-shot function, so the rest of the block
+    is one and can fill the destination *)
+  run_test
+    ~name: "Do block: linear state"
+    ~expected: 42
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin state: type -> type -> type where
+  { st: {s}{a} (s -o tuple(a)(s)) -> state(s)(a)
+  }
+
+module LinState = struct
+  let run{s}{a}(m: state(s)(a))(x: s): tuple(a)(s) =
+    match m with
+    { st(f) => f(x)
+    }
+
+  let return{s}{a}(x: a): state(s)(a) = st(fun z =o mk_tuple(x)(z))
+
+  let bind{s}{a}{b}(m: state(s)(a))(f: a -o state(s)(b)): state(s)(b) =
+    st(fun z =o
+      match run(m)(z) with
+      { mk_tuple(v)(z2) => run(f(v))(z2)
+      })
+
+  let tick: state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
+
+  let get: state(int)(int) = st(fun z =o mk_tuple(z)(z))
+end
+
+let put_into(d: dest(int)): state(int)(unit) =
+  do LState {
+    let! u = LinState.tick in
+    let! z = LinState.get in
+    return! fill(d)(z)
+  }
+
+let main: int =
+  let init = alloc{int}() in
+  let r = update init with
+    { (d) =>
+      match LinState.run(put_into(d))(41) with
+      { mk_tuple(u)(z) => u
+      }
+    }
+  in
+  finalize(r)
+    |};
+
+  (* Test 121: The module of a block is the parameter of a functor *)
+  run_test
+    ~name: "Do block: functor over a monad"
+    ~expected: 42
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+signature MONAD = sig
+  type m: type -> type
+  let return{a}(x: a): m(a)
+  let bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
+end
+
+module OptionMonad = struct
+  type m(a: type) = option(a)
+
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+module Lift = functor (M: MONAD) => struct
+  let map{a}{b}(f: a -> b)(x: M.m(a)): M.m(b) =
+    do M { let! v = x in return! f(v) }
+
+  let both{a}(x: M.m(a))(y: M.m(a)): M.m(a) =
+    do M { let! _ = x in y }
+end
+
+module L = Lift(OptionMonad)
+
+let main: int =
+  match L.both(some(0))(L.map(fun x => x + 1)(some(41))) with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 122: let! and return! are those of the innermost block *)
+  run_test
+    ~name: "Do block: nested blocks"
+    ~expected: 20
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+module List = struct
+  let append{a}(xs: list(a))(ys: list(a)): list(a) =
+    match xs with
+    { nil => ys
+    ; cons(x)(rest) => cons(x)(append(rest)(ys))
+    }
+
+  let return{a}(x: a): list(a) = cons(x)(nil)
+
+  let bind{a}{b}(xs: list(a))(f: a -> list(b)): list(b) =
+    match xs with
+    { nil => nil
+    ; cons(x)(rest) => append(f(x))(bind(rest)(f))
+    }
+
+  let sum(xs: list(int)): int =
+    match xs with
+    { nil => 0
+    ; cons(x)(rest) => x + sum(rest)
+    }
+end
+
+let half(n: int): option(int) = if(n % 2 == 0) then some(n / 2) else none
+
+let main: int =
+  List.sum(do List {
+    let! x = cons(1)(cons(2)(nil)) in
+    let! y = cons(10)(cons(4)(nil)) in
+    let o = do Option { let! h = half(y) in return! h + x } in
+    return! (match o with { none => 0; some(v) => v })
+  })
+    |};
+
+  (* Test 123: Outside of a block no module says what bind is *)
+  run_reject_test
+    ~name: "Reject: let! outside of a do block"
+    ~expected: "let! outside of do M { .. }"
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+let main: int =
+  match (let! x = some(1) in some(x)) with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 124: The module of a block has to define bind *)
+  run_reject_test
+    ~name: "Reject: do block of a module without bind"
+    ~expected: "let! in do Nothing: the module has no bind"
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+module Nothing = struct
+  let one: int = 1
+end
+
+let main: int =
+  match do Nothing { let! x = some(1) in some(x) } with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
   print_summary ()

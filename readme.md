@@ -151,6 +151,56 @@ let main: int = admit(granted)(issue(42))
 
 The type checker rejects `redeem(t) + redeem(t)` (used more than once), a function that ignores its ticket (never used), a function that returns its permit (erased variable used), and `pass(t)` if `a` is declared without `lin`.
 
+The language also has a syntax sugar similar to F# computation expressions or Haskell do-notation.
+Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas.
+
+```
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin state: type -> type -> type where
+  { st: {s}{a} (s -o tuple(a)(s)) -> state(s)(a)
+  }
+
+module LinState = struct
+  let run{s}{a}(m: state(s)(a))(x: s): tuple(a)(s) =
+    match m with
+    { st(f) => f(x)
+    }
+
+  let return{s}{a}(x: a): state(s)(a) = st(fun z =o mk_tuple(x)(z))
+
+  let bind{s}{a}{b}(m: state(s)(a))(f: a -o state(s)(b)): state(s)(b) =
+    st(fun z =o
+      match run(m)(z) with
+      { mk_tuple(v)(z2) => run(f(v))(z2)
+      })
+
+  let tick: state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
+
+  let get: state(int)(int) = st(fun z =o mk_tuple(z)(z))
+end
+
+let put_into(d: dest(int)): state(int)(unit) =
+  do LState {
+    let! u = LinState.tick in
+    let! z = LinState.get in
+    return! fill(d)(z)
+  }
+
+let main: int =
+  let init = alloc{int}() in
+  let r = update init with
+    { (d) =>
+      match LinState.run(put_into(d))(41) with
+      { mk_tuple(u)(z) => u
+      }
+    }
+  in
+  finalize(r)
+```
+
 ## Building and Running
 
 ### Prerequisites

@@ -29,7 +29,8 @@ type data_sort = Common.Types.data_sort
   - modules: maps the names of the modules in scope to their paths
   - signatures: the named signatures in scope
   - aliases: the modules in scope that stand for other modules
-  - env: what the modules in scope declare; M.x is looked up there *)
+  - env: what the modules in scope declare; M.x is looked up there
+  - monad: the module of the innermost do M { .. } around a term *)
 type conv_ctx =
   { type_vars: Ident.t StringMap.t
   ; term_vars: Ident.t StringMap.t
@@ -41,6 +42,7 @@ type conv_ctx =
   ; signatures: Mod.mod_type StringMap.t
   ; aliases: Path.subst
   ; env: Env.t
+  ; monad: string option
   }
 
 let empty_ctx : conv_ctx =
@@ -54,6 +56,7 @@ let empty_ctx : conv_ctx =
   ; signatures = StringMap.empty
   ; aliases = Path.none
   ; env = Env.empty
+  ; monad = None
   }
 
 let add_type_var ctx name id =
@@ -143,6 +146,28 @@ let lookup_term_symbol ctx name =
   | Some (m, x) ->
       let path = Path.access m x in
       Option.map (fun _ -> path) (find_opt Env.find_value ctx path)
+
+(* The definition x of the module of the do around: form is what stands for
+  a call of it *)
+let monad_member (ctx: conv_ctx) (form: string) (x: string) : Path.t =
+  match ctx.monad with
+    None -> failwith (form ^ " outside of do M { .. }")
+  | Some m ->
+      (match lookup_term_symbol ctx (m ^ "." ^ x) with
+        Some path -> path
+      | None ->
+          failwith (form ^ " in do " ^ m ^ ": the module has no " ^ x))
+
+(* How bind uses the function that is its last parameter: the rest of a
+  block is a one-shot function if bind takes one *)
+let continuation_use (ctx: conv_ctx) (bind: Path.t) : Common.Uses.use =
+  match find_opt Env.find_value ctx bind with
+    Some (v: Melcore.Module_lang.Lang.val_type) ->
+      (match List.rev v.interface.term_params with
+        (_, ty) :: _ ->
+          (match MT.as_arrow ty with Some (u, _, _) -> u | None -> Unr)
+      | [] -> Unr)
+  | None -> Unr
 
 (* ===== KIND CONVERSION ===== *)
 
@@ -646,6 +671,25 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       let x_id = Ident.mk x in
       let ctx' = add_term_var ctx x x_id in
       Trm.Let (x_id, ty_opt', t', term_of_ast ctx' u)
+
+  (* The module has to be in scope *)
+  | AST_Do (m, t) ->
+      ignore (module_path ctx m);
+      term_of_ast { ctx with monad = Some m } t
+
+  (* M.bind(t)(fun x => u) *)
+  | AST_LetBang (x, ty_opt, t, u) ->
+      let bind = monad_member ctx "let!" "bind" in
+      let t' = term_of_ast ctx t in
+      let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
+      let x_id = Ident.mk x in
+      let u' = term_of_ast (add_term_var ctx x x_id) u in
+      Trm.App (Trm.App (Trm.Sym bind, t'),
+        Trm.Lam (continuation_use ctx bind, x_id, ty_opt', u'))
+
+  (* M.return(t) *)
+  | AST_ReturnBang t ->
+      Trm.App (Trm.Sym (monad_member ctx "return!" "return"), term_of_ast ctx t)
   
   | AST_Match (t, clauses) ->
       let t' = term_of_ast ctx t in

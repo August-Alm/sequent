@@ -16,6 +16,7 @@ let keywords = [
   ("fun", KW_FUN);
   ("let", KW_LET);
   ("in", KW_IN);
+  ("do", KW_DO);
   ("match", KW_MATCH);
   ("with", KW_WITH);
   ("new", KW_NEW);
@@ -86,6 +87,8 @@ let rec token lexbuf =
   | ";" -> SEMICOLON
   | "@" -> AT
   | "," -> COMMA
+  | "let!" -> LETBANG
+  | "return!" -> RETURNBANG
   | integer ->
       let s = Sedlexing.Utf8.lexeme lexbuf in
       INT (Int64.of_string s)

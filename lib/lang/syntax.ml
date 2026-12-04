@@ -43,6 +43,12 @@ type ast =
   | AST_Lam of Common.Uses.use * type_args * term_args * ast
   (* let x = t in u or let x: a = t in u *)
   | AST_Let of string * (ast_typ option) * ast * ast
+  (* do M { t }: let! and return! in t are those of the module M *)
+  | AST_Do of string * ast
+  (* let! x = t in u or let! x: a = t in u, for M.bind(t)(fun x => u) *)
+  | AST_LetBang of string * (ast_typ option) * ast * ast
+  (* return! t, for M.return(t) *)
+  | AST_ReturnBang of ast
   (* match t with clauses *)
   | AST_Match of ast * (ast_clause list)
   (* new { clauses } *)
@@ -268,6 +274,16 @@ let rec ast_to_string (lvl: int) = function
     in
     "let " ^ x ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
     ident lvl ^ ast_to_string lvl u
+  | AST_Do (m, t) ->
+    "do " ^ m ^ " { " ^ ast_to_string lvl t ^ " }"
+  | AST_LetBang (x, ty_opt, t, u) ->
+    let ty_str = match ty_opt with
+        None -> "" | Some ty -> ": " ^ typ_to_string ty
+    in
+    "let! " ^ x ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
+    ident lvl ^ ast_to_string lvl u
+  | AST_ReturnBang t ->
+    "return! " ^ ast_to_string lvl t
   | AST_Match (t, clauses) ->
     let clauses_str =
       clauses

@@ -12,6 +12,7 @@
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
 %token EQEQ LESS AMPAMP BARBAR
+%token KW_DO LETBANG RETURNBANG
 %token <string> IDENT
 %token <string> QIDENT
 %token <int64> INT
@@ -19,6 +20,7 @@
 
 (* Precedence and associativity - lowest to highest *)
 %nonassoc DBLARROW DBLLOLLI (* lowest - lambda body extends as far right as possible *)
+%nonassoc RETURNBANG     (* return! ..., as far right as possible too *)
 %nonassoc KW_IN          (* let ... in ... *)
 %nonassoc KW_THEN KW_ELSE (* if ... then ... else ... *)
 %nonassoc KW_WITH KW_END (* match ... with ... *)
@@ -105,6 +107,15 @@ expr:
     { AST_Let (x, None, t, u) }
   | KW_LET x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
     { AST_Let (x, Some ty, t, u) }
+  (* Monadic blocks: do M { let! x = t in return! u } *)
+  | KW_DO m = name LBRACE t = expr RBRACE
+    { AST_Do (m, t) }
+  | LETBANG x = IDENT EQUAL t = expr KW_IN u = expr
+    { AST_LetBang (x, None, t, u) }
+  | LETBANG x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
+    { AST_LetBang (x, Some ty, t, u) }
+  | RETURNBANG t = expr
+    { AST_ReturnBang t }
   | t1 = expr op = binop t2 = expr
     { AST_Binop (op, t1, t2) }
   | KW_MATCH t = expr KW_WITH LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
