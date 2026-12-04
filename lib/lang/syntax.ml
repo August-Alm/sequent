@@ -175,6 +175,9 @@ type ast_item =
   | AST_Signature of string * ast_modtype
   (* open M: the components of M by their own names, in what follows *)
   | AST_Open of string
+  (* include M: the items of the file m.mc stand in its place. The parser
+    leaves them out; they are read from the file afterwards. *)
+  | AST_Include of string * ast_item list
 
 and ast_module =
   (* struct items end *)
@@ -427,5 +430,6 @@ let rec defs_to_string (defs: ast_defs) =
     | AST_Signature (name, s) ->
         "signature " ^ name ^ " = " ^ modtype_to_string s
     | AST_Open name -> "open " ^ name
+    | AST_Include (name, _) -> "include " ^ name
   in
   String.concat "\n\n" (List.map item_to_string defs)

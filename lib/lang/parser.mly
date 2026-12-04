@@ -7,7 +7,7 @@
 %token KW_LIN KW_UNR KW_ERA
 %token KW_IFZ KW_THEN KW_ELSE
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
-%token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE KW_FUNCTOR KW_OPEN
+%token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE KW_FUNCTOR KW_OPEN KW_INCLUDE
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
 %token <string> IDENT
@@ -232,6 +232,7 @@ definition:
     { AST_Module (name, AST_Seal (m, s)) }
   | KW_SIGNATURE name = IDENT EQUAL s = module_type { AST_Signature (name, s) }
   | KW_OPEN m = name { AST_Open m }
+  | KW_INCLUDE m = IDENT { AST_Include (m, []) }
 
 module_expr:
   | KW_STRUCT items = definitions KW_END { AST_Struct items }

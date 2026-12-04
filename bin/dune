@@ -1,4 +1,4 @@
 (executables
- (names test_pipeline compile)
+ (names test_pipeline test_stdlib compile)
  (libraries sequent lang)
  (flags (:standard -w -27)))

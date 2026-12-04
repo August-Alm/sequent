@@ -170,7 +170,7 @@ dune build
 ### Run Compiler
 
 ```bash
-$ dune exec bin/compile.exe -- --link examples/fibonacci.cd examples/fibonacci/fibonacci
+$ dune exec bin/compile.exe -- --link examples/fibonacci.mc examples/fibonacci/fibonacci
 $ cd examples/fibonacci
 $ sudo chmod +x fibonacci
 $ ./fibonacci 1000
@@ -188,28 +188,44 @@ Without `--link` the output is an assembly file. With `--link` it is an executab
 Several source files make up one program, in the order given. A file sees the files before it, and one of them defines `main` at its top level. A library is then a file with a module, and a program opens it:
 
 ```bash
-$ dune exec bin/compile.exe -- --link stdlib.cd myprogram.cd build/myprogram
+$ dune exec bin/compile.exe -- --link library.mc myprogram.mc build/myprogram
 ```
 
 ```
---- stdlib.cd
-module Stdlib = struct
+--- library.mc
+module Library = struct
   let twice(n: int): int = n + n
 end
 
---- myprogram.cd
-open Stdlib
+--- myprogram.mc
+open Library
 
 let main: int = twice(21)
 ```
 
 Every file is type-checked, but only the definitions that `main` reaches are compiled, so an unused part of a library costs nothing in the executable.
 
+A file can also include another one: `include Nat` stands for the items of the file `nat.mc` next to it. The standard library in `mc/` is put together this way. `mc/stdlib.mc` is a module `Stdlib` that includes `Nat`, `Option`, `Tuple`, `Pair`, `List` and `Vec`:
+
+```bash
+$ dune exec bin/compile.exe -- --link mc/stdlib.mc myprogram.mc build/myprogram
+```
+
+```
+--- myprogram.mc
+open Stdlib
+
+let main: int = Nat.to_int(Nat.add(Nat.of_int(40))(Nat.of_int(2)))
+```
+
 ### Run Tests
 
 ```bash
 # Test whole pipeline
 $ dune exec bin/test_pipeline.exe
+
+# Test the standard library
+$ dune exec bin/test_stdlib.exe
 ```
 
 ## Theoretical Background
@@ -230,7 +246,7 @@ This compiler is based on:
 - [ ] I/O
 - [ ] Sweeter syntax and inference
 - [ ] Nicer error messages
-- [ ] Module system
+- [x] Module system
 
 ## License
 

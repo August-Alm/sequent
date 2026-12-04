@@ -13,31 +13,78 @@ let is_main (p: Common.Identifiers.Path.t) : bool =
 
 module LangStage = struct
 
-  let parse_string (input: string)
-      : (Lang.Syntax.ast_defs, string) result =
+  open Lang.Syntax
+
+  let parse_string (input: string) : (ast_defs, string) result =
     try Ok (Lang.Parse.parse_defs_string input)
     with e ->  Error (Printf.sprintf "Parse error: %s" (Printexc.to_string e))
 
   (* A program is its files, in their order *)
-  let desugar (files: Lang.Syntax.ast_defs list)
+  let desugar (files: ast_defs list)
       : (Melcore.Module_lang.program, string) result =
     try Ok (Desugar.desugar files)
     with e ->
       Error (Printf.sprintf "Desugar error: %s" (Printexc.to_string e))
 
-  let to_melcore (input: string) =
-    let* ast = parse_string input in
-    let* desugared = desugar [ast] in
-    Ok desugared
+  (* The file that include M names: m.mc, next to the file that includes *)
+  let included_file (from: string) (name: string) : string =
+    Filename.concat (Filename.dirname from)
+      (String.uncapitalize_ascii name ^ ".mc")
 
-  (* The program of the files given by name and content *)
-  let files_to_melcore (files: (string * string) list) =
-    let* asts = List.fold_right (fun (name, input) rest ->
-      let* rest = rest in
-      match parse_string input with
-        Ok ast -> Ok (ast :: rest)
-      | Error msg -> Error (name ^ ": " ^ msg)
-    ) files (Ok []) in
+  (* The items of a file, with those of the files that it includes. read
+    gives the content of a file; including are the files being read. *)
+  let rec load ~(read: string -> (string, string) result)
+      (including: string list) (file: string) : (ast_defs, string) result =
+    let in_file = Result.map_error (fun msg -> file ^ ": " ^ msg) in
+    let rec items_of = function
+        [] -> Ok []
+      | item :: rest ->
+          let* item = item_of item in
+          let* rest = items_of rest in
+          Ok (item :: rest)
+    and item_of = function
+        AST_Include (name, _) ->
+          let* items = in_file (Result.map_error (fun msg ->
+            "include " ^ name ^ ": " ^ msg
+          ) (load ~read (file :: including) (included_file file name))) in
+          Ok (AST_Include (name, items))
+      | AST_Module (name, m) ->
+          let* m = module_of m in
+          Ok (AST_Module (name, m))
+      | (AST_Type _ | AST_Term _ | AST_Signature _ | AST_Open _) as item ->
+          Ok item
+    and module_of = function
+        AST_Struct items ->
+          let* items = items_of items in
+          Ok (AST_Struct items)
+      | AST_Seal (m, s) ->
+          let* m = module_of m in
+          Ok (AST_Seal (m, s))
+      | AST_Functor (x, s, body) ->
+          let* body = module_of body in
+          Ok (AST_Functor (x, s, body))
+      | AST_Apply (m, arg) ->
+          let* m = module_of m in
+          Ok (AST_Apply (m, arg))
+      | AST_ModPath _ as m -> Ok m
+    in
+    if List.mem file including then Error (file ^ " includes itself")
+    else
+      let* input = read file in
+      let* items = in_file (parse_string input) in
+      items_of items
+
+  (* The program of the files of these names *)
+  let files_to_melcore ~(read: string -> (string, string) result)
+      (files: string list) =
+    let rec load_all = function
+        [] -> Ok []
+      | file :: rest ->
+          let* ast = load ~read [] file in
+          let* rest = load_all rest in
+          Ok (ast :: rest)
+    in
+    let* asts = load_all files in
     desugar asts
 
 end

@@ -6,7 +6,8 @@
     compile --link <src_file>... <exe_file>    -- compile, assemble, and link
 
   The source files make up one program, in their order: a file sees the
-  files before it. One of them defines main.
+  files before it. One of them defines main. A file can include others:
+  include Nat stands for the items of nat.mc next to it.
   
   Compiles source code through the full pipeline:
   1. Parse and desugar to Melcore
@@ -28,11 +29,19 @@ let ( let* ) = Result.bind
 (* Path to the C driver, relative to the workspace root *)
 let driver_path = "aarch64_infrastructure/driver.c"
 
-let compile_sources (files: (string * string) list) (output_name: string)
+let read_file (path: string) : string =
+  let ic = open_in path in
+  let n = in_channel_length ic in
+  let s = really_input_string ic n in
+  close_in ic;
+  s
+
+let compile_sources (files: string list) (output_name: string)
     : (string, string) result =
   
   (* Stage 1: Parse and desugar *)
-  let* program = Pipe.LangStage.files_to_melcore files in
+  let read file = try Ok (read_file file) with Sys_error msg -> Error msg in
+  let* program = Pipe.LangStage.files_to_melcore ~read files in
   
   (* Stage 2: Melcore type-check, then only what main reaches *)
   let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
@@ -74,13 +83,6 @@ let compile_sources (files: (string * string) list) (output_name: string)
   
   Ok asm_string
 
-let read_file (path: string) : string =
-  let ic = open_in path in
-  let n = in_channel_length ic in
-  let s = really_input_string ic n in
-  close_in ic;
-  s
-
 let write_file (path: string) (content: string) : unit =
   let oc = open_out path in
   output_string oc content;
@@ -109,15 +111,6 @@ let print_usage () =
   Printf.eprintf "  %s <src_file>... <asm_file>          -- compile to assembly\n" Sys.argv.(0);
   Printf.eprintf "  %s --link <src_file>... <exe_file>   -- compile, assemble, and link\n" Sys.argv.(0)
 
-(* The source files with their contents *)
-let read_sources (src_files: string list) : (string * string) list =
-  List.map (fun src_file ->
-    try (src_file, read_file src_file)
-    with Sys_error msg ->
-      Printf.eprintf "Error reading %s: %s\n" src_file msg;
-      exit 1
-  ) src_files
-
 let () =
   let (link_mode, args) = match List.tl (Array.to_list Sys.argv) with
       "--link" :: rest -> (true, rest) | args -> (false, args) in
@@ -125,7 +118,6 @@ let () =
   let (src_files, out_file) = match List.rev args with
       out_file :: (_ :: _ as sources) -> (List.rev sources, out_file)
     | _ -> print_usage (); exit 1 in
-  let files = read_sources src_files in
   let shown_sources = String.concat " " src_files in
   
   if link_mode then begin
@@ -136,7 +128,7 @@ let () =
     let obj_file = base_name ^ ".o" in
     let output_name = Filename.basename base_name in
     
-    match compile_sources files output_name with
+    match compile_sources src_files output_name with
       Error msg ->
         Printf.eprintf "Compilation failed:\n%s\n" msg;
         exit 1
@@ -160,7 +152,7 @@ let () =
     let asm_file = out_file in
     let output_name = Filename.remove_extension (Filename.basename asm_file) in
     
-    match compile_sources files output_name with
+    match compile_sources src_files output_name with
       Ok asm_string ->
         ensure_dir asm_file;
         (try 

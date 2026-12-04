@@ -953,7 +953,8 @@ let open_module (ctx: conv_ctx) (name: string) : conv_ctx =
   form a group *)
 let rec split_group (items: ast_defs) : ast_defs * ast_defs =
   match items with
-    [] | (AST_Module _ | AST_Signature _ | AST_Open _) :: _ -> ([], items)
+    [] | (AST_Module _ | AST_Signature _ | AST_Open _ | AST_Include _) :: _ ->
+      ([], items)
   | item :: rest ->
       let (group, rest) = split_group rest in (item :: group, rest)
 
@@ -1033,6 +1034,9 @@ let rec structure_of_ast (ctx: conv_ctx) (files: ast_defs list)
   (* Nor are the names that open brings into scope *)
   | (AST_Open name :: rest) :: later ->
       structure_of_ast (open_module ctx name) (rest :: later)
+  (* The items of an included file are a file of their own *)
+  | (AST_Include (_, items) :: rest) :: later ->
+      structure_of_ast ctx (items :: rest :: later)
   | items :: later ->
       let (group, rest) = split_group items in
       let (ctx, types, defs) = group_of_ast ctx group in

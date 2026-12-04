@@ -41,6 +41,7 @@ let keywords = [
   ("signature", KW_SIGNATURE);
   ("functor", KW_FUNCTOR);
   ("open", KW_OPEN);
+  ("include", KW_INCLUDE);
 ]
 
 let keyword_table =

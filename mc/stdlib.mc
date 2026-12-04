@@ -1,0 +1,16 @@
+--- The standard library. The order matters: a module sees those before it.
+module Stdlib = struct
+  include Nat
+  include Option
+  include Tuple
+  include Pair
+  include List
+  include Vec
+  
+  type nat = Nat.nat
+  type option(a: type) = Option.option(a)
+  type tuple(a: type)(b: type) = Tuple.tuple(a)(b)
+  type pair(a: type)(b: type) = Pair.pair(a)(b)
+  type list(a: type) = List.list(a)
+  type vec(a: type)(n: Nat.nat) = Vec.vec(a)(n)
+end
