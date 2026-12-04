@@ -597,43 +597,29 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     - Setting tag
     - Loading args from block in target's branch *)
   | CLet { ctx=_; v; v_typ; dec; xtor; args; tail_ctx; body } ->
-      (* TEMPORARILY DISABLED: direct-branch optimization
-        Check for direct-branch optimization pattern:
-        body = CJump { label = target; args = [(v, _)] }
-        where target is in switch_defs and handles xtor *)
-      let try_direct_branch () = None in
-      (* DISABLED: Direct branch optimization causes issues
+      let try_direct_branch () =
         match body with
-          CJump { label = target; args = jump_args; _ } ->
-            (match jump_args with
-              [(jump_v, _)] when Ident.equal jump_v v ->
-                (* Found pattern: let v = xtor(args); jump target(v) *)
-                (match Path.find_opt target switch_defs with
-                  Some info when List.exists (Path.equal xtor) info.branch_xtors ->
-                    (* Target starts with switch and has branch for this xtor *)
-                    let target_idx = label_index lmap target in
-                    let xtor_original_idx =
-                      match List.find_opt (fun (x: xtor) ->
-                        Path.equal x.name xtor
-                      ) dec.xtors
-                      with
-                        Some x -> x.original_index
-                      | None -> 0
-                    in
-                    Some (target_idx, xtor_original_idx)
-                | _ -> None)
+          CJump { label = target; args = [(jump_v, _)]; _ }
+            when Ident.equal jump_v v && tail_ctx = [] ->
+            (match Path.find_opt target switch_defs with
+              Some info when info.tail_ctx_size = 0
+                  && List.exists (Path.equal xtor) info.branch_xtors ->
+                let branch_idx =
+                  match List.find_opt (fun (x: xtor) ->
+                    Path.equal x.name xtor
+                  ) dec.xtors
+                  with
+                    Some x -> x.original_index
+                  | None -> 0
+                in
+                Some (label_index lmap target, branch_idx)
             | _ -> None)
         | _ -> None
-      in *)
+      in
       (match try_direct_branch () with
-        Some (_target_idx, _branch_idx) ->
-          (* OPTIMIZATION: Jump directly to target's branch.
-            Move args to branch parameter positions and branch. *)
-          let _num_args = List.length args in
-          let _graph = Array.make 32 [] in
-          List.iteri (fun _i ((_arg, _ct): var * chiral_typ) -> ()
-          ) args;
-          failwith "direct branch disabled"
+        Some (target_idx, branch_idx) ->
+          (* With both tails empty the args already sit where the branch expects them *)
+          return [B (direct_entry_label target_idx branch_idx)]
       | None ->
           (* Normal path: construct the value *)
           let new_ctx = (v, v_typ) :: tail_ctx in
@@ -823,7 +809,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         BR Register.temp :: [])               (* Branch via X2 *)
 
   (* AxiomDest: cut between dest producer and dest consumer
-     Like CAxiom but for dest(T) type. Same calling convention. *)
+    Like CAxiom but for dest(T) type. Same calling convention. *)
   | CAxiomDest { ctx; k; _ } ->
       let k_code_reg = symbol_location2 ctx k in
       return (

@@ -21,6 +21,7 @@ int main(int argc, char *argv[]) {
   struct ret_val_mem val_mem;
   long heapsize = 1024 * 1024 * 32;
   void* heap = calloc(heapsize, sizeof(void));
+  // The compiled code takes the last parameter of main first
   switch (argc) {
     case 1:
       val_mem = asm_main0(heap);
@@ -32,20 +33,20 @@ int main(int argc, char *argv[]) {
     case 3:
       input1 = (int64_t)atoi(argv[1]);
       input2 = (int64_t)atoi(argv[2]);
-      val_mem = asm_main2(heap, input1, input2);
+      val_mem = asm_main2(heap, input2, input1);
       break;
     case 4:
       input1 = (int64_t)atoi(argv[1]);
       input2 = (int64_t)atoi(argv[2]);
       input3 = (int64_t)atoi(argv[3]);
-      val_mem = asm_main3(heap, input1, input2, input3);
+      val_mem = asm_main3(heap, input3, input2, input1);
       break;
     case 5:
       input1 = (int64_t)atoi(argv[1]);
       input2 = (int64_t)atoi(argv[2]);
       input3 = (int64_t)atoi(argv[3]);
       input4 = (int64_t)atoi(argv[4]);
-      val_mem = asm_main4(heap, input1, input2, input3, input4);
+      val_mem = asm_main4(heap, input4, input3, input2, input1);
       break;
     case 6:
       input1 = (int64_t)atoi(argv[1]);
@@ -53,7 +54,7 @@ int main(int argc, char *argv[]) {
       input3 = (int64_t)atoi(argv[3]);
       input4 = (int64_t)atoi(argv[4]);
       input5 = (int64_t)atoi(argv[5]);
-      val_mem = asm_main5(heap, input1, input2, input3, input4, input5);
+      val_mem = asm_main5(heap, input5, input4, input3, input2, input1);
       break;
     case 7:
       input1 = (int64_t)atoi(argv[1]);
@@ -62,7 +63,7 @@ int main(int argc, char *argv[]) {
       input4 = (int64_t)atoi(argv[4]);
       input5 = (int64_t)atoi(argv[5]);
       input6 = (int64_t)atoi(argv[6]);
-      val_mem = asm_main6(heap, input1, input2, input3, input4, input5, input6);
+      val_mem = asm_main6(heap, input6, input5, input4, input3, input2, input1);
       break;
     case 8:
       input1 = (int64_t)atoi(argv[1]);
@@ -72,7 +73,7 @@ int main(int argc, char *argv[]) {
       input5 = (int64_t)atoi(argv[5]);
       input6 = (int64_t)atoi(argv[6]);
       input7 = (int64_t)atoi(argv[7]);
-      val_mem = asm_main7(heap, input1, input2, input3, input4, input5, input6, input7);
+      val_mem = asm_main7(heap, input7, input6, input5, input4, input3, input2, input1);
       break;
     default:
       printf("arguments are too many\n");
