@@ -566,7 +566,8 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       " = " ^ pp_typ ~cfg refined ^ ", which only holds in one branch of a \
       match; add a type annotation"
   | UnresolvedType t ->
-      "cannot infer type " ^ pp_typ ~cfg t ^ "; add a type annotation"
+      "cannot infer type " ^ pp_typ ~cfg t ^
+      "; add a type annotation or a type argument"
   | KindError ke ->
       "kind error: " ^ pp_kind_error ~cfg ke
   | UsageMismatch { var; declared = Common.Uses.Era; _ } ->

@@ -2604,4 +2604,178 @@ let main: int = if(1) then 2 else 3
 let main: int = 1 + true
     |};
 
+  (* Test 108: The binders of a clause are in the order of its arguments *)
+  run_test
+    ~name: "New clause with arguments of different types"
+    ~expected: 42
+    {|
+code k: type where { two: k -> int -> unit -> int }
+
+let v: k = new k { two(n)(u) => n + 1 }
+
+let main: int = two(v)(41)(())
+    |};
+
+  (* Test 109: Both boxes are dropped before the sum, and 7 stays where the
+    sum reads it *)
+  run_test
+    ~name: "Every variable dropped at once"
+    ~expected: 42
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+let main: int = (let u = mk(1) in 7) + (let w = mk(2) in 35)
+    |};
+
+  (* Test 110: The function ignores its argument, which is still evaluated *)
+  run_test
+    ~name: "Ignored argument that fills a destination"
+    ~expected: 4242
+    {|
+let h(d: dest(int)): unit = (fun(u: unit) => ())(fill(d)(4242))
+
+let main: int =
+  let init = alloc{int}() in
+  let r = update init with { (d) => h(d) } in
+  finalize(r)
+    |};
+
+  (* Test 111: No type argument is written on a constructor, a pattern or a
+    call, also where a polymorphic definition is an argument *)
+  run_test
+    ~name: "Type arguments left out"
+    ~expected: 42
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
+  match xs with
+  { nil => nil
+  ; cons(x)(rest) => cons(f(x))(map(f)(rest))
+  }
+
+let sum(xs: list(int)): int =
+  match xs with
+  { nil => 0
+  ; cons(x)(rest) => x + sum(rest)
+  }
+
+let id{a}(x: a): a = x
+
+let main: int = sum(map(id)(map(fun x => x * 2)(cons(1)(cons(20)(nil)))))
+    |};
+
+  (* Test 112: The clauses of new bind no type variables, and the destructors
+    are called without type arguments *)
+  run_test
+    ~name: "Type arguments left out: dictionary"
+    ~expected: 42
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+code option_monad: type where
+  { ret: {a} option_monad -> a -> option(a)
+  ; bnd: {a}{b} option_monad -> option(a) -> (a -> option(b)) -> option(b)
+  }
+
+let option_m: option_monad =
+  new option_monad
+  { ret(x) => some(x)
+  ; bnd(o)(f) => match o with { none => none; some(v) => f(v) }
+  }
+
+let main: int =
+  match bnd(option_m)(some(41))(fun x => ret(option_m)(x + 1)) with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 113: The function comes before the list that tells what p is *)
+  run_test
+    ~name: "Type arguments left out: function argument first"
+    ~expected: 42
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+let fold{a}{b}(f: b -> a -> b)(init: b)(xs: list(a)): b =
+  match xs with
+  { nil => init
+  ; cons(x)(rest) => fold(f)(f(init)(x))(rest)
+  }
+
+let main: int =
+  fold(fun acc p => match p with { mk_tuple(x)(y) => acc + x * y })(0)
+    (cons(mk_tuple(6)(7))(nil))
+    |};
+
+  (* Test 114: unfold without type arguments, and f() for a unit argument *)
+  run_test
+    ~name: "Type arguments left out: unfold, and f()"
+    ~expected: 42
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let offset(u: unit): int = 2
+
+let both(d: dest(list(int))): unit =
+  let (d1, d2) = d @ cons in
+  let u = fill(d1)(40) in fill(d2)(nil)
+
+let main: int =
+  let init = alloc{list(int)}() in
+  let r = update init with { (d) => both(d) } in
+  match finalize(r) with
+  { nil => 0
+  ; cons(x)(rest) => x + offset()
+  }
+    |};
+
+  (* Test 115: An inferred type argument has to fit the bound as a written one *)
+  run_reject_test
+    ~name: "Reject: inferred linear type argument"
+    ~expected: "cannot be instantiated with the linear type dest(int)"
+    {|
+data pair: type -> type -> type where
+  { mk: {a}{b} a -> b -> pair(a)(b)
+  }
+
+let dup{a}(x: a): pair(a)(a) = mk(x)(x)
+
+let f(d: dest(int)): pair(dest(int))(dest(int)) = dup(d)
+
+let main: int = 0
+    |};
+
+  (* Test 116: Nothing says what the type argument of none is *)
+  run_reject_test
+    ~name: "Reject: type argument left unknown"
+    ~expected: "cannot infer type option("
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+let main: int = let x = none in 3
+    |};
+
   print_summary ()

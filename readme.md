@@ -44,7 +44,7 @@ code stream: type -> type where
 
 let ints_from(i: int): stream(int) =
   new { state => i
-      ; next => some{stream(int)}(ints_from(i + 1))
+      ; next => some(ints_from(i + 1))
       }
 ```
 
@@ -70,14 +70,14 @@ data vec: type -> nat -> type where
 
 let replicate{a}{n: nat}(x: a)(k: single_nat(n)): vec(a)(n) =
   match k with
-  { single_zero => nil{a}
-  ; single_succ{m}(k') => cons{a}{m}(x)(replicate{a}{m}(x)(k'))
+  { single_zero => nil
+  ; single_succ(k') => cons(x)(replicate(x)(k'))
   }
 
 let length{a}{n: nat}(v: vec(a)(n)): single_nat(n) =
   match v with
-  { nil{_} => single_zero
-  ; cons{_}{m}(x)(xs) => single_succ{m}(length{a}{m}(xs))
+  { nil => single_zero
+  ; cons(x)(xs) => single_succ(length(xs))
   }
 
 let add(m: nat)(n: nat): nat =
@@ -89,14 +89,14 @@ let add(m: nat)(n: nat): nat =
 --- The `add` function has been promoted to the type level!
 let append{a}{m: nat}{n: nat}(xs: vec(a)(m))(ys: vec(a)(n)): vec(a)(add(m)(n)) =
   match xs with
-  { nil{_} => ys
-  ; cons{_}{k}(x)(rest) => cons{a}{add(k)(n)}(x)(append{a}{k}{n}(rest)(ys))
+  { nil => ys
+  ; cons(x)(rest) => cons(x)(append(rest)(ys))
   }
 
 --- Note that the compiler knows that this is safe (exhaustive).
 let head{a}{n: nat}(v: vec(a)(succ(n))): a =
   match v with
-  { cons{_}{_}(x)(rest) => x
+  { cons(x)(rest) => x
   }
 ```
 
@@ -110,16 +110,16 @@ data list: type -> type where
 
 let map_dsp{a}{b}(f: a -> b)(xs: list(a))(ds: dest(list(b))): unit =
   match xs with
-  { nil{_} => fill(ds)(nil{b})
-  ; cons{_}(x)(xs) =>
-      let (d, ds) = ds @ cons{b} in
+  { nil => fill(ds)(nil)
+  ; cons(x)(xs) =>
+      let (d, ds) = ds @ cons in
       let _ = fill(d)(f(x)) in
-      map_dsp{a}{b}(f)(xs)(ds)
+      map_dsp(f)(xs)(ds)
   }
 
 let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
   let init = alloc{list(b)}() in
-  let r = update init with { (ds) => map_dsp{a}{b}(f)(xs)(ds) } in
+  let r = update init with { (ds) => map_dsp(f)(xs)(ds) } in
   finalize(r)
 ```
 
@@ -144,12 +144,12 @@ let redeem(t: ticket): int =
 --- `lin a` may be instantiated with a linear type, so x is used exactly once
 let pass{lin a}(x: a): a = x
 
-let admit(p: permit)(t: ticket): int = redeem(pass{ticket}(t))
+let admit(p: permit)(t: ticket): int = redeem(pass(t))
 
 let main: int = admit(granted)(issue(42))
 ```
 
-The type checker rejects `redeem(t) + redeem(t)` (used more than once), a function that ignores its ticket (never used), a function that returns its permit (erased variable used), and `pass{ticket}` if `a` is declared without `lin`.
+The type checker rejects `redeem(t) + redeem(t)` (used more than once), a function that ignores its ticket (never used), a function that returns its permit (erased variable used), and `pass(t)` if `a` is declared without `lin`.
 
 ## Building and Running
 
@@ -245,7 +245,7 @@ This compiler is based on:
 - [ ] Primitive strings
 - [ ] Array support
 - [ ] I/O
-- [ ] Sweeter syntax and inference
+- [x] Sweeter syntax and inference
 - [ ] Nicer error messages
 - [x] Module system
 

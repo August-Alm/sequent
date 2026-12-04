@@ -67,9 +67,10 @@ let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ~name
     let typed_defs = Pipe.MelcoreStage.prune typed_defs in
     print_endline "2. Melcore type-check: OK";
 
-    (* Stage 3: Normalize *)
+    (* Stage 3: Inline small definitions, then normalize *)
+    let typed_defs = Pipe.MelcoreStage.inline typed_defs in
     let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
-    print_endline "3. Normalize: OK";
+    print_endline "3. Inline + Normalize: OK";
     (* Debug: print normalized Melcore for main *)
     (match Path.find_opt (Path.of_string "main") norm_defs with
       Some main_def ->
@@ -217,6 +218,7 @@ let run_reject_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
     let* program = to_melcore libs before source in
     let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
     let typed_defs = Pipe.MelcoreStage.prune typed_defs in
+    let typed_defs = Pipe.MelcoreStage.inline typed_defs in
     let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
     let* (types_ctx, core_defs) = Pipe.MelcoreStage.encode decs norm_defs in
     let* (types_ctx, core_defs) = Pipe.CoreStage.type_check types_ctx core_defs in

@@ -12,7 +12,7 @@
   Compiles source code through the full pipeline:
   1. Parse and desugar to Melcore
   2. Type-check in Melcore, and drop what main does not reach
-  3. Normalize and encode to Core
+  3. Inline small definitions, normalize and encode to Core
   4. Type-check in Core
   5. Focus to Focused
   6. Type-check in Focused
@@ -47,7 +47,8 @@ let compile_sources (files: string list) (output_name: string)
   let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
   let typed_defs = Pipe.MelcoreStage.prune typed_defs in
   
-  (* Stage 3: Normalize *)
+  (* Stage 3: Inline small definitions, then normalize *)
+  let typed_defs = Pipe.MelcoreStage.inline typed_defs in
   let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
   
   (* Stage 4: Encode to Core *)

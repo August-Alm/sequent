@@ -124,6 +124,9 @@ expr_app:
   (* Function application: f(x) *)
   | f = expr_app LPAREN arg = expr RPAREN
     { AST_App (f, arg) }
+  (* Application to unit: f() *)
+  | f = expr_app LPAREN RPAREN
+    { AST_App (f, AST_Unit) }
   (* Type application: f{T} *)
   | f = expr_app LBRACE ty = typ RBRACE
     { AST_Ins (f, ty) }

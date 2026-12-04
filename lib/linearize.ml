@@ -379,12 +379,13 @@ let is_identity_reordering
     List.for_all2 Common.Identifiers.Ident.equal subst_order current_ctx &&
     List.for_all (fun (new_v, old_v) -> Common.Identifiers.Ident.equal new_v old_v) subst
 
-(* Wrap command with substitution if reordering is needed *)
+(* Wrap command with substitution if reordering is needed. An empty
+  substitution drops every variable: only for an empty context is it none. *)
 let wrap_with_reordering 
     (current_ctx: Common.Identifiers.Ident.t list)
     (subst: (Common.Identifiers.Ident.t * Common.Identifiers.Ident.t) list)
     (cmd: ATm.command) : ATm.command =
-  if subst = [] || is_identity_reordering current_ctx subst then cmd
+  if is_identity_reordering current_ctx subst then cmd
   else ATm.Substitute (subst, cmd)
 
 (* Apply rename_map to a variable reference: if v is renamed, return its actual context name *)

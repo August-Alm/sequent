@@ -110,6 +110,11 @@ module MelcoreStage = struct
     match List.find_opt (fun (p, _) -> is_main p) (Path.to_list defs) with
       Some (main, _) -> Melcore.Reachable.keep [main] defs
     | None -> defs
+
+  (* Calls of small definitions are replaced by their bodies. What main no
+    longer reaches after that is dropped. *)
+  let inline (defs: MTerms.typed_definitions) : MTerms.typed_definitions =
+    prune (Melcore.Inline.definitions defs)
     
   let normalize (defs: MTerms.typed_definitions)
       : MTerms.typed_definitions =
