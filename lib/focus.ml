@@ -988,9 +988,13 @@ module Collapse = struct
             (* For now, just substitute a := x and hope s1's effects are captured *)
             let h = Sub.add a x Sub.empty in
             collapse_command ctx parity (Target.rename h s2))
-    | Target.Binop (op, x, y, k, cont) -> FTm.Binop (op, x, y, k, collapse_command ctx parity cont)
+    | Target.Binop (op, x, y, k, cont) ->
+        FTm.Binop (op, x, Common.External.Variable y, k,
+          collapse_command ctx parity cont)
     | Target.Unop (op, x, k, cont) -> FTm.Unop (op, x, k, collapse_command ctx parity cont)
-    | Target.If (v, s1, s2) -> FTm.If (v, collapse_command ctx parity s1, collapse_command ctx parity s2)
+    | Target.If (v, s1, s2) ->
+        FTm.If (Common.External.Nonzero v,
+          collapse_command ctx parity s1, collapse_command ctx parity s2)
     | Target.Alloc (v, d, ty, cont) -> FTm.Alloc (v, d, focus_type ty, collapse_command ctx parity cont)
     | Target.Fill (d, v, ty, cont) -> FTm.Fill (d, v, focus_type ty, collapse_command ctx parity cont)
     | Target.Unfold (xi_vars, d, dec, xtor, cont) -> 

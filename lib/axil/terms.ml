@@ -158,9 +158,9 @@ type command =
       ; branch: command
       ; cont: command
       }
-  | Binop of binop * var * var * var * command  (* op(x, y) { v ⇒ s } *)
+  | Binop of binop * var * operand * var * command  (* op(x, y) { v ⇒ s } *)
   | Unop of unop * var * var * command          (* op(x) { v ⇒ s } *)
-  | If of var * command * command    (* if(v) { sThen; sElse }: sThen unless v is 0 *)
+  | If of test * command * command   (* if(test) { sThen; sElse }: sThen if the test holds *)
 
   (* Destination primitives *)
 
@@ -801,19 +801,16 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
 
   (* op(x, y) { v => s } - doesn't consume x, y; introduces v : Prd Int at head *)
   | Binop (_, x, y, v, body) ->
-      let* x_ct = lookup_var ctx x in
-      let* y_ct = lookup_var ctx y in
-      let* x_ty = expect_prd x_ct in
-      let* y_ty = expect_prd y_ct in
       let int_ty = Ext Int in
-      (match unify x_ty int_ty subs with
-        None -> Error (UnificationFailed (x_ty, int_ty))
-      | Some subs' ->
-          (match unify y_ty int_ty subs' with
-            None -> Error (UnificationFailed (y_ty, int_ty))
-          | Some subs'' ->
-              let v_typ = Prd int_ty in
-              check_command (prepend ctx v v_typ) subs'' body))
+      let* subs' = List.fold_left (fun acc x ->
+        let* subs = acc in
+        let* x_ct = lookup_var ctx x in
+        let* x_ty = expect_prd x_ct in
+        match unify x_ty int_ty subs with
+          None -> Error (UnificationFailed (x_ty, int_ty))
+        | Some subs' -> Ok subs'
+      ) (Ok subs) (x :: operand_vars y) in
+      check_command (prepend ctx v (Prd int_ty)) subs' body
 
   (* op(x) { v => s } - doesn't consume x; introduces v : Prd Int at head *)
   | Unop (_, x, v, body) ->
@@ -860,16 +857,19 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
       check_command (prepend remaining_typed_ctx k (cns dest_ty)) subs cont
 
-  (* if(v) { then; else } - doesn't consume v *)
-  | If (v, then_cmd, else_cmd) ->
-      let* v_ct = lookup_var ctx v in
-      let* v_ty = expect_prd v_ct in
+  (* if(test) { then; else } - doesn't consume the ints that the test reads *)
+  | If (test, then_cmd, else_cmd) ->
       let int_ty = Ext Int in
-      (match unify v_ty int_ty subs with
-        None -> Error (UnificationFailed (v_ty, int_ty))
-      | Some subs' ->
-          let* _ = check_command ctx subs' then_cmd in
-          check_command ctx subs' else_cmd)
+      let* subs' = List.fold_left (fun acc v ->
+        let* subs = acc in
+        let* v_ct = lookup_var ctx v in
+        let* v_ty = expect_prd v_ct in
+        match unify v_ty int_ty subs with
+          None -> Error (UnificationFailed (v_ty, int_ty))
+        | Some subs' -> Ok subs'
+      ) (Ok subs) (test_vars test) in
+      let* _ = check_command ctx subs' then_cmd in
+      check_command ctx subs' else_cmd
 
   (* ret τ v - returns the value v *)
   | Ret (ty, v) ->

@@ -607,7 +607,7 @@ let main: int =
     ~name: "Destinations parsing"
     ~expected: 3
     {|
-let test_alloc{a}(u: unit): lack(a)(dest(a)) =
+let test_alloc{a}(): lack(a)(dest(a)) =
   alloc{a}()
 
 let test_fill(d: dest(int))(v: int): unit =
@@ -2918,9 +2918,9 @@ module LinState = struct
       { mk_tuple(v)(z2) => run(f(v))(z2)
       })
 
-  let tick(u: unit): state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
+  let tick(): state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
 
-  let get(u: unit): state(int)(int) = st(fun z =o mk_tuple(z)(z))
+  let get(): state(int)(int) = st(fun z =o mk_tuple(z)(z))
 end
 
 let put_into(d: dest(int)): state(int)(unit) =
@@ -3119,6 +3119,67 @@ let main: int =
   let _ = Unsafe.release(a) in
   let _ = Unsafe.release(a) in
   5
+    |};
+
+  (* Test 128: An if tests a comparison itself, with a literal as its second
+    operand if there is one. The numbers come out of a recursion, so that
+    no test is decided before the program runs, except in folded. *)
+  run_test
+    ~name: "If: the forms of its test"
+    ~expected: 72
+    {|
+let later(n: int)(k: int): int = if(k == 0) then n else later(n)(k - 1)
+
+let sign(n: int): int = if(n < 0) then 0 - 1 else if(n == 0) then 0 else 1
+
+let big(n: int): int = if(n == 100000) then 1 else if(n < 5000) then 2 else 3
+
+let left(n: int): int = if(0 < n) then 1 else 0
+
+let both(a: int)(b: int): int =
+  if(not(a < b)) then (if(not(a == b)) then 1 else 2) else 3
+
+let folded(n: int): int = if(3 < 5) then (if(true) then n else 0) else 1000
+
+let keep(a: int)(b: int): int =
+  let c = a == b in
+  if(c) then (if(c) then 10 else 20) else (if(c) then 30 else 40)
+
+let main: int =
+  let five = later(5)(1) in
+  let seven = later(7)(2) in
+  sign(0 - five) + sign(five - 5) + sign(seven)
+  + big(later(100000)(1)) + big(seven) + big(seven + 5000)
+  + left(seven) + left(0 - seven)
+  + both(seven + 2)(seven) + both(seven)(seven) + both(five)(seven)
+  + folded(seven + 2)
+  + keep(seven)(seven) + keep(five)(seven)
+    |};
+
+  (* Test 129: An abort has the type that its place asks for, and nothing
+    runs after it *)
+  run_fail_test
+    ~name: "Unsafe: abort at a data type"
+    ~expected: "aborted with code 3"
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let tail(xs: list(int)): list(int) =
+  match xs with
+  { nil => Unsafe.abort(3)
+  ; cons(x)(rest) => rest
+  }
+
+let sum(xs: list(int)): int =
+  match xs with
+  { nil => 0
+  ; cons(x)(rest) => x + sum(rest)
+  }
+
+let main: int = sum(tail(cons(1)(cons(2)(nil)))) + sum(tail(nil))
     |};
 
   print_summary ()

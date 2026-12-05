@@ -81,6 +81,7 @@ type instruction =
   (* rd = rn + (rm << shift) *)
   | ADDSL of Register.t * Register.t * Register.t * int
   | ADDI of Register.t * Register.t * int
+  | SUB of Register.t * Register.t * Register.t
   | SUBI of Register.t * Register.t * int
   | MUL of Register.t * Register.t * Register.t
   | SDIV of Register.t * Register.t * Register.t
@@ -102,9 +103,9 @@ type instruction =
   (* 1 if the last comparison found the first operand less, else 0 *)
   | CSETLT of Register.t
   | BEQ of string
+  | BNE of string
   | BLT of string
-  (* Branch if the first operand of the last comparison was lower, both unsigned *)
-  | BLO of string
+  | BGE of string
   | LAB of string
   (* A call of the runtime in the driver: its name, the register of the
     argument, the register of the result, and the registers that are in use
@@ -117,9 +118,7 @@ type code = instruction list
 module Runtime = struct
   let alloc = "seq_alloc"
   let free = "seq_free"
-  let bounds_error = "seq_bounds_error"
-  (* Where compiled code branches when an index is out of bounds *)
-  let bounds_label = "bounds_error"
+  let abort = "seq_abort"
 end
 
 module Code = struct
@@ -175,6 +174,7 @@ module Code = struct
     | ADDSL (rd, rn, rm, shift) ->
         Printf.sprintf "ADD %s, %s, %s, LSL #%d" (x rd) (x rn) (x rm) shift
     | ADDI (rd, rn, imm) -> Printf.sprintf "ADD %s, %s, %d" (x rd) (x rn) imm
+    | SUB (rd, rn, rm) -> Printf.sprintf "SUB %s, %s, %s" (x rd) (x rn) (x rm)
     | SUBI (rd, rn, imm) -> Printf.sprintf "SUB %s, %s, %d" (x rd) (x rn) imm
     | MUL (rd, rn, rm) -> Printf.sprintf "MUL %s, %s, %s" (x rd) (x rn) (x rm)
     | SDIV (rd, rn, rm) -> Printf.sprintf "SDIV %s, %s, %s" (x rd) (x rn) (x rm)
@@ -194,8 +194,9 @@ module Code = struct
     | CSETEQ rd -> Printf.sprintf "CSET %s, EQ" (x rd)
     | CSETLT rd -> Printf.sprintf "CSET %s, LT" (x rd)
     | BEQ label -> Printf.sprintf "BEQ %s" label
+    | BNE label -> Printf.sprintf "BNE %s" label
     | BLT label -> Printf.sprintf "BLT %s" label
-    | BLO label -> Printf.sprintf "BLO %s" label
+    | BGE label -> Printf.sprintf "BGE %s" label
     | LAB label -> Printf.sprintf "\n%s:" label
     | CALL (name, arg, res, live) -> emit_call name arg res live
 

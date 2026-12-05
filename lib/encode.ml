@@ -709,6 +709,20 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let v = Ident.fresh () in
       encode_term_inner ctx (MTm.TypedLet (v, tm, MTm.TypedVar (v, ty), ty))
 
+  (* Unsafe.abort{a}(t) : a
+     Encoded as: μk. ⟨μj. abort(t', j) | μ̃r. end⟩
+     Nothing goes to k: the code after an abort is not there. *)
+  | MTm.TypedAbort (t_tm, ty) ->
+      let t' = encode_term ctx t_tm in
+      let ty' = encode_type ctx.data_sorts ty in
+      let k = Ident.fresh () in
+      let j = Ident.fresh () in
+      let r = Ident.fresh () in
+      CTm.MuPrd (ty', k,
+        CTm.Cut (CTy.Ext Int,
+          CTm.MuPrd (CTy.Ext Int, j, CTm.Unop (Abort, t', CTm.Var j)),
+          CTm.MuCns (CTy.Ext Int, r, CTm.End)))
+
   (* Unsafe.put(p)(t) : unit
      Encoded as: μk. ⟨p' | μ~x. ⟨t' | μ~v. put{a} x v; ⟨() | k⟩⟩⟩ *)
   | MTm.TypedPut (p_tm, t_tm, result_ty) ->

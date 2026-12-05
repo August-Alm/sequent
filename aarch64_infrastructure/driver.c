@@ -19,7 +19,7 @@ struct ret_val_mem asm_main7(void *heap, int64_t input1, int64_t input2, int64_t
 // What compiled code calls, by exactly these names on every platform
 int64_t seq_alloc(int64_t words) __asm__("seq_alloc");
 int64_t seq_free(int64_t address) __asm__("seq_free");
-void seq_bounds_error(void) __asm__("seq_bounds_error");
+void seq_abort(int64_t code) __asm__("seq_abort");
 
 // Allocations that were not given back
 static long live_allocations = 0;
@@ -45,9 +45,10 @@ int64_t seq_free(int64_t address) {
   return 0;
 }
 
-void seq_bounds_error(void) {
-  fprintf(stderr, "index out of bounds\n");
-  exit(1);
+// Ends the program with that status, or 1 if it is none that says failure
+void seq_abort(int64_t code) {
+  fprintf(stderr, "aborted with code %lld\n", (long long)code);
+  exit(code >= 1 && code <= 255 ? (int)code : 1);
 }
 
 int main(int argc, char *argv[]) {

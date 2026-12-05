@@ -17,10 +17,6 @@ type runtime =
 
 let runtime_base = 1 lsl 40
 
-(** Whether a is not lower than b, both as unsigned numbers *)
-let not_lower (a: int) (b: int) : bool =
-  compare (a lxor min_int) (b lxor min_int) >= 0
-
 (** Machine state *)
 type state =
   { code: code               (* The program *)
@@ -31,7 +27,6 @@ type state =
   ; o_flag: bool             (* Overflow flag *)
   ; s_flag: bool             (* Sign flag *)
   ; z_flag: bool             (* Zero flag *)
-  ; c_flag: bool             (* Carry flag: no borrow in the last comparison *)
   }
 
 (** Get register value *)
@@ -130,8 +125,8 @@ let call_runtime (rt: runtime) (name: string) (arg: int) : int =
       failwith "release of an address that is not allocated";
     rt.live <- List.remove_assoc arg rt.live;
     0
-  end else if name = Runtime.bounds_error then
-    failwith "index out of bounds"
+  end else if name = Runtime.abort then
+    failwith (Printf.sprintf "aborted with code %d" arg)
   else failwith ("unknown function of the runtime: " ^ name)
 
 
@@ -177,6 +172,10 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
         Printf.eprintf "TRACE: ADDI %s = %d + %d = %d at PC %d\n"
           (Register.to_string rd) r1 imm result st.counter;
       set st.registers rd result;
+      { st with counter = st.counter + 4 }
+
+  | SUB (rd, rs1, rs2) ->
+      set st.registers rd (get st.registers rs1 - get st.registers rs2);
       { st with counter = st.counter + 4 }
   
   | SUBI (rd, rs1, imm) ->
@@ -342,7 +341,6 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       ; o_flag = sign1 <> (comparee2 < 0) && sign1 <> sign_result
       ; s_flag = sign_result
       ; z_flag = result = 0
-      ; c_flag = not_lower comparee1 comparee2
       }
   
   | CMPI (rs, imm) ->
@@ -355,7 +353,6 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       ; o_flag = sign_cmp <> (imm < 0) && sign_cmp <> sign_result
       ; s_flag = sign_result
       ; z_flag = result = 0
-      ; c_flag = not_lower comparee imm
       }
 
   | CSETEQ rd ->
@@ -370,14 +367,19 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       if st.z_flag 
       then { st with counter = get_counter st.code label }
       else { st with counter = st.counter + 4 }
+
+  | BNE label ->
+      if not st.z_flag
+      then { st with counter = get_counter st.code label }
+      else { st with counter = st.counter + 4 }
   
   | BLT label ->
       if st.o_flag <> st.s_flag
       then { st with counter = get_counter st.code label }
       else { st with counter = st.counter + 4 }
 
-  | BLO label ->
-      if not st.c_flag
+  | BGE label ->
+      if st.o_flag = st.s_flag
       then { st with counter = get_counter st.code label }
       else { st with counter = st.counter + 4 }
 
@@ -403,7 +405,7 @@ let initial (code: code) : state =
   ; registers = regs
   ; memory = Array.make (64 + 10 * block_size) 0
   ; runtime = { next = runtime_base; live = []; contents = Hashtbl.create 16 }
-  ; o_flag = false; s_flag = false; z_flag = false; c_flag = false
+  ; o_flag = false; s_flag = false; z_flag = false
   }
 
 (** Run until counter returns to 0 (cleanup jumped to lab0) *)

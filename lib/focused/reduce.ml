@@ -70,11 +70,12 @@ let subst_var (old_v: var) (new_v: var) (cmd: command) : command =
         let cont' = if Ident.equal k old_v then cont else go cont in
         NewDest (k, d, ty, branch', cont')
     | Binop (op, x, y, r, body) ->
-        Binop (op, sv x, sv y, r, if Ident.equal r old_v then body else go body)
+        Binop (op, sv x, Common.External.map_operand sv y, r,
+          if Ident.equal r old_v then body else go body)
     | Unop (op, x, r, body) ->
         Unop (op, sv x, r, if Ident.equal r old_v then body else go body)
-    | If (v, then_cmd, else_cmd) ->
-        If (sv v, go then_cmd, go else_cmd)
+    | If (test, then_cmd, else_cmd) ->
+        If (Common.External.map_test sv test, go then_cmd, go else_cmd)
     | Alloc (v, d, ty, body) ->
         let shadowed = Ident.equal v old_v || Ident.equal d old_v in
         Alloc (v, d, ty, if shadowed then body else go body)
@@ -131,11 +132,12 @@ let rec count_uses (v: var) (cmd: command) : int =
   | NewDest (_, _, _, branch, cont) ->
       count_uses v branch + count_uses v cont
   | Binop (_, x, y, _, body) ->
-      cv x + cv y + count_uses v body
+      cv x + cvs (Common.External.operand_vars y) + count_uses v body
   | Unop (_, x, _, body) ->
       cv x + count_uses v body
-  | If (x, then_cmd, else_cmd) ->
-      cv x + count_uses v then_cmd + count_uses v else_cmd
+  | If (test, then_cmd, else_cmd) ->
+      cvs (Common.External.test_vars test)
+      + count_uses v then_cmd + count_uses v else_cmd
   | Alloc (_, _, _, body) ->
       count_uses v body
   | Fill (d, x, _, body) ->

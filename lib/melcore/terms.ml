@@ -62,6 +62,8 @@ type term =
   | Take of (typ option) * term
   (* Unsafe.put(p)(t): the value t goes to the two words at address p *)
   | Put of term * term
+  (* Unsafe.abort{a}(t): the program ends with status t; of any type a *)
+  | Abort of (typ option) * term
 
 and branch =
   (* xtor(ti's) => t; type and term arguments, and return *)
@@ -95,6 +97,7 @@ type typed_term =
   | TypedFinalize of typed_term * typ
   | TypedTake of typed_term * typ  (* p, type of the value *)
   | TypedPut of typed_term * typed_term * typ  (* p, t, unit *)
+  | TypedAbort of typed_term * typ  (* status, type of the term *)
 
 and typed_clause =
   sym * var list * var list * typed_term
@@ -124,6 +127,7 @@ let get_type (tm: typed_term) : typ =
   | TypedFinalize (_, ty) -> ty
   | TypedTake (_, ty) -> ty
   | TypedPut (_, _, ty) -> ty
+  | TypedAbort (_, ty) -> ty
 
 (** Apply f to every type annotation of a typed term *)
 let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
@@ -162,6 +166,7 @@ let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
   | TypedFinalize (t, ty) -> TypedFinalize (go t, go_typ ty)
   | TypedTake (p, ty) -> TypedTake (go p, go_typ ty)
   | TypedPut (p, t, ty) -> TypedPut (go p, go t, go_typ ty)
+  | TypedAbort (t, ty) -> TypedAbort (go t, go_typ ty)
 
 (** Apply f to the terms directly inside a typed term *)
 let map_subterms (f: typed_term -> typed_term) (tm: typed_term) : typed_term =
@@ -188,6 +193,7 @@ let map_subterms (f: typed_term -> typed_term) (tm: typed_term) : typed_term =
   | TypedFinalize (t, ty) -> TypedFinalize (f t, ty)
   | TypedTake (p, ty) -> TypedTake (f p, ty)
   | TypedPut (p, t, ty) -> TypedPut (f p, f t, ty)
+  | TypedAbort (t, ty) -> TypedAbort (f t, ty)
 
 (** The terms directly inside a typed term *)
 let subterms (tm: typed_term) : typed_term list =
@@ -253,6 +259,7 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
   | TypedFinalize (t, ty) -> TypedFinalize (go t, ty)
   | TypedTake (p, ty) -> TypedTake (go p, ty)
   | TypedPut (p, t, ty) -> TypedPut (go p, go t, ty)
+  | TypedAbort (t, ty) -> TypedAbort (go t, ty)
 
 (** What can stand in for a variable: using it again evaluates nothing *)
 let is_value (tm: typed_term) : bool =
@@ -352,6 +359,7 @@ let rec normalize (tm: typed_term) : typed_term =
   | TypedFinalize (t, ty) -> TypedFinalize (normalize t, ty)
   | TypedTake (p, ty) -> TypedTake (normalize p, ty)
   | TypedPut (p, t, ty) -> TypedPut (normalize p, normalize t, ty)
+  | TypedAbort (t, ty) -> TypedAbort (normalize t, ty)
 
 and normalize_clause (xtor_name, ty_vars, tm_vars, body) =
   (xtor_name, ty_vars, tm_vars, normalize body)
@@ -406,6 +414,7 @@ and normalize_types_only (tm: typed_term) : typed_term =
   | TypedTake (p, ty) -> TypedTake (normalize_types_only p, ty)
   | TypedPut (p, t, ty) ->
       TypedPut (normalize_types_only p, normalize_types_only t, ty)
+  | TypedAbort (t, ty) -> TypedAbort (normalize_types_only t, ty)
 
 (* What a definition declares: all that other definitions see of it *)
 type def_sig =
@@ -482,6 +491,7 @@ let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   | Finalize t -> Finalize (go t)
   | Take (ann, p) -> Take (Option.map ty ann, go p)
   | Put (p, t) -> Put (go p, go t)
+  | Abort (ann, t) -> Abort (Option.map ty ann, go t)
 
 let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
     (ty: typ -> typ) (tm: typed_term) : typed_term =
@@ -518,6 +528,7 @@ let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
   | TypedFinalize (t, a) -> TypedFinalize (go t, ty a)
   | TypedTake (p, a) -> TypedTake (go p, ty a)
   | TypedPut (p, t, a) -> TypedPut (go p, go t, ty a)
+  | TypedAbort (t, a) -> TypedAbort (go t, ty a)
 
 let map_params (ty: typ -> typ) (params: (var * typ) list) : (var * typ) list =
   List.map (fun (x, t) -> (x, ty t)) params
@@ -820,7 +831,7 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
         function type it gets says whether it holds a linear value *)
       Use.add (go head) arg_uses
   | TypedIns (t, _, _, _) | TypedFinalize (t, _) | TypedUnop (_, t)
-  | TypedTake (t, _) -> go t
+  | TypedTake (t, _) | TypedAbort (t, _) -> go t
   | TypedAll (_, t, ty) -> captured ty (go t)
   | TypedLam (y, _, body, ty) -> captured ty (under [y] body)
   | TypedLet (y, rhs, body, _) -> Use.add (go rhs) (under [y] body)
@@ -1303,6 +1314,14 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let* (t', _, sbs) = infer ctx sbs t in
       let result_ty = unit_sgn in
       Ok (TypedPut (p', t', result_ty), result_ty, sbs)
+
+  (* Unsafe.abort{a}(t) : a   where t: int *)
+  | Abort (ann, t) ->
+      let* a = match ann with
+          Some a -> let* () = check_type_args [a] in Ok a
+        | None -> Ok (fresh_meta ()) in
+      let* (t', _, sbs) = check ctx sbs t (Ext Int) in
+      Ok (TypedAbort (t', a), a, sbs)
 
   (* let (dj) = d @ ctor{ai} in body : c 
     where d:[1] dest(c), ctor{ai}(bj): c, and dj:[1] dest(bj) *)

@@ -101,11 +101,11 @@ and cmd_name = function
   | AxiomDest (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩_dest"
   | Lit (n, v, _) -> "lit " ^ Int64.to_string n ^ " → " ^ Ident.name v
   | Binop (op, a, b, v, _) ->
-      Ident.name a ^ " " ^ Common.External.binop_to_string op ^ " " ^ Ident.name b ^
-      " → " ^ Ident.name v
+      Ident.name a ^ " " ^ Common.External.binop_to_string op ^ " " ^
+      Common.External.operand_to_string Ident.name b ^ " → " ^ Ident.name v
   | Unop (op, a, v, _) ->
       Common.External.unop_to_string op ^ " " ^ Ident.name a ^ " → " ^ Ident.name v
-  | If (v, _, _) -> "if " ^ Ident.name v
+  | If (test, _, _) -> "if " ^ Common.External.test_to_string Ident.name test
   | Jump (label, _) -> "jump " ^ pp_sym label
   | Alloc (v, d, _, _) -> "alloc(" ^ Ident.name v ^ ", " ^ Ident.name d ^ ")"
   | Fill (d, v, _, _) -> "fill " ^ Ident.name d ^ " " ^ Ident.name v
@@ -219,16 +219,10 @@ let step ((cmd, e): config) : config option =
 
   (* (binop) ⟨op(v1, v2) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → E(v1) op E(v2)⟩ *)
   | Binop (op, v1, v2, v, body) ->
-      (match (lookup_opt e v1, lookup_opt e v2) with
-        (Some (IntVal n1), Some (IntVal n2)) ->
-          let e' = extend e v (IntVal (Common.External.eval_binop op n1 n2)) in
-          Some (body, e')
-      | (Some val1, Some val2) ->
-          failwith (Printf.sprintf "%s: expected ints, got %s=%s, %s=%s"
-            (Common.External.binop_to_string op)
-            (Ident.name v1) (pp_value val1) (Ident.name v2) (pp_value val2))
-      | (None, _) -> failwith ("operator: unbound " ^ Ident.name v1)
-      | (_, None) -> failwith ("operator: unbound " ^ Ident.name v2))
+      let n1 = lookup_int e v1 in
+      let n2 = Common.External.operand_word (lookup_int e) v2 in
+      let e' = extend e v (IntVal (Common.External.eval_binop op n1 n2)) in
+      Some (body, e')
 
   (* (unop) ⟨op(v1) { v ⇒ s } ∥ E⟩ → ⟨s ∥ E, v → op E(v1)⟩ *)
   | Unop (op, v1, v, body) ->
@@ -247,11 +241,10 @@ let step ((cmd, e): config) : config option =
       let e' = extend e k (CodataVal (e, [(Path.of_primitive 0 "dest", [], [d], branch_body)])) in
       Some (cont, e')
 
-  (* (if) ⟨if v {s1} {s2} ∥ E⟩ → if E(v) = 0 then ⟨s2 ∥ E⟩ else ⟨s1 ∥ E⟩ *)
-  | If (v, then_cmd, else_cmd) ->
-      let n = lookup_int e v in
-      if n = Int64.zero then Some (else_cmd, e)
-      else Some (then_cmd, e)
+  (* (if) ⟨if t {s1} {s2} ∥ E⟩ → ⟨s1 ∥ E⟩ if t holds in E, else ⟨s2 ∥ E⟩ *)
+  | If (test, then_cmd, else_cmd) ->
+      if Common.External.eval_test (lookup_int e) test then Some (then_cmd, e)
+      else Some (else_cmd, e)
 
   (* (jump) ⟨jump l(args) ∥ E⟩ → ⟨body ∥ E'⟩ where E' binds params to E(args) 
     Look up definition l, bind its parameters to the argument values *)
@@ -312,12 +305,14 @@ let rec run ?(trace=false) ?(steps=0) ?(max_steps=500) (cfg: config) : config * 
       steps (cmd_name cmd) (List.length (Ident.to_list e.values));
     (* Extra info for if and operators *)
     (match cmd with
-      If (v, _, _) -> 
-        (try Printf.printf " [if val = %s]" (Int64.to_string (lookup_int e v))
-        with _ -> Printf.printf " [if val = ?]")
+      If (test, _, _) -> 
+        (try Printf.printf " [if holds = %b]"
+               (Common.External.eval_test (lookup_int e) test)
+        with _ -> Printf.printf " [if holds = ?]")
     | Binop (op, a, b, _, _) ->
         (try Printf.printf " [%s %s %s]" (Int64.to_string (lookup_int e a))
-               (Common.External.binop_to_string op) (Int64.to_string (lookup_int e b))
+               (Common.External.binop_to_string op)
+               (Int64.to_string (Common.External.operand_word (lookup_int e) b))
         with _ -> Printf.printf " [? %s ?]" (Common.External.binop_to_string op))
     | Axiom (_, v, _) ->
         (try Printf.printf " [val = %s]" (Int64.to_string (lookup_int e v))

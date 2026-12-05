@@ -304,11 +304,16 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   | Put (p, t) ->
       "Unsafe.put" ^ parens (pp_term ~cfg ~lvl p) ^ parens (pp_term ~cfg ~lvl t)
 
+  | Abort (ann, t) ->
+      "Unsafe.abort" ^
+      (match ann with Some a -> braces (pp_typ ~cfg a) | None -> "") ^
+      parens (pp_term ~cfg ~lvl t)
+
 and pp_term_app ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
     Lit _ | Var _ | Sym _ | Binop _ | Unop _ | App _ | Ins _ 
   | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _
-  | Take _ | Put _ ->
+  | Take _ | Put _ | Abort _ ->
       pp_term ~cfg ~lvl tm
   | _ -> parens (pp_term ~cfg ~lvl tm)
 
@@ -443,12 +448,15 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
       "Unsafe.put" ^ parens (pp_typed_term ~cfg ~lvl p) ^
         parens (pp_typed_term ~cfg ~lvl t)
 
+  | TypedAbort (t, ty) ->
+      "Unsafe.abort" ^ braces (pp_typ ~cfg ty) ^ parens (pp_typed_term ~cfg ~lvl t)
+
 and pp_typed_term_app ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
     TypedLit _ | TypedVar _ | TypedSym _ | TypedBinop _ | TypedUnop _ | TypedApp _ 
   | TypedIns _ | TypedCtor _ | TypedDtor _
   | TypedAlloc _ | TypedFill _ | TypedCompose _ | TypedFinalize _
-  | TypedTake _ | TypedPut _ -> pp_typed_term ~cfg ~lvl tm
+  | TypedTake _ | TypedPut _ | TypedAbort _ -> pp_typed_term ~cfg ~lvl tm
   | _ -> parens (pp_typed_term ~cfg ~lvl tm)
 
 and pp_typed_clause ?(cfg=default_config) ?(lvl=0) 
@@ -615,6 +623,7 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       pp_typ ~cfg arg
   | LinearConstant t ->
       "a definition without parameters cannot have the linear type " ^
-      pp_typ ~cfg t ^ ": it runs wherever it is mentioned; give it a parameter"
+      pp_typ ~cfg t ^ ": it runs wherever it is mentioned; write `let f(): ..` \
+      and call it as `f()`"
 
 let check_error_to_string = pp_check_error ~cfg:default_config

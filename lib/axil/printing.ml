@@ -186,7 +186,7 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
   (* op(x, y) { r ⇒ body } *)
   | Binop (op, x, y, r, body) ->
       ind ^ "let " ^ pp_var r ^ " = " ^ pp_var x ^ " " ^ binop_to_string op ^ " " ^
-      pp_var y ^ ";\n" ^
+      operand_to_string pp_var y ^ ";\n" ^
       pp_cmd ~cfg n body
   (* op(x) { r ⇒ body } *)
   | Unop (op, x, r, body) ->
@@ -211,9 +211,9 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       ind ^ "};\n" ^
       pp_cmd ~cfg n cont
 
-  (* if v { then } { else } *)
-  | If (v, then_cmd, else_cmd) ->
-      ind ^ "if " ^ pp_var v ^ " {\n" ^
+  (* if test { then } { else } *)
+  | If (test, then_cmd, else_cmd) ->
+      ind ^ "if " ^ test_to_string pp_var test ^ " {\n" ^
       pp_cmd ~cfg (n + cfg.indent_size) then_cmd ^ "\n" ^
       ind ^ "} else {\n" ^
       pp_cmd ~cfg (n + cfg.indent_size) else_cmd ^ "\n" ^

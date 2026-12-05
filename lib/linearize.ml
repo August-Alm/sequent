@@ -204,15 +204,15 @@ let rec free_vars_cmd (cmd: FTm.command) : int VarMap.t =
   | FTm.Binop (_op, x, y, r, body) ->
       let body_fv = free_vars_cmd body in
       let body_fv' = VarMap.remove r body_fv in
-      add_vars [x; y] body_fv'
+      add_vars (x :: Common.External.operand_vars y) body_fv'
   | FTm.Unop (_op, x, r, body) ->
       let body_fv = free_vars_cmd body in
       let body_fv' = VarMap.remove r body_fv in
       add_var x body_fv'
-  | FTm.If (v, then_cmd, else_cmd) ->
+  | FTm.If (test, then_cmd, else_cmd) ->
       let then_fv = free_vars_cmd then_cmd in
       let else_fv = free_vars_cmd else_cmd in
-      add_var v (merge_counts then_fv else_fv)
+      add_vars (Common.External.test_vars test) (merge_counts then_fv else_fv)
   | FTm.Ret (_ty, v) ->
       add_var v VarMap.empty
   | FTm.End ->
@@ -616,7 +616,8 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
 
   | FTm.Binop (op, x, y, r, body) ->
       let actual_x = apply_rename rename_map x in
-      let actual_y = apply_rename rename_map y in
+      let actual_y =
+        Common.External.map_operand (apply_rename rename_map) y in
       (* An operator does NOT consume x and y - unrestricted discipline for primitives.
         Just need x, y present in context; r is prepended for body *)
       let (subst, new_ctx) = build_reordering st ctx [] fv in
@@ -682,14 +683,15 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
         ; cont = cont'
         })
 
-  | FTm.If (v, then_cmd, else_cmd) ->
-      let actual_v = apply_rename rename_map v in
-      (* If does NOT consume v - unrestricted discipline for primitives.
-        Both branches get the same context with v still present *)
+  | FTm.If (test, then_cmd, else_cmd) ->
+      let actual_test =
+        Common.External.map_test (apply_rename rename_map) test in
+      (* If does NOT consume what it tests - unrestricted discipline for
+        primitives. Both branches get the same context, with that in it *)
       let (subst, new_ctx) = build_reordering st ctx [] fv in
       let then' = linearize_cmd st new_ctx rename_map then_cmd in
       let else' = linearize_cmd st new_ctx rename_map else_cmd in
-      wrap_with_reordering ctx subst (ATm.If (actual_v, then', else'))
+      wrap_with_reordering ctx subst (ATm.If (actual_test, then', else'))
 
   (* NewDest(k, d, ty, branch, cont) - destination continuation
     Like NewInt but for dest(ty) type. *)
@@ -822,9 +824,10 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
       FTm.Let (_, dec, _, args, _) | FTm.Invoke (_, dec, _, args) ->
         if boxes_value dec then List.tl args else args
     | FTm.Jump (_, args) -> args
-    | FTm.Binop (_, x, y, _, _) -> [x; y]
+    | FTm.Binop (_, x, y, _, _) -> x :: Common.External.operand_vars y
     | FTm.Put (p, v, _, _) -> [p; v]
-    | FTm.Unop (_, v, _, _) | FTm.Axiom (_, v, _) | FTm.If (v, _, _)
+    | FTm.If (test, _, _) -> Common.External.test_vars test
+    | FTm.Unop (_, v, _, _) | FTm.Axiom (_, v, _)
     | FTm.Fill (_, v, _, _) | FTm.Ret (_, v) | FTm.Take (v, _, _, _) -> [v]
     | _ -> []
   in

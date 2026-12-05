@@ -340,7 +340,8 @@ term_def:
 
 term_def_args:
   | { [] }
-  | LPAREN RPAREN { [] }
+  (* f() takes the unit, as the call f() passes it *)
+  | LPAREN RPAREN rest = term_def_args { ("_", AST_TyVar "unit") :: rest }
   | LPAREN x = IDENT COLON t = typ RPAREN rest = term_def_args { (x, t) :: rest }
 
 %%

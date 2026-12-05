@@ -44,8 +44,7 @@ type binop =
   | And | Or                     (* t && u, t || u; both operands are evaluated *)
   (* Unsafe.poke(p)(v): the word v goes to address p *)
   | Poke
-  (* Unsafe.slot(a)(i): the address of word i after the first word of a,
-    which holds their number; stops the program unless 0 <= i < number *)
+  (* Unsafe.slot(a)(i): the address of word i after the first word of a *)
   | Slot
 
 type unop =
@@ -53,6 +52,7 @@ type unop =
   | Words                        (* Unsafe.words(n): the address of n new words, all 0 *)
   | Release                      (* Unsafe.release(p): gives the words at p back *)
   | Peek                         (* Unsafe.peek(p): the word at address p *)
+  | Abort                        (* Unsafe.abort(n): the program ends with status n *)
 
 (** The types of the two operands and of the result *)
 let binop_type = function
@@ -64,7 +64,7 @@ let binop_type = function
 (** The type of the operand and of the result *)
 let unop_type = function
     Not -> (Bool, Bool)
-  | Words | Release | Peek -> (Int, Int)
+  | Words | Release | Peek | Abort -> (Int, Int)
 
 let binop_to_string = function
     Add -> "+" | Sub -> "-" | Mul -> "*" | Div -> "/" | Rem -> "%"
@@ -74,6 +74,7 @@ let binop_to_string = function
 let unop_to_string = function
     Not -> "not"
   | Words -> "Unsafe.words" | Release -> "Unsafe.release" | Peek -> "Unsafe.peek"
+  | Abort -> "Unsafe.abort"
 
 (** What an operator computes, on machine words. The operators on memory
     compute nothing: only a machine with a memory can run them. *)
@@ -95,3 +96,59 @@ let eval_unop (op: unop) (m: int64) : int64 =
   match op with
     Not -> Int64.logxor m 1L
   | Words | Release | Peek -> failwith (unop_to_string op ^ " needs a memory")
+  | Abort -> failwith ("aborted with code " ^ Int64.to_string m)
+
+(* ========================================================================= *)
+(* Operands and what an if decides on                                        *)
+(* ========================================================================= *)
+
+(* The second operand of an operator or a comparison *)
+type operand = Variable of Identifiers.Ident.t | Literal of int64
+
+let operand_vars : operand -> Identifiers.Ident.t list = function
+    Variable y -> [y] | Literal _ -> []
+
+let map_operand (f: Identifiers.Ident.t -> Identifiers.Ident.t)
+    : operand -> operand = function
+    Variable y -> Variable (f y) | Literal n -> Literal n
+
+let operand_to_string (var: Identifiers.Ident.t -> string) : operand -> string =
+  function Variable y -> var y | Literal n -> Int64.to_string n
+
+(** The word of an operand, where word gives the word of a variable *)
+let operand_word (word: Identifiers.Ident.t -> int64) : operand -> int64 =
+  function Variable y -> word y | Literal n -> n
+
+type relation = Equal | Less
+
+(** The first branch of an if is taken when its test holds *)
+type test =
+    Nonzero of Identifiers.Ident.t                       (* v is not 0 *)
+  | Compare of relation * Identifiers.Ident.t * operand  (* x == y, x < y *)
+
+(** The variables that a test reads *)
+let test_vars : test -> Identifiers.Ident.t list = function
+    Nonzero v -> [v]
+  | Compare (_, x, y) -> x :: operand_vars y
+
+(** A test with f applied to its variables *)
+let map_test (f: Identifiers.Ident.t -> Identifiers.Ident.t) : test -> test =
+  function
+    Nonzero v -> Nonzero (f v)
+  | Compare (r, x, y) -> Compare (r, f x, map_operand f y)
+
+let test_to_string (var: Identifiers.Ident.t -> string) : test -> string =
+  function
+    Nonzero v -> var v
+  | Compare (r, x, y) ->
+      var x ^ (match r with Equal -> " == " | Less -> " < ") ^
+      operand_to_string var y
+
+(** Whether a test holds, where word gives the word of a variable *)
+let eval_test (word: Identifiers.Ident.t -> int64) : test -> bool = function
+    Nonzero v -> Int64.compare (word v) 0L <> 0
+  | Compare (r, x, y) ->
+      let n = operand_word word y in
+      (match r with
+        Equal -> Int64.compare (word x) n = 0
+      | Less -> Int64.compare (word x) n < 0)

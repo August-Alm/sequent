@@ -226,10 +226,10 @@ let main: int =
   }
     |};
 
-  (* Test 14: An index is checked when the program runs *)
+  (* Test 14: The library checks an index when the program runs *)
   run_fail_test ~libs
     ~name: "Array: index out of bounds"
-    ~expected: "index out of bounds"
+    ~expected: "aborted with code 1"
     {|
 open Stdlib
 open Tuple
@@ -267,6 +267,70 @@ open Tuple
 let main: int =
   match Array.get(Array.make(3)(7))(0) with
   { mk_tuple(v)(b) => v
+  }
+    |};
+
+  (* Test 17: An index below 0 *)
+  run_fail_test ~libs
+    ~name: "Array: negative index"
+    ~expected: "aborted with code 1"
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  match Array.get(Array.make(3)(7))(0 - 1) with
+  { mk_tuple(v)(a) => let _ = Array.free(a) in v
+  }
+    |};
+
+  (* Test 18: A number of elements below 0 *)
+  run_fail_test ~libs
+    ~name: "Array: negative size"
+    ~expected: "aborted with code 2"
+    {|
+open Stdlib
+
+let main: int =
+  let _ = Array.free(Array.make(0 - 2)(7)) in
+  1
+    |};
+
+  (* Test 19: The array of ints, which knows its length *)
+  run_test ~libs
+    ~name: "IntArray: sum of squares"
+    ~expected: 285
+    {|
+open Stdlib
+open Tuple
+
+let squares(a: int_array)(i: int)(n: int): int_array =
+  if(i == n) then a else squares(IntArray.set(a)(i)(i * i))(i + 1)(n)
+
+let sum(a: int_array)(i: int)(acc: int): int =
+  match IntArray.length(a) with
+  { mk_tuple(n)(a) =>
+      if(i == n) then (let _ = IntArray.free(a) in acc)
+      else
+        match IntArray.get(a)(i) with
+        { mk_tuple(v)(a) => sum(a)(i + 1)(acc + v)
+        }
+  }
+
+let main: int = sum(squares(IntArray.make(10)(0))(0)(10))(0)(0)
+    |};
+
+  (* Test 20: Its indices are checked as well *)
+  run_fail_test ~libs
+    ~name: "IntArray: index out of bounds"
+    ~expected: "aborted with code 1"
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  match IntArray.get(IntArray.make(4)(9))(4) with
+  { mk_tuple(v)(a) => let _ = IntArray.free(a) in v
   }
     |};
 

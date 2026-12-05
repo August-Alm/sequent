@@ -908,40 +908,42 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         loads @
         method_body)
 
-  (* Binop: a builtin operator on two values; a bool is 1 or 0 *)
+  (* Binop: a builtin operator on two values; a bool is 1 or 0. A literal
+    is part of the instruction if it fits; else it is loaded into the
+    register of the result first. *)
   | CBinop { ctx; op; x; y; v; body } ->
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
       let x_reg = symbol_location2 ctx x in
-      let y_reg = symbol_location2 ctx y in
       let v_reg = symbol_location2 new_ctx v in
       let* rest = code_command lmap switch_defs body in
-      let* code = match op with
-          Add -> return [ADD (v_reg, x_reg, y_reg)]
-        | Sub -> return
-            [MOVI (Register.temp, 1L); MSUB (v_reg, Register.temp, y_reg, x_reg)]
-        | Mul -> return [MUL (v_reg, x_reg, y_reg)]
-        | Div -> return [SDIV (v_reg, x_reg, y_reg)]
+      let open Common.External in
+      let small = match y with
+          Literal n when 0L <= n && n < 4096L -> Some (Int64.to_int n)
+        | _ -> None in
+      let (y_reg, load) = match y with
+          Variable y -> (symbol_location2 ctx y, [])
+        | Literal n -> (v_reg, [MOVI (v_reg, n)]) in
+      let code = match op, small with
+          Add, Some n -> [ADDI (v_reg, x_reg, n)]
+        | Sub, Some n -> [SUBI (v_reg, x_reg, n)]
+        | Eq, Some n -> [CMPI (x_reg, n); CSETEQ v_reg]
+        | Lt, Some n -> [CMPI (x_reg, n); CSETLT v_reg]
+        | Add, None -> load @ [ADD (v_reg, x_reg, y_reg)]
+        | Sub, None -> load @ [SUB (v_reg, x_reg, y_reg)]
+        | Mul, _ -> load @ [MUL (v_reg, x_reg, y_reg)]
+        | Div, _ -> load @ [SDIV (v_reg, x_reg, y_reg)]
         (* x % y = x - (x / y) * y *)
-        | Rem -> return
+        | Rem, _ ->
+            load @
             [SDIV (Register.temp, x_reg, y_reg);
              MSUB (v_reg, Register.temp, y_reg, x_reg)]
-        | Eq -> return [CMPR (x_reg, y_reg); CSETEQ v_reg]
-        | Lt -> return [CMPR (x_reg, y_reg); CSETLT v_reg]
-        | And -> return [AND (v_reg, x_reg, y_reg)]
-        | Or -> return [ORR (v_reg, x_reg, y_reg)]
-        | Poke -> return [STR (y_reg, x_reg, 0); MOVR (v_reg, y_reg)]
-        (* One unsigned comparison checks 0 <= y < number of words *)
-        | Slot ->
-            let* lab = fresh_label in
-            let in_bounds = "lab" ^ string_of_int lab in
-            return
-              [LDR (Register.temp, x_reg, 0);
-               CMPR (y_reg, Register.temp);
-               BLO in_bounds;
-               B Runtime.bounds_label;
-               LAB in_bounds;
-               ADDSL (v_reg, x_reg, y_reg, 3);
-               ADDI (v_reg, v_reg, 8)]
+        | Eq, None -> load @ [CMPR (x_reg, y_reg); CSETEQ v_reg]
+        | Lt, None -> load @ [CMPR (x_reg, y_reg); CSETLT v_reg]
+        | And, _ -> load @ [AND (v_reg, x_reg, y_reg)]
+        | Or, _ -> load @ [ORR (v_reg, x_reg, y_reg)]
+        | Poke, _ -> load @ [STR (y_reg, x_reg, 0); MOVR (v_reg, y_reg)]
+        | Slot, _ ->
+            load @ [ADDSL (v_reg, x_reg, y_reg, 3); ADDI (v_reg, v_reg, 8)]
       in
       return (code @ rest)
 
@@ -956,19 +958,32 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         | Peek -> [LDR (v_reg, x_reg, 0)]
         | Words -> [CALL (Runtime.alloc, x_reg, v_reg, registers_in_use ctx)]
         | Release -> [CALL (Runtime.free, x_reg, v_reg, registers_in_use ctx)]
+        (* Does not come back *)
+        | Abort -> [CALL (Runtime.abort, x_reg, v_reg, [])]
       in
       return (code @ rest)
 
-  (* If: the else branch when the value is 0 *)
-  | CIf { ctx; v; then_cmd; else_cmd } ->
-      let v_reg = symbol_location2 ctx v in
+  (* If: the flags of the test, and the else branch unless it holds *)
+  | CIf { ctx; test; then_cmd; else_cmd } ->
       let* lab = fresh_label in
       let label = "lab" ^ string_of_int lab in
       let* then_code = code_command lmap switch_defs then_cmd in
       let* else_code = code_command lmap switch_defs else_cmd in
+      let reg = symbol_location2 ctx in
+      let open Common.External in
+      let compare x = function
+          Variable y -> [CMPR (reg x, reg y)]
+        (* What fits into the instruction *)
+        | Literal n when 0L <= n && n < 4096L -> [CMPI (reg x, Int64.to_int n)]
+        | Literal n -> [MOVI (Register.temp, n); CMPR (reg x, Register.temp)]
+      in
+      let decide = match test with
+          Nonzero v -> [CMPI (reg v, 0); BEQ label]
+        | Compare (Equal, x, y) -> compare x y @ [BNE label]
+        | Compare (Less, x, y) -> compare x y @ [BGE label]
+      in
       return (
-        CMPI (v_reg, 0) ::
-        BEQ label ::
+        decide @
         then_code @
         LAB label ::
         else_code)
@@ -1338,15 +1353,6 @@ let assemble (start_label: int) (sections: code list) : code =
   in
   aux start_label sections
 
-(** Where an index out of bounds goes: the runtime reports it. Only code
-    that can get there has it. *)
-let with_bounds_error (code: code) : code =
-  if List.mem (B Runtime.bounds_label) code then
-    code @
-    [LAB Runtime.bounds_label;
-     CALL (Runtime.bounds_error, Register.temp, Register.temp, [])]
-  else code
-
 (** Main compilation entry point for checked definitions *)
 let compile_checked (defs: checked_definition Path.tbl) : code * int =
   let lmap = make_label_map defs in
@@ -1357,7 +1363,7 @@ let compile_checked (defs: checked_definition Path.tbl) : code * int =
       [] -> 0
     | (_, def) :: _ -> List.length def.params
   in
-  (with_bounds_error (assemble 0 sections), main_args)
+  (assemble 0 sections, main_args)
 
 (** Main entry point: takes unchecked definitions, checks them, and compiles.
     This is the interface used by the pipeline. *)

@@ -150,7 +150,7 @@ and checked_command =
       { ctx: ctx
       ; op: binop
       ; x: var
-      ; y: var
+      ; y: operand
       ; v: var
       ; body: checked_command          (* in (v, Prd Int)::ctx *)
       }
@@ -162,10 +162,10 @@ and checked_command =
       ; v: var
       ; body: checked_command          (* in (v, Prd Int)::ctx *)
       }
-  (* if(v) { then; else } *)
+  (* if(test) { then; else } *)
   | CIf of
       { ctx: ctx
-      ; v: var
+      ; test: test
       ; then_cmd: checked_command
       ; else_cmd: checked_command
       }
@@ -461,10 +461,10 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CUnop { ctx; op; x; v; body = check_cmd defs new_ctx body }
 
-  | If (v, then_cmd, else_cmd) ->
+  | If (test, then_cmd, else_cmd) ->
       CIf
         { ctx
-        ; v
+        ; test
         ; then_cmd = check_cmd defs ctx then_cmd
         ; else_cmd = check_cmd defs ctx else_cmd
         }

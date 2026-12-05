@@ -207,7 +207,8 @@ module FocusedStage = struct
 
   let reduce (main: FTerms.definition) (defs: FTerms.definition Path.tbl)
       : (FTerms.definition * FTerms.definition Path.tbl) =
-    (FReduce.reduce_def main, FReduce.reduce_defs defs)
+    let fuse = Focused.Branch.fuse_def in
+    (fuse (FReduce.reduce_def main), Path.map_tbl fuse (FReduce.reduce_defs defs))
 
   let type_check (decs: FTypes.dec Path.tbl) (main: FTerms.definition)
       (defs: FTerms.definition Path.tbl)
