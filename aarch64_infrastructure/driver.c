@@ -16,6 +16,40 @@ struct ret_val_mem asm_main5(void *heap, int64_t input1, int64_t input2, int64_t
 struct ret_val_mem asm_main6(void *heap, int64_t input1, int64_t input2, int64_t input3, int64_t input4, int64_t input5, int64_t input6);
 struct ret_val_mem asm_main7(void *heap, int64_t input1, int64_t input2, int64_t input3, int64_t input4, int64_t input5, int64_t input6, int64_t input7);
 
+// What compiled code calls, by exactly these names on every platform
+int64_t seq_alloc(int64_t words) __asm__("seq_alloc");
+int64_t seq_free(int64_t address) __asm__("seq_free");
+void seq_bounds_error(void) __asm__("seq_bounds_error");
+
+// Allocations that were not given back
+static long live_allocations = 0;
+
+// The address of that many words, all 0
+int64_t seq_alloc(int64_t words) {
+  if (words < 0) {
+    fprintf(stderr, "negative size of an allocation\n");
+    exit(1);
+  }
+  void* address = calloc(words > 0 ? (size_t)words : 1, 8);
+  if (address == NULL) {
+    fprintf(stderr, "out of memory\n");
+    exit(1);
+  }
+  live_allocations++;
+  return (int64_t)address;
+}
+
+int64_t seq_free(int64_t address) {
+  free((void*)address);
+  live_allocations--;
+  return 0;
+}
+
+void seq_bounds_error(void) {
+  fprintf(stderr, "index out of bounds\n");
+  exit(1);
+}
+
 int main(int argc, char *argv[]) {
   int64_t input1 = 0, input2 = 0, input3 = 0, input4 = 0, input5 = 0, input6 = 0, input7 = 0;
   struct ret_val_mem val_mem;
@@ -81,5 +115,7 @@ int main(int argc, char *argv[]) {
   }
   printf("%li\n", val_mem.val);
   free(heap);
+  if (live_allocations != 0)
+    fprintf(stderr, "%li allocations were not released\n", live_allocations);
   return 0;
 }

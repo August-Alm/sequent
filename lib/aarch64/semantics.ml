@@ -6,15 +6,32 @@
 open Code
 open Stdint
 
+(** What the runtime of the driver has handed out. Its addresses are far
+    above the blocks, and an access there has to be inside a live
+    allocation. *)
+type runtime =
+  { mutable next: int                (* Address of the next allocation *)
+  ; mutable live: (int * int) list   (* Address and words of each live one *)
+  ; contents: (int, int) Hashtbl.t   (* The words that were written, by address *)
+  }
+
+let runtime_base = 1 lsl 40
+
+(** Whether a is not lower than b, both as unsigned numbers *)
+let not_lower (a: int) (b: int) : bool =
+  compare (a lxor min_int) (b lxor min_int) >= 0
+
 (** Machine state *)
 type state =
   { code: code               (* The program *)
   ; counter: int             (* Program counter *)
   ; registers: int array     (* 31 registers holding integer values *)
   ; memory: int array        (* Memory as growable array *)
+  ; runtime: runtime         (* The allocations of the runtime *)
   ; o_flag: bool             (* Overflow flag *)
   ; s_flag: bool             (* Sign flag *)
   ; z_flag: bool             (* Zero flag *)
+  ; c_flag: bool             (* Carry flag: no borrow in the last comparison *)
   }
 
 (** Get register value *)
@@ -77,6 +94,46 @@ let store (mem: int array ref) (addr: int) (value: int) : unit =
   end;
   (!mem).(addr) <- value
 
+(** The allocation of the runtime that an address belongs to *)
+let allocated (rt: runtime) (addr: int) : unit =
+  if not (List.exists (fun (start, words) ->
+      start <= addr && addr < start + 8 * words && (addr - start) mod 8 = 0
+    ) rt.live)
+  then failwith (Printf.sprintf "access outside of a live allocation (offset %d)"
+    (addr - runtime_base))
+
+(** Load from the blocks or from an allocation of the runtime *)
+let read (st: state) (mem: int array) (addr: int) : int =
+  if addr >= runtime_base then begin
+    allocated st.runtime addr;
+    Option.value (Hashtbl.find_opt st.runtime.contents addr) ~default:0
+  end else load mem addr
+
+(** Store to the blocks or to an allocation of the runtime *)
+let write (st: state) (mem: int array ref) (addr: int) (value: int) : unit =
+  if addr >= runtime_base then begin
+    allocated st.runtime addr;
+    Hashtbl.replace st.runtime.contents addr value
+  end else store mem addr value
+
+(** What a function of the driver does with its argument *)
+let call_runtime (rt: runtime) (name: string) (arg: int) : int =
+  if name = Runtime.alloc then begin
+    if arg < 0 then failwith "negative size of an allocation";
+    let start = rt.next in
+    (* One word apart, so that the word after an allocation is not one *)
+    rt.next <- start + 8 * (arg + 1);
+    rt.live <- (start, arg) :: rt.live;
+    start
+  end else if name = Runtime.free then begin
+    if not (List.mem_assoc arg rt.live) then
+      failwith "release of an address that is not allocated";
+    rt.live <- List.remove_assoc arg rt.live;
+    0
+  end else if name = Runtime.bounds_error then
+    failwith "index out of bounds"
+  else failwith ("unknown function of the runtime: " ^ name)
+
 
 (* Trace mode - disabled *)
 let trace_enabled = ref false
@@ -107,6 +164,10 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
         Printf.eprintf "TRACE: ADD %s = %d + %d = %d at PC %d\n"
           (Register.to_string rd) r1 r2 result st.counter;
       set st.registers rd result;
+      { st with counter = st.counter + 4 }
+
+  | ADDSL (rd, rs1, rs2, shift) ->
+      set st.registers rd (get st.registers rs1 + (get st.registers rs2 lsl shift));
       { st with counter = st.counter + 4 }
   
   | ADDI (rd, rs1, imm) ->
@@ -237,7 +298,7 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
 
   | LDR (rt, rn, offset) ->
       let addr = get st.registers rn + offset in
-      let value = load !mem_ref addr in
+      let value = read st !mem_ref addr in
       if !trace_enabled && value = trace_target then
         Printf.eprintf "TRACE: LDR %s, [%s + %d] = %d from addr %d at PC %d\n"
           (Register.to_string rt) (Register.to_string rn) offset value addr st.counter;
@@ -266,7 +327,7 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       if !trace_enabled && offset = 8 && value <> 0 && value <> 4 && value <> -1 then
         Printf.eprintf "TRACE data_tag: STR offset 8, addr %d gets value %d at PC %d\n"
           addr value st.counter;
-      store mem_ref addr value;
+      write st mem_ref addr value;
       { st with counter = st.counter + 4; memory = !mem_ref }
   
   | CMPR (rs1, rs2) ->
@@ -281,6 +342,7 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       ; o_flag = sign1 <> (comparee2 < 0) && sign1 <> sign_result
       ; s_flag = sign_result
       ; z_flag = result = 0
+      ; c_flag = not_lower comparee1 comparee2
       }
   
   | CMPI (rs, imm) ->
@@ -293,6 +355,7 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       ; o_flag = sign_cmp <> (imm < 0) && sign_cmp <> sign_result
       ; s_flag = sign_result
       ; z_flag = result = 0
+      ; c_flag = not_lower comparee imm
       }
 
   | CSETEQ rd ->
@@ -312,6 +375,15 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       if st.o_flag <> st.s_flag
       then { st with counter = get_counter st.code label }
       else { st with counter = st.counter + 4 }
+
+  | BLO label ->
+      if not st.c_flag
+      then { st with counter = get_counter st.code label }
+      else { st with counter = st.counter + 4 }
+
+  | CALL (name, arg, res, _) ->
+      set st.registers res (call_runtime st.runtime name (get st.registers arg));
+      { st with counter = st.counter + 4 }
   
   | LAB _ -> failwith "jumped between instructions (label)"
 
@@ -330,7 +402,8 @@ let initial (code: code) : state =
   { code; counter = 0
   ; registers = regs
   ; memory = Array.make (64 + 10 * block_size) 0
-  ; o_flag = false; s_flag = false; z_flag = false
+  ; runtime = { next = runtime_base; live = []; contents = Hashtbl.create 16 }
+  ; o_flag = false; s_flag = false; z_flag = false; c_flag = false
   }
 
 (** Run until counter returns to 0 (cleanup jumped to lab0) *)
@@ -378,8 +451,12 @@ let trace ?(max_steps=1000) (st: state) : unit =
   in
   loop st 0
 
-(** Run and return the value in register X1 (return2) *)
+(** Run and return the value in register X1 (return2). Whatever the runtime
+    handed out has to be given back by then. *)
 let run_and_get_result ?(max_steps=10000) (code: code) : int =
   let st = initial code in
   let final_regs = run ~max_steps st in
+  if st.runtime.live <> [] then
+    failwith (Printf.sprintf "%d allocations were not released"
+      (List.length st.runtime.live));
   final_regs.(Register.to_int Register.return2)

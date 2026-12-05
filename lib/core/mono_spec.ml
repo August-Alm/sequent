@@ -407,6 +407,9 @@ and generate_for_command (cmd: Terms.command): unit gen =
   | Fill (_d, _v, _ty, body) ->
       generate_for_command body
 
+  | Take (_p, _v, _ty, body) | Put (_p, _v, _ty, body) ->
+      generate_for_command body
+
   | Unfold (_xi_vars, _d, _dec, _xtor, body) ->
       generate_for_command body
   

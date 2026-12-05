@@ -129,6 +129,8 @@ and subst_command (ts: TySub.t) (cmd: CTm.command) : CTm.command =
   | CTm.If (cond, s1, s2) -> CTm.If (subst_term ts cond, subst_command ts s1, subst_command ts s2)
   | CTm.Alloc (v, d, ty, body) -> CTm.Alloc (v, d, subst_type ts ty, subst_command ts body)
   | CTm.Fill (d, v, ty, body) -> CTm.Fill (d, v, subst_type ts ty, subst_command ts body)
+  | CTm.Take (p, v, ty, body) -> CTm.Take (p, v, subst_type ts ty, subst_command ts body)
+  | CTm.Put (p, v, ty, body) -> CTm.Put (p, v, subst_type ts ty, subst_command ts body)
   | CTm.Unfold (xi_vars, d, dec, xtor, body) -> 
       CTm.Unfold (xi_vars, d, subst_dec ts dec, xtor, subst_command ts body)
   | CTm.Ret (ty, t) -> CTm.Ret (subst_type ts ty, subst_term ts t)
@@ -253,6 +255,9 @@ module Target = struct
     | Alloc of Ident.t * Ident.t * CTy.typ * command
     | Fill of Ident.t * Ident.t * CTy.typ * command
     | Unfold of Ident.t list * Ident.t * CTy.dec * Path.t * command
+    (* Values at an address of the runtime *)
+    | Take of Ident.t * Ident.t * CTy.typ * command
+    | Put of Ident.t * Ident.t * CTy.typ * command
     | Ret of CTy.typ * Ident.t
     | End
   and branch = Path.t * Ident.t list * Ident.t list * command
@@ -323,6 +328,11 @@ module Target = struct
         let xi_vars' = List.map (fun _ -> Ident.fresh ()) xi_vars in
         let h' = List.fold_left2 (fun acc p p' -> Sub.add p p' acc) h xi_vars xi_vars' in
         Unfold (xi_vars', Sub.apply h d, dec, xtor, rename h' cont)
+    | Take (p, v, ty, cont) ->
+        let v' = Ident.fresh () in
+        Take (Sub.apply h p, v', ty, rename (Sub.add v v' h) cont)
+    | Put (p, v, ty, cont) ->
+        Put (Sub.apply h p, Sub.apply h v, ty, rename h cont)
     | Ret (ty, x) -> Ret (ty, Sub.apply h x)
     | End -> End
 
@@ -616,6 +626,13 @@ module Transform = struct
         let xi_vars' = fresh_params xi_vars in
         let h' = List.fold_left2 (fun acc p p' -> Sub.add p p' acc) h xi_vars xi_vars' in
         Target.Unfold (xi_vars', Sub.apply h d, dec, xtor, transform_command ctx body h')
+
+    | CTm.Take (p, v, ty, body) ->
+        let v' = Ident.fresh () in
+        Target.Take (Sub.apply h p, v', ty, transform_command ctx body (Sub.add v v' h))
+
+    | CTm.Put (p, v, ty, body) ->
+        Target.Put (Sub.apply h p, Sub.apply h v, ty, transform_command ctx body h)
 
     (* === CUT TRANSFORMATIONS === *)
 
@@ -928,6 +945,10 @@ module Collapse = struct
               Target.Fill (d, v, ty, inline_cut_dest cont)
           | Target.Unfold (vars, d, dec, xtor, cont) ->
               Target.Unfold (vars, d, dec, xtor, inline_cut_dest cont)
+          | Target.Take (p, v, ty, cont) ->
+              Target.Take (p, v, ty, inline_cut_dest cont)
+          | Target.Put (p, v, ty, cont) ->
+              Target.Put (p, v, ty, inline_cut_dest cont)
           | Target.AdministrativeDest (x, s1, a, s2) ->
               Target.AdministrativeDest (x, inline_cut_dest s1, a, inline_cut_dest s2)
           | other -> other  (* CutCtor, CutDtor, CutMatch, CutComatch, CutInt, etc. - terminals or different continuation *)
@@ -974,6 +995,8 @@ module Collapse = struct
     | Target.Fill (d, v, ty, cont) -> FTm.Fill (d, v, focus_type ty, collapse_command ctx parity cont)
     | Target.Unfold (xi_vars, d, dec, xtor, cont) -> 
         FTm.Unfold (xi_vars, d, collapse_dec ctx dec, xtor, collapse_command ctx parity cont)
+    | Target.Take (p, v, ty, cont) -> FTm.Take (p, v, focus_type ty, collapse_command ctx parity cont)
+    | Target.Put (p, v, ty, cont) -> FTm.Put (p, v, focus_type ty, collapse_command ctx parity cont)
     | Target.Call (path, [], args) -> FTm.Jump (path, args)
     | Target.Call _ -> failwith " -- not monomorphic"
     | Target.Ret (ty, x) -> FTm.Ret (focus_type ty, x)

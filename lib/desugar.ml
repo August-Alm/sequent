@@ -571,6 +571,42 @@ let rec collect_apps (trm: ast) : ast * ast_typ list * ast list =
         (head, ty_args @ [ty], tm_args)
   | _ -> (trm, [], [])
 
+(* The operators on memory are the names of Unsafe, which is no module that
+  a program defines: they come before whatever else a name could be, and
+  only as a call with all arguments. This is the one place that knows them.
+  The arguments are converted by term and typ, and only if the name is one. *)
+let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
+    (name: string) (ty_args: ast_typ list) (args: ast list)
+    : Trm.term option =
+  let call ?(ty_params=0) (params: int) (make: Trm.term list -> Trm.term) =
+    if List.length ty_args > ty_params then
+      failwith (name ^
+        (if ty_params = 0 then " takes no type argument"
+         else " takes one type argument"))
+    else if List.length args <> params then
+      failwith (Printf.sprintf "%s takes %d argument%s, not %d" name params
+        (if params = 1 then "" else "s") (List.length args))
+    else Some (make (List.map term args))
+  in
+  let unop op = call 1 (fun args -> Trm.Unop (op, List.hd args)) in
+  let binop op =
+    call 2 (fun args -> Trm.Binop (op, List.nth args 0, List.nth args 1)) in
+  match name with
+    "Unsafe.words" -> unop Common.External.Words
+  | "Unsafe.release" -> unop Common.External.Release
+  | "Unsafe.peek" -> unop Common.External.Peek
+  | "Unsafe.poke" -> binop Common.External.Poke
+  | "Unsafe.slot" -> binop Common.External.Slot
+  | "Unsafe.take" ->
+      call ~ty_params:1 1 (fun args ->
+        Trm.Take (Option.map typ (List.nth_opt ty_args 0), List.hd args))
+  | "Unsafe.put" ->
+      call 2 (fun args -> Trm.Put (List.nth args 0, List.nth args 1))
+  | _ ->
+      if String.starts_with ~prefix:"Unsafe." name
+      then failwith ("Unknown operator: " ^ name)
+      else None
+
 let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   match trm with
     AST_Unit -> Trm.Ctor (Prim.unit_sym, Prim.the_unit_sym, [], [])
@@ -587,7 +623,9 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   
   | AST_Var x ->
       (* First try term variable *)
-      (match lookup_term_var ctx x with
+      (match unsafe_operator (term_of_ast ctx) (typ_of_ast ctx) x [] [] with
+        Some t -> t | None ->
+      match lookup_term_var ctx x with
         Some id -> Trm.Var id
       | None ->
           (* Then try term symbol (top-level def) *)
@@ -606,7 +644,10 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       (match head with
         AST_Var x ->
           (* Check if head is a term variable - regular application *)
-          (match lookup_term_var ctx x with
+          (match unsafe_operator (term_of_ast ctx) (typ_of_ast ctx) x ty_args
+              tm_args with
+            Some t -> t | None ->
+          match lookup_term_var ctx x with
             Some id ->
               let base = Trm.Var id in
               let with_types = List.fold_left (fun acc ty ->
@@ -703,7 +744,10 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   
   | AST_Xtor (name, ty_args, tm_args) ->
       (* First check if it's a local term variable *)
-      (match lookup_term_var ctx name with
+      (match unsafe_operator (term_of_ast ctx) (typ_of_ast ctx) name ty_args
+          tm_args with
+        Some t -> t | None ->
+      match lookup_term_var ctx name with
         Some id ->
           (* Local variable with type/term applications *)
           let base = Trm.Var id in

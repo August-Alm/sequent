@@ -196,6 +196,22 @@ and checked_command =
       ; tail_ctx: ctx                   (* ctx after consuming d *)
       ; body: checked_command           (* in xi_vars @ tail_ctx *)
       }
+  (* let v = take p; body *)
+  | CTake of
+      { ctx: ctx                        (* p at head *)
+      ; p: var
+      ; v: var
+      ; ty: typ
+      ; body: checked_command           (* in (v, Prd ty)::ctx without p *)
+      }
+  (* put p v; body *)
+  | CPut of
+      { ctx: ctx                        (* p at head, v second *)
+      ; p: var
+      ; v: var
+      ; ty: typ
+      ; body: checked_command           (* in ctx without p and v *)
+      }
   (* ret ty v *)
   | CRet of
       { ctx: ctx
@@ -489,6 +505,15 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       CUnfold { ctx; xi_vars = xi_bindings; d; dec; xtor = xtor_name; tail_ctx
               ; body = check_cmd defs new_ctx body }
 
+  | Take (p, v, ty, body) ->
+      (* p at head *)
+      let new_ctx = (v, Prd ty) :: drop_ctx 1 ctx in
+      CTake { ctx; p; v; ty; body = check_cmd defs new_ctx body }
+
+  | Put (p, v, ty, body) ->
+      (* p at head, v second *)
+      CPut { ctx; p; v; ty; body = check_cmd defs (drop_ctx 2 ctx) body }
+
   | Ret (typ, v) ->
       CRet { ctx; typ; v }
 
@@ -577,5 +602,7 @@ let get_ctx : checked_command -> ctx = function
   | CAlloc { ctx; _ } -> ctx
   | CFill { ctx; _ } -> ctx
   | CUnfold { ctx; _ } -> ctx
+  | CTake { ctx; _ } -> ctx
+  | CPut { ctx; _ } -> ctx
   | CRet { ctx; _ } -> ctx
   | CEnd { ctx } -> ctx

@@ -152,6 +152,8 @@ and cmd_name = function
   | Alloc (v, d, _, _) -> "alloc " ^ Ident.name v ^ ", " ^ Ident.name d
   | Fill (d, v, _, _) -> "fill " ^ Ident.name d ^ " " ^ Ident.name v
   | Unfold (_, d, _, x, _) -> "unfold " ^ Ident.name d ^ " " ^ pp_sym x
+  | Take (p, v, _, _) -> "take " ^ Ident.name p ^ " → " ^ Ident.name v
+  | Put (p, v, _, _) -> "put " ^ Ident.name p ^ " " ^ Ident.name v
   | End -> "end"
   | Ret (_, v) -> "ret " ^ Ident.name v
 
@@ -336,6 +338,8 @@ let step ((cmd, e): config) : config option =
   | Alloc _ -> failwith "Alloc: destination primitives not supported in interpreter"
   | Fill _ -> failwith "Fill: destination primitives not supported in interpreter"
   | Unfold _ -> failwith "Unfold: destination primitives not supported in interpreter"
+  | Take _ -> failwith "Take: needs a memory"
+  | Put _ -> failwith "Put: needs a memory"
 
   (* =========== Terminals =========== *)
   | End -> None

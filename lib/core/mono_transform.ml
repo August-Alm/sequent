@@ -427,6 +427,14 @@ and transform_command (ctx: transform_ctx) (cmd: T.command): T.command mono_chec
       let* body' = transform_command ctx body in
       Ok (T.Fill (d, v, translate_typ ctx ty, body'))
 
+  | T.Take (p, v, ty, body) ->
+      let* body' = transform_command ctx body in
+      Ok (T.Take (p, v, translate_typ ctx ty, body'))
+
+  | T.Put (p, v, ty, body) ->
+      let* body' = transform_command ctx body in
+      Ok (T.Put (p, v, translate_typ ctx ty, body'))
+
   | T.Unfold (xi_vars, d, dec, xtor, body) ->
       let* body' = transform_command ctx body in
       Ok (T.Unfold (xi_vars, d, translate_dec ctx dec, xtor, body'))

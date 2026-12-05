@@ -219,6 +219,18 @@ and pp_command ?(cfg=default_config) ~(n: int) (cmd: command) : string =
       "fill" ^ ty_ann ^ " " ^ pp_var d ^ " " ^ pp_var v ^ ";\n" ^
       ind ^ pp_command ~cfg ~n:(n + cfg.indent_size) body
 
+  | Take (p, v, ty, body) ->
+      let ty_ann = if cfg.show_types then braces (pp_typ ty) else "" in
+      let ind = indent (n + cfg.indent_size) in
+      "let " ^ pp_var v ^ " = take" ^ ty_ann ^ " " ^ pp_var p ^ ";\n" ^
+      ind ^ pp_command ~cfg ~n:(n + cfg.indent_size) body
+
+  | Put (p, v, ty, body) ->
+      let ty_ann = if cfg.show_types then braces (pp_typ ty) else "" in
+      let ind = indent (n + cfg.indent_size) in
+      "put" ^ ty_ann ^ " " ^ pp_var p ^ " " ^ pp_var v ^ ";\n" ^
+      ind ^ pp_command ~cfg ~n:(n + cfg.indent_size) body
+
   | Unfold (xi_vars, d, dec, xtor, body) ->
       let ty_ann = if cfg.show_types then " : " ^ pp_sym dec.name else "" in
       let xi_str = if xi_vars = [] then "()" else "(" ^ comma_sep (List.map pp_var xi_vars) ^ ")" in

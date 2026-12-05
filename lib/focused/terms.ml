@@ -132,6 +132,24 @@ type command =
     (* xi's, x, instantiated dec, m, s *)
   | Unfold of (var list) * var * dec * sym * command
 
+    (* let v = take{T} p; s
+
+      Γ, v: prd τ ⊢ s
+      ------------------------------------ [TAKE]
+      Γ, p: prd int ⊢ let v = take{T} p; s
+
+    Take: The value at address p. Nothing says that one of type τ is there. *)
+  | Take of var * var * typ * command
+
+    (* put{T} p v; s
+
+      Γ ⊢ s
+      ----------------------------------- [PUT]
+      Γ, v: prd τ, p: prd int ⊢ put p v; s
+
+    Put: The value v goes to the two words at address p. *)
+  | Put of var * var * typ * command
+
   (* Terminals *)
   | Ret of typ * var  (* ret τ v *)
   | End
@@ -659,6 +677,29 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
               extend c xi (Prd (Dest arg_ty))
             ) ctx xi_vars xtor.argument_types in
             check_command ctx' subs body)
+
+  (* let v = take{T} p; s
+     Checks p: prd int, introduces v: prd ty *)
+  | Take (p, v, ty, body) ->
+      let* p_ct = lookup_var ctx p in
+      let* p_ty = expect_prd p_ct in
+      (match unify p_ty (Ext Int) subs with
+        None -> Error (UnificationFailed (p_ty, Ext Int))
+      | Some subs' -> check_command (extend ctx v (Prd ty)) subs' body)
+
+  (* put p v; s
+     Checks p: prd int and v: prd ty are in scope *)
+  | Put (p, v, ty, body) ->
+      let* p_ct = lookup_var ctx p in
+      let* p_ty = expect_prd p_ct in
+      let* v_ct = lookup_var ctx v in
+      let* v_ty = expect_prd v_ct in
+      (match unify p_ty (Ext Int) subs with
+        None -> Error (UnificationFailed (p_ty, Ext Int))
+      | Some subs' ->
+          (match unify v_ty ty subs' with
+            None -> Error (UnificationFailed (v_ty, ty))
+          | Some subs'' -> check_command ctx subs'' body))
 
   | End -> Ok ()
 

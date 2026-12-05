@@ -45,6 +45,7 @@ notes.txt
 notes.md
 modules.md
 monads.md
+arrays.md
 destinations.txt
 
 # Compiler-generated files (examples/foo.mc is source, examples/foo/ is output)

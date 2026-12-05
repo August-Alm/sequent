@@ -161,4 +161,113 @@ open Stdlib
 let main: int = Vec.head{int}{Nat.zero}(Vec.nil{int})
     |};
 
+  (* Test 11: An array is threaded through its operations and freed *)
+  run_test ~libs
+    ~name: "Array: sum of squares"
+    ~expected: 285
+    {|
+open Stdlib
+open Tuple
+
+let squares(a: array(int))(i: int)(n: int): array(int) =
+  if(i == n) then a else squares(Array.set(a)(i)(i * i))(i + 1)(n)
+
+let sum(a: array(int))(i: int)(n: int)(acc: int): int =
+  if(i == n) then (let _ = Array.free(a) in acc)
+  else
+    match Array.get(a)(i) with
+    { mk_tuple(v)(a) => sum(a)(i + 1)(n)(acc + v)
+    }
+
+let main: int = sum(squares(Array.make(10)(0))(0)(10))(0)(10)(0)
+    |};
+
+  (* Test 12: Elements with blocks: get shares the element, set and free
+    drop the one that was there *)
+  run_test ~libs
+    ~name: "Array: lists as elements"
+    ~expected: 20
+    {|
+open Stdlib
+open Tuple
+open List
+
+let upto(n: int): list(int) = if(n == 0) then nil else cons(n)(upto(n - 1))
+
+let lists(a: array(list(int)))(i: int)(n: int): array(list(int)) =
+  if(i == n) then a else lists(Array.set(a)(i)(upto(i)))(i + 1)(n)
+
+let total(a: array(list(int)))(i: int)(n: int)(acc: int): int =
+  if(i == n) then (let _ = Array.free(a) in acc)
+  else
+    match Array.get(a)(i) with
+    { mk_tuple(xs)(a) => total(a)(i + 1)(n)(acc + sum(xs))
+    }
+
+let main: int = total(lists(Array.make(5)(nil))(0)(5))(0)(5)(0)
+    |};
+
+  (* Test 13: Functions as elements *)
+  run_test ~libs
+    ~name: "Array: functions as elements"
+    ~expected: 42
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  let a = Array.make(2)(fun (x: int) => x + 1) in
+  let a = Array.set(a)(1)(fun (x: int) => x * 2) in
+  match Array.get(a)(0) with
+  { mk_tuple(f)(a) =>
+      match Array.get(a)(1) with
+      { mk_tuple(g)(a) => let _ = Array.free(a) in f(1) + g(20)
+      }
+  }
+    |};
+
+  (* Test 14: An index is checked when the program runs *)
+  run_fail_test ~libs
+    ~name: "Array: index out of bounds"
+    ~expected: "index out of bounds"
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  match Array.get(Array.make(3)(7))(3) with
+  { mk_tuple(v)(a) => let _ = Array.free(a) in v
+  }
+    |};
+
+  (* Test 15: A freed array is gone *)
+  run_reject_test ~libs
+    ~name: "Reject: array used after free"
+    ~expected: "linear variable a must be used exactly once, but is used more than once"
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  let a = Array.make(3)(7) in
+  let _ = Array.free(a) in
+  match Array.get(a)(0) with
+  { mk_tuple(v)(b) => let _ = Array.free(b) in v
+  }
+    |};
+
+  (* Test 16: An array has to be freed *)
+  run_reject_test ~libs
+    ~name: "Reject: array that is never freed"
+    ~expected: "linear variable b must be used exactly once, but is never used"
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  match Array.get(Array.make(3)(7))(0) with
+  { mk_tuple(v)(b) => v
+  }
+    |};
+
   print_summary ()

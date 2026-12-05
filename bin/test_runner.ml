@@ -25,7 +25,7 @@ let undefined_labels (code: ACode.code) : string list =
   let defined =
     List.filter_map (function ACode.LAB l -> Some l | _ -> None) code in
   List.filter_map (function
-      ACode.B l | ACode.BEQ l | ACode.BLT l | ACode.ADR (_, l)
+      ACode.B l | ACode.BEQ l | ACode.BLT l | ACode.BLO l | ACode.ADR (_, l)
         when l <> "cleanup" && not (List.mem l defined) -> Some l
     | _ -> None) code
 
@@ -53,11 +53,10 @@ let print_header (name: string) (libs: string list) (before: string list)
   print_endline "Source:";
   Printf.printf "%s\n\n" source
 
-let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ~name
-    ~expected (source: string) =
-  print_header name libs before source;
-
-  let result =
+(** A program through all stages: the value that the abstract machine
+    computes, or what went wrong on the way *)
+let run_stages ?(trace=false) ?(print_asm=false) (libs: string list)
+    (before: string list) (source: string) : (int, string) result =
     (* Stage 1: Parse and desugar *)
     let* program = to_melcore libs before source in
     print_endline "1. Parse + Desugar: OK";
@@ -189,7 +188,11 @@ let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ~name
     print_endline "12. Aarch64 eval: OK";
 
     Ok result
-  in
+
+let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ~name
+    ~expected (source: string) =
+  print_header name libs before source;
+  let result = run_stages ~trace ~print_asm libs before source in
 
   print_newline ();
   (match result with
@@ -241,6 +244,24 @@ let run_reject_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
       Printf.printf "FAIL ✗ (expected an error containing \"%s\"): %s\n" expected msg
   | Ok () ->
       Printf.printf "FAIL ✗ (accepted, expected an error containing \"%s\")\n" expected);
+  print_newline ()
+
+(** The source must pass every stage, and the abstract machine must then
+    stop with a message that contains [expected]. *)
+let run_fail_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
+  print_header name libs before source;
+  let result = run_stages libs before source in
+  print_newline ();
+  (match result with
+    Error msg when contains msg "Assembly evaluation error"
+        && contains msg expected ->
+      Printf.printf "PASS ✓ (stopped: %s)\n" msg;
+      incr pass_count
+  | Error msg ->
+      Printf.printf "FAIL ✗ (expected the run to stop with \"%s\"): %s\n" expected msg
+  | Ok actual ->
+      Printf.printf "FAIL ✗ (result %d, expected the run to stop with \"%s\")\n"
+        actual expected);
   print_newline ()
 
 let print_summary () =

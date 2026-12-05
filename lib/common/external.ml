@@ -42,28 +42,41 @@ type binop =
     Add | Sub | Mul | Div | Rem  (* t + u, t - u, t * u, t / u, t % u *)
   | Eq | Lt                      (* t == u, t < u *)
   | And | Or                     (* t && u, t || u; both operands are evaluated *)
+  (* Unsafe.poke(p)(v): the word v goes to address p *)
+  | Poke
+  (* Unsafe.slot(a)(i): the address of word i after the first word of a,
+    which holds their number; stops the program unless 0 <= i < number *)
+  | Slot
 
 type unop =
     Not                          (* not(t) *)
+  | Words                        (* Unsafe.words(n): the address of n new words, all 0 *)
+  | Release                      (* Unsafe.release(p): gives the words at p back *)
+  | Peek                         (* Unsafe.peek(p): the word at address p *)
 
 (** The types of the two operands and of the result *)
 let binop_type = function
     Add | Sub | Mul | Div | Rem -> (Int, Int, Int)
   | Eq | Lt -> (Int, Int, Bool)
   | And | Or -> (Bool, Bool, Bool)
+  | Poke | Slot -> (Int, Int, Int)
 
 (** The type of the operand and of the result *)
 let unop_type = function
     Not -> (Bool, Bool)
+  | Words | Release | Peek -> (Int, Int)
 
 let binop_to_string = function
     Add -> "+" | Sub -> "-" | Mul -> "*" | Div -> "/" | Rem -> "%"
   | Eq -> "==" | Lt -> "<" | And -> "&&" | Or -> "||"
+  | Poke -> "Unsafe.poke" | Slot -> "Unsafe.slot"
 
 let unop_to_string = function
     Not -> "not"
+  | Words -> "Unsafe.words" | Release -> "Unsafe.release" | Peek -> "Unsafe.peek"
 
-(** What an operator computes, on machine words *)
+(** What an operator computes, on machine words. The operators on memory
+    compute nothing: only a machine with a memory can run them. *)
 let eval_binop (op: binop) (m: int64) (n: int64) : int64 =
   let word b = if b then 1L else 0L in
   match op with
@@ -76,7 +89,9 @@ let eval_binop (op: binop) (m: int64) (n: int64) : int64 =
   | Lt -> word (Int64.compare m n < 0)
   | And -> Int64.logand m n
   | Or -> Int64.logor m n
+  | Poke | Slot -> failwith (binop_to_string op ^ " needs a memory")
 
 let eval_unop (op: unop) (m: int64) : int64 =
   match op with
     Not -> Int64.logxor m 1L
+  | Words | Release | Peek -> failwith (unop_to_string op ^ " needs a memory")

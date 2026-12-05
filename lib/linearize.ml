@@ -230,6 +230,10 @@ let rec free_vars_cmd (cmd: FTm.command) : int VarMap.t =
       let body_fv = free_vars_cmd body in
       let body_fv' = List.fold_left (fun acc x -> VarMap.remove x acc) body_fv xi_vars in
       add_var d body_fv'
+  | FTm.Take (p, v, _ty, body) ->
+      add_var p (VarMap.remove v (free_vars_cmd body))
+  | FTm.Put (p, v, _ty, body) ->
+      add_vars [p; v] (free_vars_cmd body)
 
 and free_vars_branch ((_, ty_vars, term_vars, body): FTm.branch) : int VarMap.t =
   let body_fv = free_vars_cmd body in
@@ -402,6 +406,24 @@ let apply_rename_list (rename_map: Common.Identifiers.Ident.t VarMap.t) (vs: Com
 let redirect_renames (copy_map: Common.Identifiers.Ident.t VarMap.t)
     (rename_map: Common.Identifiers.Ident.t VarMap.t) =
   VarMap.fold VarMap.add copy_map (VarMap.map (apply_rename copy_map) rename_map)
+
+(* What consuming variables at the head takes: the reordering that puts
+  them there, the context that is left, and the names for the body. One
+  that the body still needs is copied first. body_fv are the free variables
+  of the body, not renamed yet. *)
+let consume (st: state) (ctx: Common.Identifiers.Ident.t list)
+    (rename_map: Common.Identifiers.Ident.t VarMap.t)
+    (consumed: Common.Identifiers.Ident.t list) (body_fv: int VarMap.t) =
+  let body_fv = VarMap.fold (fun x count acc ->
+    VarMap.add (apply_rename rename_map x) count acc
+  ) body_fv VarMap.empty in
+  let (subst, new_ctx, copy_map) =
+    build_reordering_with_contraction st ctx consumed body_fv in
+  let consumed_set = VarSet.of_list consumed in
+  let remaining_ctx = List.filter (fun x ->
+    not (VarSet.mem x consumed_set)
+  ) new_ctx in
+  (subst, remaining_ctx, redirect_renames copy_map rename_map)
 
 (* ========================================================================= *)
 (* Command Translation                                                       *)
@@ -730,17 +752,8 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let actual_d = apply_rename rename_map d in
       let actual_v = apply_rename rename_map v in
       (* d and v are consumed; one that the body still needs is copied first *)
-      let consumed = [actual_d; actual_v] in
-      let body_fv = VarMap.fold (fun x count acc ->
-        VarMap.add (apply_rename rename_map x) count acc
-      ) (free_vars_cmd body) VarMap.empty in
-      let (subst, new_ctx, copy_map) =
-        build_reordering_with_contraction st ctx consumed body_fv in
-      let body_rename_map = redirect_renames copy_map rename_map in
-      let consumed_set = VarSet.of_list consumed in
-      let remaining_ctx = List.filter (fun x ->
-        not (VarSet.mem x consumed_set)
-      ) new_ctx in
+      let (subst, remaining_ctx, body_rename_map) =
+        consume st ctx rename_map [actual_d; actual_v] (free_vars_cmd body) in
       let body' = linearize_cmd st remaining_ctx body_rename_map body in
       wrap_with_reordering ctx subst (ATm.Fill (actual_d, actual_v, convert_typ ty, body'))
 
@@ -753,6 +766,23 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       ) new_ctx in
       let body' = linearize_cmd st (xi_vars @ remaining_ctx) rename_map body in
       wrap_with_reordering ctx subst (ATm.Unfold (xi_vars, actual_d, convert_dec dec, xtor, body'))
+
+  | FTm.Take (p, v, ty, body) ->
+      let (subst, remaining_ctx, body_rename_map) =
+        consume st ctx rename_map [apply_rename rename_map p]
+          (VarMap.remove v (free_vars_cmd body)) in
+      let body' = linearize_cmd st (v :: remaining_ctx) body_rename_map body in
+      wrap_with_reordering ctx subst
+        (ATm.Take (apply_rename rename_map p, v, convert_typ ty, body'))
+
+  | FTm.Put (p, v, ty, body) ->
+      let actual_p = apply_rename rename_map p in
+      let actual_v = apply_rename rename_map v in
+      let (subst, remaining_ctx, body_rename_map) =
+        consume st ctx rename_map [actual_p; actual_v] (free_vars_cmd body) in
+      let body' = linearize_cmd st remaining_ctx body_rename_map body in
+      wrap_with_reordering ctx subst
+        (ATm.Put (actual_p, actual_v, convert_typ ty, body'))
 
   | FTm.Ret (ty, v) ->
       let actual_v = apply_rename rename_map v in
@@ -793,8 +823,9 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
         if boxes_value dec then List.tl args else args
     | FTm.Jump (_, args) -> args
     | FTm.Binop (_, x, y, _, _) -> [x; y]
+    | FTm.Put (p, v, _, _) -> [p; v]
     | FTm.Unop (_, v, _, _) | FTm.Axiom (_, v, _) | FTm.If (v, _, _)
-    | FTm.Fill (_, v, _, _) | FTm.Ret (_, v) -> [v]
+    | FTm.Fill (_, v, _, _) | FTm.Ret (_, v) | FTm.Take (v, _, _, _) -> [v]
     | _ -> []
   in
   match List.find_opt (fun v -> VarSet.mem v boxed) plain_uses with
@@ -836,6 +867,8 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
       | FTm.Fill (d, v, ty, body) -> FTm.Fill (d, v, ty, go body)
       | FTm.Unfold (xi_vars, d, dec, xtor, body) ->
           FTm.Unfold (xi_vars, d, dec, xtor, go body)
+      | FTm.Take (p, v, ty, body) -> FTm.Take (p, v, ty, go body)
+      | FTm.Put (p, v, ty, body) -> FTm.Put (p, v, ty, go body)
       | FTm.Invoke _ | FTm.Jump _ | FTm.Axiom _ | FTm.AxiomDest _
       | FTm.Ret _ | FTm.End -> cmd
 

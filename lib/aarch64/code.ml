@@ -11,6 +11,7 @@ module Register: sig
     val equal: t -> t -> bool
     val range: t list
     val reserved: int
+    val location: int -> t
     val temp: t
     val heap: t
     val free: t
@@ -44,6 +45,14 @@ end = struct
   let return1: t = mk 0
   let return2: t = mk 1
 
+  (** The register of place n for values, after the reserved ones. X18 is
+      none of them: the platform keeps it, and macOS clears it whenever it
+      switches threads. X30 is the last one. *)
+  let location n =
+    let r = reserved + n in
+    let r = if r >= 18 then r + 1 else r in
+    if r > 30 then failwith "more values in use than registers" else mk r
+
   let to_string r = "X" ^ string_of_int r
 end
 
@@ -69,6 +78,8 @@ end
 
 type instruction =
     ADD of Register.t * Register.t * Register.t
+  (* rd = rn + (rm << shift) *)
+  | ADDSL of Register.t * Register.t * Register.t * int
   | ADDI of Register.t * Register.t * int
   | SUBI of Register.t * Register.t * int
   | MUL of Register.t * Register.t * Register.t
@@ -92,9 +103,24 @@ type instruction =
   | CSETLT of Register.t
   | BEQ of string
   | BLT of string
+  (* Branch if the first operand of the last comparison was lower, both unsigned *)
+  | BLO of string
   | LAB of string
+  (* A call of the runtime in the driver: its name, the register of the
+    argument, the register of the result, and the registers that are in use
+    and have to survive the call *)
+  | CALL of string * Register.t * Register.t * Register.t list
 
 type code = instruction list
+
+(* The runtime of the driver, by the names that compiled code calls *)
+module Runtime = struct
+  let alloc = "seq_alloc"
+  let free = "seq_free"
+  let bounds_error = "seq_bounds_error"
+  (* Where compiled code branches when an index is out of bounds *)
+  let bounds_label = "bounds_error"
+end
 
 module Code = struct
 
@@ -117,10 +143,37 @@ module Code = struct
       Printf.sprintf "MOVZ %s, %d\nMOVK %s, %d, LSL #16\nMOVK %s, %d, LSL #32\nMOVK %s, %d, LSL #48"
         (x rd) c0 (x rd) c1 (x rd) c2 (x rd) c3
 
+  (** A call of a C function. C keeps X19 to X29; whatever else is in use
+      is pushed around the call. Pairs keep the stack aligned: an odd
+      register is pushed twice and popped into the scratch register too.
+      The result register is not in use and not the scratch register. *)
+  let emit_call name arg res live =
+    let x = Register.to_string in
+    let overwritten r = Register.to_int r < 18 || Register.to_int r = 30 in
+    let rec pairs = function
+        a :: b :: rest -> (a, b) :: pairs rest
+      | [a] -> [(a, a)]
+      | [] -> []
+    in
+    let saved = pairs (List.filter overwritten live) in
+    let push (a, b) = Printf.sprintf "STP %s, %s, [sp, -16]!" (x a) (x b) in
+    let pop (a, b) =
+      Printf.sprintf "LDP %s, %s, [sp], 16" (x a)
+        (x (if Register.equal a b then Register.temp else b)) in
+    String.concat "\n"
+      (List.map push saved @
+       [ Printf.sprintf "MOV %s, %s" (x Register.return1) (x arg)
+       ; "BL " ^ name
+       ; Printf.sprintf "MOV %s, %s" (x res) (x Register.return1)
+       ] @
+       List.rev_map pop saved)
+
   let emit =
     let x rd = Register.to_string rd in
     function
       ADD (rd, rn, rm) -> Printf.sprintf "ADD %s, %s, %s" (x rd) (x rn) (x rm)
+    | ADDSL (rd, rn, rm, shift) ->
+        Printf.sprintf "ADD %s, %s, %s, LSL #%d" (x rd) (x rn) (x rm) shift
     | ADDI (rd, rn, imm) -> Printf.sprintf "ADD %s, %s, %d" (x rd) (x rn) imm
     | SUBI (rd, rn, imm) -> Printf.sprintf "SUB %s, %s, %d" (x rd) (x rn) imm
     | MUL (rd, rn, rm) -> Printf.sprintf "MUL %s, %s, %s" (x rd) (x rn) (x rm)
@@ -142,7 +195,9 @@ module Code = struct
     | CSETLT rd -> Printf.sprintf "CSET %s, LT" (x rd)
     | BEQ label -> Printf.sprintf "BEQ %s" label
     | BLT label -> Printf.sprintf "BLT %s" label
+    | BLO label -> Printf.sprintf "BLO %s" label
     | LAB label -> Printf.sprintf "\n%s:" label
+    | CALL (name, arg, res, live) -> emit_call name arg res live
 
   let emit_all code = String.concat "\n" (List.map emit code)
 

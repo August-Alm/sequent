@@ -55,19 +55,25 @@ let position_from_end (ctx: ctx) (x: var) : int =
 (** Maps variable to its first register (block pointer).  *)
 let symbol_location1 (ctx: ctx) (x: var) : Register.t =
   let pos = position_from_end ctx x in
-  Register.mk (Register.reserved + 2 * pos)
+  Register.location (2 * pos)
 
 (** Maps variable to its second register (value/tag). *)
 let symbol_location2 (ctx: ctx) (x: var) : Register.t =
   let pos = position_from_end ctx x in
-  Register.mk (Register.reserved + 2 * pos + 1)
+  Register.location (2 * pos + 1)
 
 (** Register for a fresh binding (after all existing vars). *)
 let fresh_location1 (ctx: ctx) : Register.t =
-  Register.mk (Register.reserved + 2 * List.length ctx)
+  Register.location (2 * List.length ctx)
 
 let fresh_location2 (ctx: ctx) : Register.t =
-  Register.mk (Register.reserved + 2 * List.length ctx + 1)
+  Register.location (2 * List.length ctx + 1)
+
+(** The registers that hold something at a context: those of the heap, and
+    two for each variable *)
+let registers_in_use (ctx: ctx) : Register.t list =
+  Register.heap :: Register.free ::
+  List.init (2 * List.length ctx) Register.location
 
 (** Check if type is external (primitive) PRODUCER.
     Only external PRODUCERS use one register (just the value in location2).
@@ -575,12 +581,12 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       List.iteri (fun i (arg, ct) ->
         let src_r2 = symbol_location2 ctx arg in
         let tgt_pos = num_args - 1 - i in
-        let tgt_r2 = Register.mk (Register.reserved + 2 * tgt_pos + 1) in
+        let tgt_r2 = Register.location (2 * tgt_pos + 1) in
         if is_ext_type ct then
           graph.(Register.to_int src_r2) <- [tgt_r2]
         else begin
           let src_r1 = symbol_location1 ctx arg in
-          let tgt_r1 = Register.mk (Register.reserved + 2 * tgt_pos) in
+          let tgt_r1 = Register.location (2 * tgt_pos) in
           graph.(Register.to_int src_r1) <- [tgt_r1];
           graph.(Register.to_int src_r2) <- [tgt_r2]
         end
@@ -838,7 +844,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let k_block_reg = symbol_location1 new_ctx k in  (* r1 = block pointer *)
       let k_code_reg = symbol_location2 new_ctx k in   (* r2 = code address *)
       (* Arg incoming at X4, matching CAxiom's convention *)
-      let arg_incoming_reg = Register.mk (Register.reserved + 1) in (* X4 *)
+      let arg_incoming_reg = Register.location 1 in (* X4 *)
       (* Method context after load = captured_ctx @ [param] *)
       let param_ctx = captured_ctx @ [(param, Prd (Ext Int))] in
       let arg_expected_reg = symbol_location2 param_ctx param in
@@ -874,7 +880,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let k_block_reg = symbol_location1 new_ctx k in  (* r1 = block pointer *)
       let k_code_reg = symbol_location2 new_ctx k in   (* r2 = code address *)
       (* Arg incoming at X4, matching CAxiomDest's convention *)
-      let arg_incoming_reg = Register.mk (Register.reserved + 1) in (* X4 *)
+      let arg_incoming_reg = Register.location 1 in (* X4 *)
       (* Method context after load = captured_ctx @ [d] *)
       let d_ctx = captured_ctx @ [(d, Prd (Dest ty))] in
       let arg_expected_reg = symbol_location2 d_ctx d in
@@ -909,20 +915,33 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let y_reg = symbol_location2 ctx y in
       let v_reg = symbol_location2 new_ctx v in
       let* rest = code_command lmap switch_defs body in
-      let code = match op with
-          Add -> [ADD (v_reg, x_reg, y_reg)]
-        | Sub ->
+      let* code = match op with
+          Add -> return [ADD (v_reg, x_reg, y_reg)]
+        | Sub -> return
             [MOVI (Register.temp, 1L); MSUB (v_reg, Register.temp, y_reg, x_reg)]
-        | Mul -> [MUL (v_reg, x_reg, y_reg)]
-        | Div -> [SDIV (v_reg, x_reg, y_reg)]
+        | Mul -> return [MUL (v_reg, x_reg, y_reg)]
+        | Div -> return [SDIV (v_reg, x_reg, y_reg)]
         (* x % y = x - (x / y) * y *)
-        | Rem ->
+        | Rem -> return
             [SDIV (Register.temp, x_reg, y_reg);
              MSUB (v_reg, Register.temp, y_reg, x_reg)]
-        | Eq -> [CMPR (x_reg, y_reg); CSETEQ v_reg]
-        | Lt -> [CMPR (x_reg, y_reg); CSETLT v_reg]
-        | And -> [AND (v_reg, x_reg, y_reg)]
-        | Or -> [ORR (v_reg, x_reg, y_reg)]
+        | Eq -> return [CMPR (x_reg, y_reg); CSETEQ v_reg]
+        | Lt -> return [CMPR (x_reg, y_reg); CSETLT v_reg]
+        | And -> return [AND (v_reg, x_reg, y_reg)]
+        | Or -> return [ORR (v_reg, x_reg, y_reg)]
+        | Poke -> return [STR (y_reg, x_reg, 0); MOVR (v_reg, y_reg)]
+        (* One unsigned comparison checks 0 <= y < number of words *)
+        | Slot ->
+            let* lab = fresh_label in
+            let in_bounds = "lab" ^ string_of_int lab in
+            return
+              [LDR (Register.temp, x_reg, 0);
+               CMPR (y_reg, Register.temp);
+               BLO in_bounds;
+               B Runtime.bounds_label;
+               LAB in_bounds;
+               ADDSL (v_reg, x_reg, y_reg, 3);
+               ADDI (v_reg, v_reg, 8)]
       in
       return (code @ rest)
 
@@ -934,6 +953,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let* rest = code_command lmap switch_defs body in
       let code = match op with
           Not -> [EORI (v_reg, x_reg, 1)]
+        | Peek -> [LDR (v_reg, x_reg, 0)]
+        | Words -> [CALL (Runtime.alloc, x_reg, v_reg, registers_in_use ctx)]
+        | Release -> [CALL (Runtime.free, x_reg, v_reg, registers_in_use ctx)]
       in
       return (code @ rest)
 
@@ -1016,6 +1038,31 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         LAB ("lab" ^ string_of_int root_lab) ::
         store_at d_loc1 (Offset.field1 0) (Offset.field2 0) @
         LAB ("lab" ^ string_of_int done_lab) ::
+        rest)
+
+  (* Take: v is where p was. Its first register is loaded first, since the
+    second one holds the address. What is left at the address is stale. *)
+  | CTake { ctx; p; v; ty; body } ->
+      let new_ctx = (v, Prd ty) :: List.tl ctx in
+      let p_loc2 = symbol_location2 ctx p in
+      let* rest = code_command lmap switch_defs body in
+      return (
+        (match ty with
+          Ext _ -> []
+        | _ -> LDR (symbol_location1 new_ctx v, p_loc2, 0) :: []) @
+        LDR (symbol_location2 new_ctx v, p_loc2, 8) ::
+        rest)
+
+  (* Put: the two registers of v go to the two words at p. The words own
+    what v owned. A value of an external type is its second register. *)
+  | CPut { ctx; p; v; ty; body } ->
+      let p_loc2 = symbol_location2 ctx p in
+      let* rest = code_command lmap switch_defs body in
+      return (
+        (match ty with
+          Ext _ -> []
+        | _ -> STR (symbol_location1 ctx v, p_loc2, 0) :: []) @
+        STR (symbol_location2 ctx v, p_loc2, 8) ::
         rest)
 
   (* Unfold: create subdestinations for constructor arguments.
@@ -1291,6 +1338,15 @@ let assemble (start_label: int) (sections: code list) : code =
   in
   aux start_label sections
 
+(** Where an index out of bounds goes: the runtime reports it. Only code
+    that can get there has it. *)
+let with_bounds_error (code: code) : code =
+  if List.mem (B Runtime.bounds_label) code then
+    code @
+    [LAB Runtime.bounds_label;
+     CALL (Runtime.bounds_error, Register.temp, Register.temp, [])]
+  else code
+
 (** Main compilation entry point for checked definitions *)
 let compile_checked (defs: checked_definition Path.tbl) : code * int =
   let lmap = make_label_map defs in
@@ -1301,7 +1357,7 @@ let compile_checked (defs: checked_definition Path.tbl) : code * int =
       [] -> 0
     | (_, def) :: _ -> List.length def.params
   in
-  (assemble 0 sections, main_args)
+  (with_bounds_error (assemble 0 sections), main_args)
 
 (** Main entry point: takes unchecked definitions, checks them, and compiles.
     This is the interface used by the pipeline. *)

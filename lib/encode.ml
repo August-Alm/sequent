@@ -503,6 +503,21 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
             [(Prim.thunk_sym, [], [g],
               make_cut inner_forall_ty (CTm.Var g) (CTm.InstantiateDtor ty_arg'))])))
 
+  (* let x = Unsafe.take{a}(p) in t2 → μα.⟨p' | μ̃y. let x = take{a} y; ⟨t2' | α⟩⟩
+     The value is bound where it is taken. Sent to the continuation of a
+     let, a value of a data type is taken apart and built again. *)
+  | MTm.TypedLet (x, MTm.TypedTake (p_tm, ty), t2, _ty) ->
+      let p' = encode_term ctx p_tm in
+      let t2' = encode_term_tail ctx t2 in
+      let ty' = encode_type ctx.data_sorts ty in
+      let t2_ty = encode_type ctx.data_sorts (MTm.get_type t2) in
+      let alpha = Ident.fresh () in
+      let pvar = Ident.fresh () in
+      CTm.MuPrd (t2_ty, alpha,
+        CTm.Cut (CTy.Ext Int, p',
+          CTm.MuCns (CTy.Ext Int, pvar,
+            CTm.Take (pvar, x, ty', make_cut t2_ty t2' (CTm.Var alpha)))))
+
   | MTm.TypedLet (x, t1, t2, _ty) ->
       (* let x = t1 in t2 → μα.⟨t1' | μ̃x.⟨t2' | α⟩⟩ *)
       let t1' = encode_term ctx t1 in
@@ -686,6 +701,32 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
               CTm.MuCns (t_ty', vvar,
                 CTm.Fill (dvar, vvar, t_ty',
                   (* Return unit - cut unit value against k *)
+                  CTm.Cut (result_ty', unit_term, CTm.Var k)))))))
+
+  (* Unsafe.take{a}(p) : a
+     The value of let v = Unsafe.take{a}(p) in v *)
+  | MTm.TypedTake (_, ty) ->
+      let v = Ident.fresh () in
+      encode_term_inner ctx (MTm.TypedLet (v, tm, MTm.TypedVar (v, ty), ty))
+
+  (* Unsafe.put(p)(t) : unit
+     Encoded as: μk. ⟨p' | μ~x. ⟨t' | μ~v. put{a} x v; ⟨() | k⟩⟩⟩ *)
+  | MTm.TypedPut (p_tm, t_tm, result_ty) ->
+      let p' = encode_term ctx p_tm in
+      let t' = encode_term ctx t_tm in
+      let t_ty' = encode_type ctx.data_sorts (MTm.get_type t_tm) in
+      let result_ty' = encode_type ctx.data_sorts result_ty in
+      let k = Ident.fresh () in
+      let pvar = Ident.fresh () in
+      let vvar = Ident.fresh () in
+      let unit_dec = get_instantiated_dec ctx Prim.unit_sym [] in
+      let unit_term = CTm.Ctor (unit_dec, Prim.the_unit_sym, [], []) in
+      CTm.MuPrd (result_ty', k,
+        CTm.Cut (CTy.Ext Int, p',
+          CTm.MuCns (CTy.Ext Int, pvar,
+            CTm.Cut (t_ty', t',
+              CTm.MuCns (t_ty', vvar,
+                CTm.Put (pvar, vvar, t_ty',
                   CTm.Cut (result_ty', unit_term, CTm.Var k)))))))
 
   (* let (dj) = d @ ctor{ai} in body 

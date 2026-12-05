@@ -6,6 +6,7 @@ module Stdlib = struct
   include Pair
   include List
   include Vec
+  include Array
   
   type nat = Nat.nat
   type option(a: type) = Option.option(a)
@@ -13,4 +14,6 @@ module Stdlib = struct
   type pair(a: type)(b: type) = Pair.pair(a)(b)
   type list(a: type) = List.list(a)
   type vec(a: type)(n: Nat.nat) = Vec.vec(a)(n)
+  type array(a: type) = Array.t(a)
+  type int_array = IntArray.t
 end

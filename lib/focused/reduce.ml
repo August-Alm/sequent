@@ -83,6 +83,10 @@ let subst_var (old_v: var) (new_v: var) (cmd: command) : command =
     | Unfold (xi_vars, d, dec, xtor, body) ->
         let shadowed = List.exists (Ident.equal old_v) xi_vars in
         Unfold (xi_vars, sv d, dec, xtor, if shadowed then body else go body)
+    | Take (p, v, ty, body) ->
+        Take (sv p, v, ty, if Ident.equal v old_v then body else go body)
+    | Put (p, v, ty, body) ->
+        Put (sv p, sv v, ty, go body)
     | Ret (ty, v) ->
         Ret (ty, sv v)
     | End -> End
@@ -138,6 +142,10 @@ let rec count_uses (v: var) (cmd: command) : int =
       cv d + cv x + count_uses v body
   | Unfold (_, d, _, _, body) ->
       cv d + count_uses v body
+  | Take (p, _, _, body) ->
+      cv p + count_uses v body
+  | Put (p, x, _, body) ->
+      cv p + cv x + count_uses v body
   | Ret (_, x) ->
       cv x
   | End -> 0
@@ -193,6 +201,10 @@ let rec replace_all_switches_with_args (v: var) (xtor: sym) (ctor_args: var list
       Fill (d, v, ty, go body)
   | Unfold (xi_vars, d, dec, xtor_name, body) ->
       Unfold (xi_vars, d, dec, xtor_name, go body)
+  | Take (p, v, ty, body) ->
+      Take (p, v, ty, go body)
+  | Put (p, v, ty, body) ->
+      Put (p, v, ty, go body)
   | Ret (ty, x) ->
       Ret (ty, x)
   | End -> End
@@ -237,6 +249,10 @@ let rec replace_all_invokes (k: var) (xtor: sym) (replacement_fn: var list -> co
       Fill (d, v, ty, go body)
   | Unfold (xi_vars, d, dec, xtor_name, body) ->
       Unfold (xi_vars, d, dec, xtor_name, go body)
+  | Take (p, v, ty, body) ->
+      Take (p, v, ty, go body)
+  | Put (p, v, ty, body) ->
+      Put (p, v, ty, go body)
   | Ret (ty, x) ->
       Ret (ty, x)
   | End -> End
@@ -351,6 +367,14 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
   | Unfold (xi_vars, d, dec, xtor, body) ->
       (match find_and_replace_axiom k replacement_fn body with
         Found body' -> Found (Unfold (xi_vars, d, dec, xtor, body'))
+      | other -> other)
+  | Take (p, v, ty, body) ->
+      (match find_and_replace_axiom k replacement_fn body with
+        Found body' -> Found (Take (p, v, ty, body'))
+      | other -> other)
+  | Put (p, v, ty, body) ->
+      (match find_and_replace_axiom k replacement_fn body with
+        Found body' -> Found (Put (p, v, ty, body'))
       | other -> other)
   | Ret (_, _) -> NotFound
   | End -> NotFound
@@ -474,6 +498,16 @@ let rec find_and_replace_invoke (k: var) (cmd: command)
       (match find_and_replace_invoke k body with
         Found (x, a, rebuild) ->
           Found (x, a, fun rep -> Unfold (xi_vars, d, dec, xtor_name, rebuild rep))
+      | other -> other)
+  | Take (p, v, ty, body) ->
+      (match find_and_replace_invoke k body with
+        Found (x, a, rebuild) ->
+          Found (x, a, fun rep -> Take (p, v, ty, rebuild rep))
+      | other -> other)
+  | Put (p, v, ty, body) ->
+      (match find_and_replace_invoke k body with
+        Found (x, a, rebuild) ->
+          Found (x, a, fun rep -> Put (p, v, ty, rebuild rep))
       | other -> other)
   | Ret (_, _) -> NotFound
   | End -> NotFound
@@ -607,6 +641,10 @@ let rec reduce_cmd (cmd: command) : command =
       Fill (d, v, ty, reduce_cmd body)
   | Unfold (xi_vars, d, dec, xtor, body) ->
       Unfold (xi_vars, d, dec, xtor, reduce_cmd body)
+  | Take (p, v, ty, body) ->
+      Take (p, v, ty, reduce_cmd body)
+  | Put (p, v, ty, body) ->
+      Put (p, v, ty, reduce_cmd body)
   | Ret (ty, v) ->
       Ret (ty, v)
   | End -> End

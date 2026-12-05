@@ -216,6 +216,8 @@ and collect_instantiations_cmd (cmd: T.command): typ list =
       collect_instantiations_cmd else_cmd
   | T.Alloc (_v, _d, _ty, body) -> collect_instantiations_cmd body
   | T.Fill (_d, _v, _ty, body) -> collect_instantiations_cmd body
+  | T.Take (_p, _v, _ty, body) | T.Put (_p, _v, _ty, body) ->
+      collect_instantiations_cmd body
   | T.Unfold (_xi_vars, _d, _dec, _xtor, body) -> collect_instantiations_cmd body
   | T.Ret (_, tm) -> collect_instantiations_term tm
   | T.End -> []
@@ -379,6 +381,10 @@ and subst_command (sbs: typ Ident.tbl) (cmd: T.command): T.command =
       T.Alloc (v, d, apply_fresh_subst sbs ty, subst_command sbs body)
   | T.Fill (d, v, ty, body) ->
       T.Fill (d, v, apply_fresh_subst sbs ty, subst_command sbs body)
+  | T.Take (p, v, ty, body) ->
+      T.Take (p, v, apply_fresh_subst sbs ty, subst_command sbs body)
+  | T.Put (p, v, ty, body) ->
+      T.Put (p, v, apply_fresh_subst sbs ty, subst_command sbs body)
   | T.Unfold (xi_vars, d, dec, xtor, body) ->
       T.Unfold (xi_vars, d, subst_dec sbs dec, xtor, subst_command sbs body)
   | T.Ret (typ, tm) ->

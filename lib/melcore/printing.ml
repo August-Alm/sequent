@@ -193,6 +193,10 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
     Lit v -> ext_value_to_string v
   
+  | Binop ((Poke | Slot) as op, t1, t2) ->
+      binop_to_string op ^ parens (pp_term ~cfg ~lvl t1) ^
+        parens (pp_term ~cfg ~lvl t2)
+
   | Binop (op, t1, t2) ->
       parens (pp_term ~cfg ~lvl t1 ^ " " ^ binop_to_string op ^ " " ^
         pp_term ~cfg ~lvl t2)
@@ -292,10 +296,19 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   | Finalize t ->
       "finalize" ^ parens (pp_term ~cfg ~lvl t)
 
+  | Take (ann, p) ->
+      "Unsafe.take" ^
+      (match ann with Some a -> braces (pp_typ ~cfg a) | None -> "") ^
+      parens (pp_term ~cfg ~lvl p)
+
+  | Put (p, t) ->
+      "Unsafe.put" ^ parens (pp_term ~cfg ~lvl p) ^ parens (pp_term ~cfg ~lvl t)
+
 and pp_term_app ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
     Lit _ | Var _ | Sym _ | Binop _ | Unop _ | App _ | Ins _ 
-  | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _ ->
+  | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _
+  | Take _ | Put _ ->
       pp_term ~cfg ~lvl tm
   | _ -> parens (pp_term ~cfg ~lvl tm)
 
@@ -320,6 +333,10 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
     TypedLit v -> ext_value_to_string v
   
+  | TypedBinop ((Poke | Slot) as op, t1, t2) ->
+      binop_to_string op ^ parens (pp_typed_term ~cfg ~lvl t1) ^
+        parens (pp_typed_term ~cfg ~lvl t2)
+
   | TypedBinop (op, t1, t2) ->
       parens (pp_typed_term ~cfg ~lvl t1 ^ " " ^ binop_to_string op ^ " " ^
         pp_typed_term ~cfg ~lvl t2)
@@ -419,11 +436,19 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   | TypedFinalize (t, _) ->
       "finalize" ^ parens (pp_typed_term ~cfg ~lvl t)
 
+  | TypedTake (p, ty) ->
+      "Unsafe.take" ^ braces (pp_typ ~cfg ty) ^ parens (pp_typed_term ~cfg ~lvl p)
+
+  | TypedPut (p, t, _) ->
+      "Unsafe.put" ^ parens (pp_typed_term ~cfg ~lvl p) ^
+        parens (pp_typed_term ~cfg ~lvl t)
+
 and pp_typed_term_app ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
     TypedLit _ | TypedVar _ | TypedSym _ | TypedBinop _ | TypedUnop _ | TypedApp _ 
   | TypedIns _ | TypedCtor _ | TypedDtor _
-  | TypedAlloc _ | TypedFill _ | TypedCompose _ | TypedFinalize _ -> pp_typed_term ~cfg ~lvl tm
+  | TypedAlloc _ | TypedFill _ | TypedCompose _ | TypedFinalize _
+  | TypedTake _ | TypedPut _ -> pp_typed_term ~cfg ~lvl tm
   | _ -> parens (pp_typed_term ~cfg ~lvl tm)
 
 and pp_typed_clause ?(cfg=default_config) ?(lvl=0) 
@@ -588,5 +613,8 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       "type parameter " ^ pp_ident param ^ " is " ^ word bound ^
       " and cannot be instantiated with the " ^ word usage ^ " type " ^
       pp_typ ~cfg arg
+  | LinearConstant t ->
+      "a definition without parameters cannot have the linear type " ^
+      pp_typ ~cfg t ^ ": it runs wherever it is mentioned; give it a parameter"
 
 let check_error_to_string = pp_check_error ~cfg:default_config

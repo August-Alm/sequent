@@ -193,6 +193,24 @@ type command =
     (* xi's, x, instantiated dec, m, s *)
   | Unfold of (var list) * var * dec * sym * command
 
+    (* let v = take{T} p; s
+
+      Γ, v: prd τ ⊢ s
+      ------------------------------------ [TAKE]
+      Γ, p: prd int ⊢ let v = take{T} p; s
+
+    Take: The value at address p. Nothing says that one of type τ is there. *)
+  | Take of var * var * typ * command
+
+    (* put{T} p v; s
+
+      Γ ⊢ s
+      ----------------------------------- [PUT]
+      Γ, v: prd τ, p: prd int ⊢ put p v; s
+
+    Put: The value v goes to the two words at address p. *)
+  | Put of var * var * typ * command
+
   (* Terminals *)
   | Ret of typ * var  (* ret τ v *)
   | End
@@ -900,6 +918,31 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             None -> Error (UnificationFailed (inner_ty, v_ty))
           | Some subs' -> check_command ctx2 subs' body)
       | _ -> Error (UnificationFailed (d_ty, Dest v_ty)))
+
+  (* let v = take{T} p; s
+
+    Consumes the address p at the head, where the value v is then. *)
+  | Take (p, v, ty, body) ->
+      let* (p_ct, tail_ctx) = consume_head_var ctx p in
+      let* p_ty = expect_prd p_ct in
+      (match unify p_ty (Ext Int) subs with
+        None -> Error (UnificationFailed (p_ty, Ext Int))
+      | Some subs' -> check_command (prepend tail_ctx v (Prd ty)) subs' body)
+
+  (* put p v; s
+
+    Consumes the address p at the head and the value v after it. *)
+  | Put (p, v, ty, body) ->
+      let* (p_ct, ctx1) = consume_head_var ctx p in
+      let* p_ty = expect_prd p_ct in
+      let* (v_ct, ctx2) = consume_head_var ctx1 v in
+      let* v_ty = expect_prd v_ct in
+      (match unify p_ty (Ext Int) subs with
+        None -> Error (UnificationFailed (p_ty, Ext Int))
+      | Some subs' ->
+          (match unify v_ty ty subs' with
+            None -> Error (UnificationFailed (v_ty, ty))
+          | Some subs'' -> check_command ctx2 subs'' body))
 
   (* let (xi) = unfold d m; s
 

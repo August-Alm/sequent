@@ -607,7 +607,7 @@ let main: int =
     ~name: "Destinations parsing"
     ~expected: 3
     {|
-let test_alloc{a}(): lack(a)(dest(a)) =
+let test_alloc{a}(u: unit): lack(a)(dest(a)) =
   alloc{a}()
 
 let test_fill(d: dest(int))(v: int): unit =
@@ -2918,15 +2918,15 @@ module LinState = struct
       { mk_tuple(v)(z2) => run(f(v))(z2)
       })
 
-  let tick: state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
+  let tick(u: unit): state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
 
-  let get: state(int)(int) = st(fun z =o mk_tuple(z)(z))
+  let get(u: unit): state(int)(int) = st(fun z =o mk_tuple(z)(z))
 end
 
 let put_into(d: dest(int)): state(int)(unit) =
   do LinState {
-    let! u = LinState.tick in
-    let! z = LinState.get in
+    let! u = LinState.tick() in
+    let! z = LinState.get() in
     return! fill(d)(z)
   }
 
@@ -3081,6 +3081,44 @@ let main: int =
   { none => 0
   ; some(v) => v
   }
+    |};
+
+  (* Test 125: Words of the runtime are 0 at first, written and read by
+    address, and slot gives the address of a word after the first one *)
+  run_test
+    ~name: "Unsafe: words, poke, peek, slot and release"
+    ~expected: 42
+    {|
+let main: int =
+  let a = Unsafe.words(3) in
+  let z = Unsafe.peek(a + 16) in
+  let _ = Unsafe.poke(a)(2) in
+  let _ = Unsafe.poke(Unsafe.slot(a)(1))(40) in
+  let r = z + Unsafe.peek(a) + Unsafe.peek(a + 16) in
+  let _ = Unsafe.release(a) in
+  r
+    |};
+
+  (* Test 126: The abstract machine counts what the runtime hands out *)
+  run_fail_test
+    ~name: "Unsafe: words that are not released"
+    ~expected: "1 allocations were not released"
+    {|
+let main: int =
+  let a = Unsafe.words(3) in
+  Unsafe.peek(a) + 5
+    |};
+
+  (* Test 127: Only what is allocated can be released *)
+  run_fail_test
+    ~name: "Unsafe: words that are released twice"
+    ~expected: "release of an address that is not allocated"
+    {|
+let main: int =
+  let a = Unsafe.words(3) in
+  let _ = Unsafe.release(a) in
+  let _ = Unsafe.release(a) in
+  5
     |};
 
   print_summary ()

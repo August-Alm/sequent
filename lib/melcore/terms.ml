@@ -57,6 +57,11 @@ type term =
   | Compose of term * term
   (* finalize(t) *)
   | Finalize of term
+  (* Unsafe.take{a}(p): the value of type a that was put at address p, which
+    then holds none *)
+  | Take of (typ option) * term
+  (* Unsafe.put(p)(t): the value t goes to the two words at address p *)
+  | Put of term * term
 
 and branch =
   (* xtor(ti's) => t; type and term arguments, and return *)
@@ -88,6 +93,8 @@ type typed_term =
   | TypedUpdate of typed_term * var * typed_term * typ
   | TypedCompose of typed_term * typed_term * typ
   | TypedFinalize of typed_term * typ
+  | TypedTake of typed_term * typ  (* p, type of the value *)
+  | TypedPut of typed_term * typed_term * typ  (* p, t, unit *)
 
 and typed_clause =
   sym * var list * var list * typed_term
@@ -115,6 +122,8 @@ let get_type (tm: typed_term) : typ =
   | TypedUpdate (_, _, _, ty) -> ty
   | TypedCompose (_, _, ty) -> ty
   | TypedFinalize (_, ty) -> ty
+  | TypedTake (_, ty) -> ty
+  | TypedPut (_, _, ty) -> ty
 
 (** Apply f to every type annotation of a typed term *)
 let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
@@ -151,6 +160,8 @@ let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
   | TypedUpdate (t, dvar, u, ty) -> TypedUpdate (go t, dvar, go u, go_typ ty)
   | TypedCompose (t, u, ty) -> TypedCompose (go t, go u, go_typ ty)
   | TypedFinalize (t, ty) -> TypedFinalize (go t, go_typ ty)
+  | TypedTake (p, ty) -> TypedTake (go p, go_typ ty)
+  | TypedPut (p, t, ty) -> TypedPut (go p, go t, go_typ ty)
 
 (** Apply f to the terms directly inside a typed term *)
 let map_subterms (f: typed_term -> typed_term) (tm: typed_term) : typed_term =
@@ -175,6 +186,8 @@ let map_subterms (f: typed_term -> typed_term) (tm: typed_term) : typed_term =
   | TypedUpdate (t, x, u, ty) -> TypedUpdate (f t, x, f u, ty)
   | TypedCompose (t, u, ty) -> TypedCompose (f t, f u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (f t, ty)
+  | TypedTake (p, ty) -> TypedTake (f p, ty)
+  | TypedPut (p, t, ty) -> TypedPut (f p, f t, ty)
 
 (** The terms directly inside a typed term *)
 let subterms (tm: typed_term) : typed_term list =
@@ -238,6 +251,8 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
       TypedUpdate (go t, dvar, u', ty)
   | TypedCompose (t, u, ty) -> TypedCompose (go t, go u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (go t, ty)
+  | TypedTake (p, ty) -> TypedTake (go p, ty)
+  | TypedPut (p, t, ty) -> TypedPut (go p, go t, ty)
 
 (** What can stand in for a variable: using it again evaluates nothing *)
 let is_value (tm: typed_term) : bool =
@@ -335,6 +350,8 @@ let rec normalize (tm: typed_term) : typed_term =
   | TypedUpdate (t, dvar, u, ty) -> TypedUpdate (normalize t, dvar, normalize u, ty)
   | TypedCompose (t, u, ty) -> TypedCompose (normalize t, normalize u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (normalize t, ty)
+  | TypedTake (p, ty) -> TypedTake (normalize p, ty)
+  | TypedPut (p, t, ty) -> TypedPut (normalize p, normalize t, ty)
 
 and normalize_clause (xtor_name, ty_vars, tm_vars, body) =
   (xtor_name, ty_vars, tm_vars, normalize body)
@@ -386,6 +403,9 @@ and normalize_types_only (tm: typed_term) : typed_term =
   | TypedCompose (t, u, ty) ->
       TypedCompose (normalize_types_only t, normalize_types_only u, ty)
   | TypedFinalize (t, ty) -> TypedFinalize (normalize_types_only t, ty)
+  | TypedTake (p, ty) -> TypedTake (normalize_types_only p, ty)
+  | TypedPut (p, t, ty) ->
+      TypedPut (normalize_types_only p, normalize_types_only t, ty)
 
 (* What a definition declares: all that other definitions see of it *)
 type def_sig =
@@ -460,6 +480,8 @@ let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   | Update (t, x, u) -> Update (go t, var x, go u)
   | Compose (t, u) -> Compose (go t, go u)
   | Finalize t -> Finalize (go t)
+  | Take (ann, p) -> Take (Option.map ty ann, go p)
+  | Put (p, t) -> Put (go p, go t)
 
 let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
     (ty: typ -> typ) (tm: typed_term) : typed_term =
@@ -494,6 +516,8 @@ let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
   | TypedUpdate (t, x, u, a) -> TypedUpdate (go t, var x, go u, ty a)
   | TypedCompose (t, u, a) -> TypedCompose (go t, go u, ty a)
   | TypedFinalize (t, a) -> TypedFinalize (go t, ty a)
+  | TypedTake (p, a) -> TypedTake (go p, ty a)
+  | TypedPut (p, t, a) -> TypedPut (go p, go t, ty a)
 
 let map_params (ty: typ -> typ) (params: (var * typ) list) : (var * typ) list =
   List.map (fun (x, t) -> (x, ty t)) params
@@ -612,6 +636,7 @@ type check_error =
   | UsageMismatch of { var: var; declared: use; uses: use }
   | LinearField of { dec: sym; xtor: sym }
   | UsageInstance of { param: var; bound: use; arg: typ; usage: use }
+  | LinearConstant of typ
 
 let ( let* ) = Result.bind
 
@@ -779,7 +804,8 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
   match tm with
     TypedVar (y, _) -> if Ident.equal x y then Lin else Era
   | TypedLit _ | TypedSym _ | TypedAlloc _ -> Era
-  | TypedBinop (_, t, u) | TypedFill (t, u, _) | TypedCompose (t, u, _) ->
+  | TypedBinop (_, t, u) | TypedFill (t, u, _) | TypedCompose (t, u, _)
+  | TypedPut (t, u, _) ->
       sum [t; u]
   | TypedApp _ ->
       let rec spine t = match t with
@@ -793,7 +819,8 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
       (* Arguments are evaluated once, also by a partial application: the
         function type it gets says whether it holds a linear value *)
       Use.add (go head) arg_uses
-  | TypedIns (t, _, _, _) | TypedFinalize (t, _) | TypedUnop (_, t) -> go t
+  | TypedIns (t, _, _, _) | TypedFinalize (t, _) | TypedUnop (_, t)
+  | TypedTake (t, _) -> go t
   | TypedAll (_, t, ty) -> captured ty (go t)
   | TypedLam (y, _, body, ty) -> captured ty (under [y] body)
   | TypedLet (y, rhs, body, _) -> Use.add (go rhs) (under [y] body)
@@ -863,13 +890,18 @@ let check_annotation (ctx: tc_context) (ty: typ)
   Result.map_error (fun e -> KindError e)
     (check_kind ctx.tyctx ty (Base Types.MelcoreBase.Typ))
 
-(** The parameter and result types that a definition declares are types *)
+(** The parameter and result types that a definition declares are types.
+    One without parameters is code that runs wherever it is mentioned, not
+    a value that is there once: it cannot have a linear type. *)
 let check_interface (ctx: tc_context) (s: def_sig)
     : (unit, check_error) result =
   let ctx = extend_tyvars ctx s.type_params in
-  List.fold_left (fun acc ty ->
+  let* () = List.fold_left (fun acc ty ->
     let* () = acc in check_annotation ctx ty
-  ) (Ok ()) (List.map snd s.term_params @ [s.return_type])
+  ) (Ok ()) (List.map snd s.term_params @ [s.return_type]) in
+  if s.term_params = [] && usage_of ctx Ident.emptytbl s.return_type = Lin
+  then Error (LinearConstant s.return_type)
+  else Ok ()
 
 (** Type arguments are not kind-checked, but what they call must be promoted *)
 let check_type_args (tys: typ list) : (unit, check_error) result =
@@ -1255,6 +1287,22 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let* (t', _, sbs) = check ctx sbs t a in
       let result_ty = unit_sgn in
       Ok (TypedFill (d', t', result_ty), result_ty, sbs)
+
+  (* Unsafe.take{a}(p) : a   where p: int. Nothing says that a is the type
+    of what was put there. *)
+  | Take (ann, p) ->
+      let* a = match ann with
+          Some a -> let* () = check_type_args [a] in Ok a
+        | None -> Ok (fresh_meta ()) in
+      let* (p', _, sbs) = check ctx sbs p (Ext Int) in
+      Ok (TypedTake (p', a), a, sbs)
+
+  (* Unsafe.put(p)(t) : unit   where p: int, t: a *)
+  | Put (p, t) ->
+      let* (p', _, sbs) = check ctx sbs p (Ext Int) in
+      let* (t', _, sbs) = infer ctx sbs t in
+      let result_ty = unit_sgn in
+      Ok (TypedPut (p', t', result_ty), result_ty, sbs)
 
   (* let (dj) = d @ ctor{ai} in body : c 
     where d:[1] dest(c), ctor{ai}(bj): c, and dj:[1] dest(bj) *)

@@ -233,6 +233,18 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       ind ^ "let " ^ xi_str ^ " = unfold " ^ pp_var d ^ " " ^ pp_sym xtor ^ ty_ann ^ ";\n" ^
       pp_cmd ~cfg n body
 
+  (* let v = take p; body *)
+  | Take (p, v, ty, body) ->
+      let ty_ann = if cfg.show_types then "{" ^ pp_typ ty ^ "}" else "" in
+      ind ^ "let " ^ pp_var v ^ " = take" ^ ty_ann ^ " " ^ pp_var p ^ ";\n" ^
+      pp_cmd ~cfg n body
+
+  (* put p v; body *)
+  | Put (p, v, ty, body) ->
+      let ty_ann = if cfg.show_types then "{" ^ pp_typ ty ^ "}" else "" in
+      ind ^ "put" ^ ty_ann ^ " " ^ pp_var p ^ " " ^ pp_var v ^ ";\n" ^
+      pp_cmd ~cfg n body
+
   (* =========== Terminals =========== *)
 
   (* ret{ty} v *)
