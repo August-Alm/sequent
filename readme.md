@@ -177,15 +177,15 @@ module LinState = struct
       { mk_tuple(v)(z2) => run(f(v))(z2)
       })
 
-  let tick: state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
+  let tick(): state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
 
-  let get: state(int)(int) = st(fun z =o mk_tuple(z)(z))
+  let get(): state(int)(int) = st(fun z =o mk_tuple(z)(z))
 end
 
 let put_into(d: dest(int)): state(int)(unit) =
   do LinState {
-    let! u = LinState.tick in
-    let! z = LinState.get in
+    let! u = LinState.tick() in
+    let! z = LinState.get() in
     return! fill(d)(z)
   }
 
@@ -202,21 +202,18 @@ let main: int =
   finalize(r)
 ```
 
-Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back next to its length, and `Io.print` ends it. This is `examples/hello.mc`:
+Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back in a pair with its length, and `Io.print` ends it. With `&greeting` as the argument, the `let` takes that pair apart: it stands for `let (n, greeting) = Str.length(greeting) in`. This is `examples/hello.mc`:
 
 ```
 open Stdlib
-open Tuple
 
 --- Prints a greeting. The result of main, which the program prints at its
 --- end, is the number of bytes of the greeting.
 let main: int =
   let greeting = "Hello, world!\n" in
-  match Str.length(greeting) with
-  { mk_tuple(n)(greeting) =>
-      let _ = Io.print(greeting) in
-      n
-  }
+  let n = Str.length(&greeting) in
+  let _ = Io.print(greeting) in
+  n
 ```
 
 ```bash

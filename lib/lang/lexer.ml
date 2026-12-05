@@ -79,6 +79,7 @@ let rec token lexbuf =
   | "=" -> EQUAL
   | "<" -> LESS
   | "&&" -> AMPAMP
+  | "&" -> AMP
   | "||" -> BARBAR
   | "+" -> PLUS
   | "*" -> STAR

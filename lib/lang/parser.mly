@@ -12,7 +12,7 @@
 %token KW_EXTERN
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
-%token EQEQ LESS AMPAMP BARBAR
+%token EQEQ LESS AMPAMP BARBAR AMP
 %token KW_DO LETBANG RETURNBANG
 %token <string> IDENT
 %token <string> QIDENT
@@ -109,6 +109,13 @@ expr:
     { AST_Let (x, None, t, u) }
   | KW_LET x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
     { AST_Let (x, Some ty, t, u) }
+  (* let c(x)(y) = t in u: a match with the one clause c(x)(y) => u *)
+  | KW_LET c = name LPAREN x = IDENT RPAREN xs = term_binders EQUAL t = expr KW_IN u = expr
+    { AST_Match (t, [(c, [], x :: xs, u)]) }
+  (* let (x, y) = t in u. It begins as an unfold does, with any number of
+    variables: only the @ or the in after t tells the two apart. *)
+  | KW_LET LPAREN vars = separated_list(COMMA, IDENT) RPAREN EQUAL t = expr KW_IN u = expr
+    { AST_LetPair (vars, t, u) }
   (* Monadic blocks: do M { let! x = t in return! u } *)
   | KW_DO m = name LBRACE t = expr RBRACE
     { AST_Do (m, t) }
@@ -169,6 +176,7 @@ expr_atom:
   | KW_TRUE { AST_Lit (BoolVal true) }
   | KW_FALSE { AST_Lit (BoolVal false) }
   | x = name { AST_Var x }
+  | AMP x = IDENT { AST_Lent x }
   | LPAREN RPAREN { AST_Unit }
   | LPAREN e = expr RPAREN { e }
   (* Unfold: let (di) = d @ ctor{ai} in t *)

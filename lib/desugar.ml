@@ -571,6 +571,22 @@ let rec collect_apps (trm: ast) : ast * ast_typ list * ast list =
         (head, ty_args @ [ty], tm_args)
   | _ -> (trm, [], [])
 
+(* A call with each argument &y as y, and those y. Only the arguments of
+  the call itself count, not what is inside of them. *)
+let rec without_lending (trm: ast) : ast * string list =
+  let plain = function AST_Lent y -> AST_Var y | arg -> arg in
+  let lent = function AST_Lent y -> [y] | _ -> [] in
+  match trm with
+    AST_App (f, arg) ->
+      let (f', ys) = without_lending f in
+      (AST_App (f', plain arg), ys @ lent arg)
+  | AST_Ins (f, ty) ->
+      let (f', ys) = without_lending f in
+      (AST_Ins (f', ty), ys)
+  | AST_Xtor (name, tys, args) ->
+      (AST_Xtor (name, tys, List.map plain args), List.concat_map lent args)
+  | _ -> (trm, [])
+
 (* The operators on memory are the names of Unsafe, which is no module that
   a program defines: they come before whatever else a name could be, and
   only as a call with all arguments. This is the one place that knows them.
@@ -747,12 +763,28 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       in
       process_ty_args ctx ty_args
   
+  (* let x = f(&y) in u is let (x, y) = f(y) in u: the call gives y back *)
   | AST_Let (x, ty_opt, t, u) ->
-      let t' = term_of_ast ctx t in
-      let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
-      let x_id = Ident.mk x in
-      let ctx' = add_term_var ctx x x_id in
-      Trm.Let (x_id, ty_opt', t', term_of_ast ctx' u)
+      (match without_lending t with
+        (_, []) ->
+          let t' = term_of_ast ctx t in
+          let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
+          let x_id = Ident.mk x in
+          let ctx' = add_term_var ctx x x_id in
+          Trm.Let (x_id, ty_opt', t', term_of_ast ctx' u)
+      | (_, [y]) when x = y ->
+          failwith ("let " ^ x ^ " = f(&" ^ x ^ "): the result and what \
+            comes back need two names")
+      | (call, [y]) ->
+          let u = match ty_opt with
+              None -> u
+            | Some _ -> AST_Let (x, ty_opt, AST_Var x, u) in
+          term_of_ast ctx (AST_LetPair ([x; y], call, u))
+      | (_, _) -> failwith "Only one argument of a call can have an &")
+
+  | AST_Lent y ->
+      failwith ("&" ^ y ^ " is an argument of the call on the right of a let: \
+        let x = f(&" ^ y ^ ") in ..")
 
   (* The module has to be in scope *)
   | AST_Do (m, t) ->
@@ -777,6 +809,20 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       let t' = term_of_ast ctx t in
       let clauses' = List.map (branch_of_clause ctx) clauses in
       Trm.Match (t', clauses')
+
+  (* match t with { mk_tuple(x)(y) => u }, for the mk_tuple in scope or
+    else that of the module Tuple *)
+  | AST_LetPair (vars, t, u) ->
+      if List.length vars <> 2 then
+        failwith "let (x, y) = t in u names the two parts of a pair";
+      let known c =
+        Option.is_some (try lookup_xtor_symbol ctx c with Failure _ -> None) in
+      (match List.find_opt known ["mk_tuple"; "Tuple.mk_tuple"] with
+        Some c ->
+          Trm.Match (term_of_ast ctx t, [branch_of_clause ctx (c, [], vars, u)])
+      | None ->
+          failwith "let (x, y) = t in u needs the constructor mk_tuple \
+            of the module Tuple")
   
   | AST_New (ty_opt, clauses) ->
       let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in

@@ -445,4 +445,57 @@ let main: int =
     ~output: "Hello, world!\n"
     (In_channel.with_open_bin "examples/hello.mc" In_channel.input_all);
 
+  (* Test 27: let (x, y) takes the pairs of the library apart, also where
+    Tuple is not open *)
+  run_test ~libs
+    ~name: "let (x, y): the pairs of the library"
+    ~expected: 285
+    {|
+open Stdlib
+
+let squares(a: int_array)(i: int)(n: int): int_array =
+  if(i == n) then a else squares(IntArray.set(a)(i)(i * i))(i + 1)(n)
+
+let sum(a: int_array)(i: int)(n: int)(acc: int): int =
+  if(i == n) then
+    let _ = IntArray.free(a) in
+    acc
+  else
+    let (v, a) = IntArray.get(a)(i) in
+    sum(a)(i + 1)(n)(acc + v)
+
+let main: int =
+  let (k, a) = IntArray.length(squares(IntArray.make(10)(0))(0)(10)) in
+  sum(a)(0)(k)(0)
+    |};
+
+  (* Test 28: With &, an array and a string stay under their names while
+    they are read *)
+  run_test ~libs
+    ~name: "&: an array and a string that their calls give back"
+    ~expected: 288098
+    {|
+open Stdlib
+
+let squares(a: int_array)(i: int)(n: int): int_array =
+  if(i == n) then a else squares(IntArray.set(a)(i)(i * i))(i + 1)(n)
+
+let sum(a: int_array)(i: int)(n: int)(acc: int): int =
+  if(i == n) then
+    let _ = IntArray.free(a) in
+    acc
+  else
+    let v = IntArray.get(&a)(i) in
+    sum(a)(i + 1)(n)(acc + v)
+
+let main: int =
+  let a = squares(IntArray.make(10)(0))(0)(10) in
+  let k = IntArray.length(&a) in
+  let s = "abc" in
+  let n: int = Str.length(&s) in
+  let c = Str.get(&s)(1) in
+  let _ = Str.free(s) in
+  sum(a)(0)(k)(0) * 1000 + n * 1000 + c
+    |};
+
   print_summary ()

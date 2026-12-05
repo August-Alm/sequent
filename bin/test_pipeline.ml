@@ -3253,4 +3253,111 @@ end
 let main: int = "abc"
     |};
 
+  (* Test 134: A let takes a value apart: by its one constructor, or a
+    pair by parentheses. An unfold begins like the latter. *)
+  run_test
+    ~name: "Let by constructor, let (x, y), and unfold next to them"
+    ~expected: 15
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin ticket: type where
+  { issue: int -> int -> ticket
+  }
+
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let sum(xs: list(int)): int =
+  match xs with
+  { nil => 0
+  ; cons(x)(rest) => x + sum(rest)
+  }
+
+let both(n: int): tuple(int)(tuple(int)(int)) =
+  mk_tuple(n)(mk_tuple(n + 1)(n + 2))
+
+let main: int =
+  let (a, rest) = both(1) in
+  let (b, c) = rest in
+  let issue(x)(y) = issue(a)(b + c) in
+  let init = alloc{list(int)}() in
+  let r =
+    update init with
+    { (ds) =>
+        let (d, ds) = ds @ cons in
+        let _ = fill(d)(x * 10 + y) in
+        fill(ds)(nil)
+    }
+  in
+  sum(finalize(r))
+    |};
+
+  (* Test 135: let x = f(&y) in u is let (x, y) = f(y) in u: with a type
+    for x, and with &y as any of the arguments *)
+  run_test
+    ~name: "&: the call gives the variable back"
+    ~expected: 2483
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+let step(n: int): tuple(int)(int) = mk_tuple(n * 2)(n + 1)
+
+let scaled(k: int)(n: int)(d: int): tuple(int)(int) =
+  mk_tuple(k * n / d)(n + 10)
+
+let main: int =
+  let counter = 1 in
+  let a = step(&counter) in
+  let b: int = step(&counter) in
+  let c = scaled(9)(&counter)(1) in
+  a * 1000 + b * 100 + c * 3 + counter - 11
+    |};
+
+  (* Test 136: A call gives a pair back: its result and one variable *)
+  run_reject_test
+    ~name: "Reject: two arguments with &"
+    ~expected: "Only one argument of a call can have an &"
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+let both(m: int)(n: int): tuple(int)(int) = mk_tuple(m)(n)
+
+let main: int =
+  let m = 1 in
+  let n = 2 in
+  let k = both(&m)(&n) in
+  k
+    |};
+
+  (* Test 137: Only the call that is the right side of a let can have an
+    argument with &: there the variable is bound again *)
+  run_reject_test
+    ~name: "Reject: & where no let takes the variable back"
+    ~expected: "&n is an argument of the call on the right of a let"
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+let step(n: int): tuple(int)(int) = mk_tuple(n * 2)(n + 1)
+
+let first(p: tuple(int)(int)): int =
+  let (a, b) = p in
+  a
+
+let main: int =
+  let n = 1 in
+  let k = first(step(&n)) in
+  k
+    |};
+
   print_summary ()

@@ -37,6 +37,8 @@ type ast =
   | AST_If of ast * ast * ast
   (* x *)
   | AST_Var of string
+  (* &x, in let y = f(&x) in u: the call gives x back next to its result *)
+  | AST_Lent of string
   (* t(u) *)
   | AST_App of ast * ast
   (* t{ty} *)
@@ -53,6 +55,8 @@ type ast =
   | AST_ReturnBang of ast
   (* match t with clauses *)
   | AST_Match of ast * (ast_clause list)
+  (* let (x, y) = t in u: the two parts of a pair *)
+  | AST_LetPair of (string list) * ast * ast
   (* new { clauses } *)
   | AST_New of (ast_typ option) * (ast_clause list)
   (* xtor{ai's}(ti's); type and term arguments *)
@@ -265,6 +269,7 @@ let rec ast_to_string (lvl: int) = function
     "if(" ^ ast_to_string lvl c ^ ") then " ^ ast_to_string lvl t ^
     " else " ^ ast_to_string lvl u
   | AST_Var x -> x
+  | AST_Lent x -> "&" ^ x
   | AST_App (t, u) ->
     ast_app_to_string lvl t ^ "(" ^ ast_to_string lvl u ^ ")"
   | AST_Ins (t, ty) ->
@@ -299,6 +304,9 @@ let rec ast_to_string (lvl: int) = function
     (if lvl = 1 then "" else ident lvl) ^ "match " ^ ast_to_string lvl t ^ " with" ^
     ident lvl ^ "{ " ^ clauses_str ^
     ident lvl ^ "}"
+  | AST_LetPair (vars, t, u) ->
+    "let (" ^ String.concat ", " vars ^ ") = " ^ ast_to_string lvl t ^ " in" ^
+    ident lvl ^ ast_to_string lvl u
   | AST_New (ty_opt, clauses) ->
     let ty_str =
       match ty_opt with None -> "" | Some ty -> " " ^ typ_atom_to_string ty
@@ -333,7 +341,7 @@ let rec ast_to_string (lvl: int) = function
   | AST_Extern symbol -> "\"" ^ symbol ^ "\""
 
 and ast_app_to_string (lvl: int) = function
-    AST_Lit _ | AST_String _ | AST_Var _ | AST_Binop _ | AST_Unop _ | AST_App _ | AST_Ins _ | AST_Xtor _
+    AST_Lit _ | AST_String _ | AST_Var _ | AST_Lent _ | AST_Binop _ | AST_Unop _ | AST_App _ | AST_Ins _ | AST_Xtor _
   | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ as t ->
       ast_to_string lvl t
   | t -> "(" ^ ast_to_string lvl t ^ ")"
