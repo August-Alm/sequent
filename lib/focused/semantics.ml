@@ -105,6 +105,7 @@ and cmd_name = function
       Common.External.operand_to_string Ident.name b ^ " → " ^ Ident.name v
   | Unop (op, a, v, _) ->
       Common.External.unop_to_string op ^ " " ^ Ident.name a ^ " → " ^ Ident.name v
+  | Extern (name, _, v, _) -> "extern " ^ name ^ " → " ^ Ident.name v
   | If (test, _, _) -> "if " ^ Common.External.test_to_string Ident.name test
   | Jump (label, _) -> "jump " ^ pp_sym label
   | Alloc (v, d, _, _) -> "alloc(" ^ Ident.name v ^ ", " ^ Ident.name d ^ ")"
@@ -271,6 +272,8 @@ let step ((cmd, e): config) : config option =
   (* Nor is the memory of the runtime *)
   | Take (_, _, _, _) -> None
   | Put (_, _, _, _) -> None
+  (* Nor are the functions of C *)
+  | Extern (_, _, _, _) -> None
 
   (* =========== Terminals =========== *)
   | End -> None

@@ -334,4 +334,115 @@ let main: int =
   }
     |};
 
+  (* Test 21: A string is printed, and read through views while it is
+    borrowed: a part, and a copy of the part *)
+  run_test ~libs
+    ~name: "Str: print, borrow, part and copy"
+    ~expected: 3510
+    ~output: "Hello\nellell"
+    {|
+open Stdlib
+open Tuple
+
+let total(v: Str.view)(i: int)(acc: int): int =
+  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc + Str.at(v)(i))
+
+let main: int =
+  let s = Str.make(6)(108) in
+  let s = Str.set(s)(0)(72) in
+  let s = Str.set(s)(1)(101) in
+  let s = Str.set(s)(4)(111) in
+  let s = Str.set(s)(5)(10) in
+  let s = Str.print(s) in
+  match Str.borrow(s)(fun(v: Str.view) =>
+      let w = Str.part(v)(1)(3) in
+      let _ = Str.show(w) in
+      let c = Str.print(Str.copy(w)) in
+      let _ = Str.free(c) in
+      total(v)(0)(0) + Str.size(w) * 1000) with
+  { mk_tuple(n)(s) => let _ = Str.free(s) in n
+  }
+    |};
+
+  (* Test 22: A byte is 0 to 255: of a larger value the low byte is kept *)
+  run_test ~libs
+    ~name: "Str: bytes above 127, the low byte, the last byte"
+    ~expected: 9255200
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  let s: string = Str.make(9)(255) in
+  let s = Str.set(s)(8)(456) in
+  match Str.get(s)(8) with
+  { mk_tuple(x)(s) =>
+      match Str.get(s)(7) with
+      { mk_tuple(y)(s) =>
+          match Str.length(s) with
+          { mk_tuple(n)(s) =>
+              let _ = Str.free(s) in
+              x + y * 1000 + n * 1000000
+          }
+      }
+  }
+    |};
+
+  (* Test 23: The bytes of a string are checked as the elements of an array *)
+  run_fail_test ~libs
+    ~name: "Str: byte out of bounds"
+    ~expected: "aborted with code 1"
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  match Str.get(Str.make(3)(65))(3) with
+  { mk_tuple(x)(s) => let _ = Str.free(s) in x
+  }
+    |};
+
+  (* Test 24: Only an int leaves a borrow: a function that reads the view
+    would read it after the string is gone *)
+  run_reject_test ~libs
+    ~name: "Reject: a function that reads a view leaves the borrow"
+    ~expected: "view -> int ≠ Stdlib.Str.view -> int -> int"
+    {|
+open Stdlib
+open Tuple
+
+let main: int =
+  match Str.borrow(Str.make(3)(65))(fun(v: Str.view) => fun(i: int) => Str.at(v)(i)) with
+  { mk_tuple(g)(s) => let _ = Str.free(s) in g(0)
+  }
+    |};
+
+  (* Test 25: The escapes of a string literal, and a character that takes
+    two bytes. Io.print ends the string that it prints. *)
+  run_test ~libs
+    ~name: "String literal: escapes, printed by Io"
+    ~expected: 5001710
+    ~output: "tab\tquote\" backslash\\ \xc3\xa4 end\n"
+    {|
+open Stdlib
+open Tuple
+
+let total(v: Str.view)(i: int)(acc: int): int =
+  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc * 2 + Str.at(v)(i))
+
+let main: int =
+  let _ = Io.print("tab\tquote\" backslash\\ ä end\n") in
+  let _ = Io.print("") in
+  match Str.borrow("a\0\n\r\\")(fun(v: Str.view) => total(v)(0)(0) + 1000000 * Str.size(v)) with
+  { mk_tuple(n)(s) => let _ = Str.free(s) in n
+  }
+    |};
+
+  (* Test 26: The example of the readme, as it is in its file *)
+  run_test ~libs
+    ~name: "The example examples/hello.mc"
+    ~expected: 14
+    ~output: "Hello, world!\n"
+    (In_channel.with_open_bin "examples/hello.mc" In_channel.input_all);
+
   print_summary ()

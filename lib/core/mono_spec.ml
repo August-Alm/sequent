@@ -395,6 +395,10 @@ and generate_for_command (cmd: Terms.command): unit gen =
       let+ () = generate_for_term t1 in
       generate_for_term t2
   
+  | Extern (_, args, k) ->
+      let+ () = iter args generate_for_term in
+      generate_for_term k
+  
   | If (cond, then_cmd, else_cmd) ->
       let+ () = generate_for_term cond in
       let+ () = generate_for_command then_cmd in

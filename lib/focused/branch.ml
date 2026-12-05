@@ -37,6 +37,7 @@ let inside (f: command -> command) (cmd: command) : command =
   | NewDest (k, d, ty, branch, cont) -> NewDest (k, d, ty, f branch, f cont)
   | Binop (op, x, y, r, body) -> Binop (op, x, y, r, f body)
   | Unop (op, x, r, body) -> Unop (op, x, r, f body)
+  | Extern (name, args, r, body) -> Extern (name, args, r, f body)
   | If (test, s1, s2) -> If (test, f s1, f s2)
   | Alloc (v, d, ty, body) -> Alloc (v, d, ty, f body)
   | Fill (d, v, ty, body) -> Fill (d, v, ty, f body)
@@ -50,7 +51,7 @@ let unused (v: var) (cmds: command list) : bool =
 
 let commutes : binop -> bool = function
     Add | Mul | Eq | And | Or -> true
-  | Sub | Div | Rem | Lt | Poke | Slot -> false
+  | Sub | Div | Rem | Lt | Poke | Poke8 | Slot -> false
 
 (* From the inside out, so that the if of one rule is the result of another *)
 let rec fuse (cmd: command) : command =

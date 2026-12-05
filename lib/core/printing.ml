@@ -195,6 +195,10 @@ and pp_command ?(cfg=default_config) ~(n: int) (cmd: command) : string =
   | Unop (op, t1, t2) ->
       unop_to_string op ^ "(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ")"
   
+  | Extern (name, args, k) ->
+      "extern \"" ^ name ^ "\"(" ^
+      String.concat ", " (List.map (pp_term ~cfg) (args @ [k])) ^ ")"
+  
   | If (cond, then_cmd, else_cmd) ->
       let ind = indent (n + cfg.indent_size) in
       "if " ^ pp_term ~cfg cond ^ " then\n" ^

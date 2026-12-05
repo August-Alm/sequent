@@ -8,6 +8,11 @@ open Common.Identifiers
 open Common.Uses
 open Types.MelcoreTypes
 
+(* In the surface language, the variable of a ∀ type stays inside of it.
+  The checkers below build ∀ types with an unknown for the body. *)
+let unify_with undecided = unify_with ~scoped:true undecided
+let unify t1 t2 sbs = unify_with (fun _ _ -> false) t1 t2 sbs
+
 type var = Ident.t
 type sym = Path.t
 
@@ -64,6 +69,8 @@ type term =
   | Put of term * term
   (* Unsafe.abort{a}(t): the program ends with status t; of any type a *)
   | Abort of (typ option) * term
+  (* The C function of that name called with ints, for an int *)
+  | Extern of string * term list
 
 and branch =
   (* xtor(ti's) => t; type and term arguments, and return *)
@@ -98,6 +105,7 @@ type typed_term =
   | TypedTake of typed_term * typ  (* p, type of the value *)
   | TypedPut of typed_term * typed_term * typ  (* p, t, unit *)
   | TypedAbort of typed_term * typ  (* status, type of the term *)
+  | TypedExtern of string * typed_term list
 
 and typed_clause =
   sym * var list * var list * typed_term
@@ -128,6 +136,7 @@ let get_type (tm: typed_term) : typ =
   | TypedTake (_, ty) -> ty
   | TypedPut (_, _, ty) -> ty
   | TypedAbort (_, ty) -> ty
+  | TypedExtern _ -> Ext Int
 
 (** Apply f to every type annotation of a typed term *)
 let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
@@ -167,6 +176,7 @@ let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
   | TypedTake (p, ty) -> TypedTake (go p, go_typ ty)
   | TypedPut (p, t, ty) -> TypedPut (go p, go t, go_typ ty)
   | TypedAbort (t, ty) -> TypedAbort (go t, go_typ ty)
+  | TypedExtern (name, args) -> TypedExtern (name, List.map go args)
 
 (** Apply f to the terms directly inside a typed term *)
 let map_subterms (f: typed_term -> typed_term) (tm: typed_term) : typed_term =
@@ -194,6 +204,7 @@ let map_subterms (f: typed_term -> typed_term) (tm: typed_term) : typed_term =
   | TypedTake (p, ty) -> TypedTake (f p, ty)
   | TypedPut (p, t, ty) -> TypedPut (f p, f t, ty)
   | TypedAbort (t, ty) -> TypedAbort (f t, ty)
+  | TypedExtern (name, args) -> TypedExtern (name, List.map f args)
 
 (** The terms directly inside a typed term *)
 let subterms (tm: typed_term) : typed_term list =
@@ -260,6 +271,7 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
   | TypedTake (p, ty) -> TypedTake (go p, ty)
   | TypedPut (p, t, ty) -> TypedPut (go p, go t, ty)
   | TypedAbort (t, ty) -> TypedAbort (go t, ty)
+  | TypedExtern (name, args) -> TypedExtern (name, List.map go args)
 
 (** What can stand in for a variable: using it again evaluates nothing *)
 let is_value (tm: typed_term) : bool =
@@ -360,6 +372,7 @@ let rec normalize (tm: typed_term) : typed_term =
   | TypedTake (p, ty) -> TypedTake (normalize p, ty)
   | TypedPut (p, t, ty) -> TypedPut (normalize p, normalize t, ty)
   | TypedAbort (t, ty) -> TypedAbort (normalize t, ty)
+  | TypedExtern (name, args) -> TypedExtern (name, List.map normalize args)
 
 and normalize_clause (xtor_name, ty_vars, tm_vars, body) =
   (xtor_name, ty_vars, tm_vars, normalize body)
@@ -415,6 +428,8 @@ and normalize_types_only (tm: typed_term) : typed_term =
   | TypedPut (p, t, ty) ->
       TypedPut (normalize_types_only p, normalize_types_only t, ty)
   | TypedAbort (t, ty) -> TypedAbort (normalize_types_only t, ty)
+  | TypedExtern (name, args) ->
+      TypedExtern (name, List.map normalize_types_only args)
 
 (* What a definition declares: all that other definitions see of it *)
 type def_sig =
@@ -492,6 +507,7 @@ let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   | Take (ann, p) -> Take (Option.map ty ann, go p)
   | Put (p, t) -> Put (go p, go t)
   | Abort (ann, t) -> Abort (Option.map ty ann, go t)
+  | Extern (name, args) -> Extern (name, List.map go args)
 
 let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
     (ty: typ -> typ) (tm: typed_term) : typed_term =
@@ -529,6 +545,7 @@ let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
   | TypedTake (p, a) -> TypedTake (go p, ty a)
   | TypedPut (p, t, a) -> TypedPut (go p, go t, ty a)
   | TypedAbort (t, a) -> TypedAbort (go t, ty a)
+  | TypedExtern (name, args) -> TypedExtern (name, List.map go args)
 
 let map_params (ty: typ -> typ) (params: (var * typ) list) : (var * typ) list =
   List.map (fun (x, t) -> (x, ty t)) params
@@ -641,6 +658,7 @@ type check_error =
   (* The two types are equal or not depending on a stuck call *)
   | StuckMatch of { xtor: sym; left: typ; right: typ }
   | EscapingTypeVar of { var: var; typ: typ }
+  | EscapingBoundVar of { var: var; typ: typ }
   | RefinedTypeEscapes of { var: var; refined: typ; typ: typ }
   | UnresolvedType of typ
   | KindError of kind_error
@@ -734,8 +752,11 @@ let unify_or_error
   match unify t1 t2 sbs with
     Some sbs' -> Ok sbs'
   | None ->
-      let shown t = normal_form (apply_subst sbs t) in
-      Error (UnificationFailed (shown t1, shown t2))
+      match escaping t1 t2 sbs with
+        Some (var, typ) -> Error (EscapingBoundVar { var; typ })
+      | None ->
+          let shown t = normal_form (apply_subst sbs t) in
+          Error (UnificationFailed (shown t1, shown t2))
 
 (* ========================================================================= *)
 (* Type Extraction Helpers                                                   *)
@@ -838,7 +859,8 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
   | TypedMatch (scrut, clauses, _) ->
       Use.add (go scrut) (alternatives clauses)
   | TypedNew (clauses, ty) -> captured ty (alternatives clauses)
-  | TypedCtor (_, _, _, args, _) | TypedDtor (_, _, _, args, _) -> sum args
+  | TypedCtor (_, _, _, args, _) | TypedDtor (_, _, _, args, _)
+  | TypedExtern (_, args) -> sum args
   | TypedIf (cond, thn, els, _) ->
       Use.add (go cond) (Use.join (go thn) (go els))
   | TypedUnfold (dvars, d, _, body, _) -> Use.add (go d) (under dvars body)
@@ -1076,6 +1098,17 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let (operand, result) = unop_type op in
       let* (t', _, sbs) = check ctx sbs t (Ext operand) in
       Ok (TypedUnop (op, t'), Ext result, sbs)
+
+  | Extern (name, args) ->
+      let rec ints sbs = function
+          [] -> Ok ([], sbs)
+        | t :: rest ->
+            let* (t', _, sbs) = check ctx sbs t (Ext Int) in
+            let* (rest', sbs) = ints sbs rest in
+            Ok (t' :: rest', sbs)
+      in
+      let* (args', sbs) = ints sbs args in
+      Ok (TypedExtern (name, args'), Ext Int, sbs)
 
   | If (cond, then_branch, else_branch) ->
       let* (cond', _, sbs) = check ctx sbs cond (Ext Bool) in

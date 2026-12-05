@@ -74,6 +74,9 @@ let subst_var (old_v: var) (new_v: var) (cmd: command) : command =
           if Ident.equal r old_v then body else go body)
     | Unop (op, x, r, body) ->
         Unop (op, sv x, r, if Ident.equal r old_v then body else go body)
+    | Extern (name, args, r, body) ->
+        Extern (name, List.map sv args, r,
+          if Ident.equal r old_v then body else go body)
     | If (test, then_cmd, else_cmd) ->
         If (Common.External.map_test sv test, go then_cmd, go else_cmd)
     | Alloc (v, d, ty, body) ->
@@ -135,6 +138,8 @@ let rec count_uses (v: var) (cmd: command) : int =
       cv x + cvs (Common.External.operand_vars y) + count_uses v body
   | Unop (_, x, _, body) ->
       cv x + count_uses v body
+  | Extern (_, args, _, body) ->
+      cvs args + count_uses v body
   | If (test, then_cmd, else_cmd) ->
       cvs (Common.External.test_vars test)
       + count_uses v then_cmd + count_uses v else_cmd
@@ -195,6 +200,8 @@ let rec replace_all_switches_with_args (v: var) (xtor: sym) (ctor_args: var list
       Binop (op, x, y, r, go body)
   | Unop (op, x, r, body) ->
       Unop (op, x, r, go body)
+  | Extern (name, args, r, body) ->
+      Extern (name, args, r, go body)
   | If (x, then_cmd, else_cmd) ->
       If (x, go then_cmd, go else_cmd)
   | Alloc (v, d, ty, body) ->
@@ -243,6 +250,8 @@ let rec replace_all_invokes (k: var) (xtor: sym) (replacement_fn: var list -> co
       Binop (op, x, y, r, go body)
   | Unop (op, x, r, body) ->
       Unop (op, x, r, go body)
+  | Extern (name, args, r, body) ->
+      Extern (name, args, r, go body)
   | If (x, then_cmd, else_cmd) ->
       If (x, go then_cmd, go else_cmd)
   | Alloc (v, d, ty, body) ->
@@ -331,6 +340,10 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
   | Unop (op, x, r, body) ->
       (match find_and_replace_axiom k replacement_fn body with
         Found body' -> Found (Unop (op, x, r, body'))
+      | other -> other)
+  | Extern (name, args, r, body) ->
+      (match find_and_replace_axiom k replacement_fn body with
+        Found body' -> Found (Extern (name, args, r, body'))
       | other -> other)
   | If (v, then_cmd, else_cmd) ->
       (* k might be in both branches - that's OK if at most one use per branch *)
@@ -471,6 +484,11 @@ let rec find_and_replace_invoke (k: var) (cmd: command)
       (match find_and_replace_invoke k body with
         Found (xtor, a, rebuild) ->
           Found (xtor, a, fun rep -> Unop (op, x, r, rebuild rep))
+      | other -> other)
+  | Extern (name, args, r, body) ->
+      (match find_and_replace_invoke k body with
+        Found (xtor, a, rebuild) ->
+          Found (xtor, a, fun rep -> Extern (name, args, r, rebuild rep))
       | other -> other)
   | If (v, then_cmd, else_cmd) ->
       let in_then = count_uses k then_cmd in
@@ -635,6 +653,8 @@ let rec reduce_cmd (cmd: command) : command =
       Binop (op, x, y, r, reduce_cmd body)
   | Unop (op, x, r, body) ->
       Unop (op, x, r, reduce_cmd body)
+  | Extern (name, args, r, body) ->
+      Extern (name, args, r, reduce_cmd body)
   | If (v, then_cmd, else_cmd) ->
       If (v, reduce_cmd then_cmd, reduce_cmd else_cmd)
   | Alloc (v, d, ty, body) ->

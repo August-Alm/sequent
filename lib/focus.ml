@@ -126,6 +126,8 @@ and subst_command (ts: TySub.t) (cmd: CTm.command) : CTm.command =
     CTm.Cut (ty, lhs, rhs) -> CTm.Cut (subst_type ts ty, subst_term ts lhs, subst_term ts rhs)
   | CTm.Binop (op, m, n, k) -> CTm.Binop (op, subst_term ts m, subst_term ts n, subst_term ts k)
   | CTm.Unop (op, m, k) -> CTm.Unop (op, subst_term ts m, subst_term ts k)
+  | CTm.Extern (name, args, k) ->
+      CTm.Extern (name, List.map (subst_term ts) args, subst_term ts k)
   | CTm.If (cond, s1, s2) -> CTm.If (subst_term ts cond, subst_command ts s1, subst_command ts s2)
   | CTm.Alloc (v, d, ty, body) -> CTm.Alloc (v, d, subst_type ts ty, subst_command ts body)
   | CTm.Fill (d, v, ty, body) -> CTm.Fill (d, v, subst_type ts ty, subst_command ts body)
@@ -249,6 +251,7 @@ module Target = struct
     | AdministrativeDest of Ident.t * command * Ident.t * command  (* x, s1, a, s2 for ⟨µα.s1 | µ~x.s2⟩_dest(T) *)
     | Binop of Common.External.binop * Ident.t * Ident.t * Ident.t * command
     | Unop of Common.External.unop * Ident.t * Ident.t * command
+    | Extern of string * Ident.t list * Ident.t * command
     | If of Ident.t * command * command
     | Call of Path.t * CTy.typ list * Ident.t list
     (* Destination primitives *)
@@ -317,6 +320,10 @@ module Target = struct
     | Unop (op, x, k, cont) ->
         let k' = Ident.fresh () in
         Unop (op, Sub.apply h x, k', rename (Sub.add k k' h) cont)
+    | Extern (name, args, k, cont) ->
+        let k' = Ident.fresh () in
+        Extern (name, List.map (Sub.apply h) args, k',
+          rename (Sub.add k k' h) cont)
     | If (v, s1, s2) -> If (Sub.apply h v, rename h s1, rename h s2)
     | Call (p, tys, args) -> Call (p, tys, List.map (Sub.apply h) args)
     | Alloc (v, d, ty, cont) ->
@@ -550,6 +557,12 @@ module Transform = struct
           let r = Ident.fresh () in
           Target.Unop (op, m', r, k i r))
 
+    | CTm.Extern (name, args, CTm.Var cns_var)
+      when Ident.equal cns_var target_cns ->
+        bind_terms ctx args h (fun i vs ->
+          let r = Ident.fresh () in
+          Target.Extern (name, vs, r, k i r))
+
     (* General operator - the continuation is NOT our target, recurse normally *)
     | CTm.Binop (op, m, n, cns) ->
         bind_term ctx m h (fun i m' ->
@@ -563,6 +576,13 @@ module Transform = struct
           bind_term ctx cns (Sub.compose h i) (fun j k' ->
             let r = Ident.fresh () in
             Target.Unop (op, Sub.apply j m', r, Target.CutInt (r, k'))))
+
+    | CTm.Extern (name, args, cns) ->
+        bind_terms ctx args h (fun i vs ->
+          bind_term ctx cns (Sub.compose h i) (fun j k' ->
+            let r = Ident.fresh () in
+            Target.Extern (name, List.map (Sub.apply j) vs, r,
+              Target.CutInt (r, k'))))
 
     | CTm.If (cond, s1, s2) ->
         bind_term ctx cond h (fun _i v ->
@@ -608,6 +628,13 @@ module Transform = struct
           bind_term ctx k (Sub.compose h i) (fun j k' ->
             let r = Ident.fresh () in
             Target.Unop (op, Sub.apply j m', r, Target.CutInt (r, k'))))
+
+    | CTm.Extern (name, args, k) ->
+        bind_terms ctx args h (fun i vs ->
+          bind_term ctx k (Sub.compose h i) (fun j k' ->
+            let r = Ident.fresh () in
+            Target.Extern (name, List.map (Sub.apply j) vs, r,
+              Target.CutInt (r, k'))))
 
     | CTm.If (cond, s1, s2) ->
         bind_term ctx cond h (fun _i v ->
@@ -937,6 +964,8 @@ module Collapse = struct
               Target.Binop (op, x, y, r, inline_cut_dest cont)
           | Target.Unop (op, x, r, cont) ->
               Target.Unop (op, x, r, inline_cut_dest cont)
+          | Target.Extern (name, args, r, cont) ->
+              Target.Extern (name, args, r, inline_cut_dest cont)
           | Target.If (v, s1, s2) ->
               Target.If (v, inline_cut_dest s1, inline_cut_dest s2)
           | Target.Alloc (v, d, ty, cont) ->
@@ -992,6 +1021,8 @@ module Collapse = struct
         FTm.Binop (op, x, Common.External.Variable y, k,
           collapse_command ctx parity cont)
     | Target.Unop (op, x, k, cont) -> FTm.Unop (op, x, k, collapse_command ctx parity cont)
+    | Target.Extern (name, args, k, cont) ->
+        FTm.Extern (name, args, k, collapse_command ctx parity cont)
     | Target.If (v, s1, s2) ->
         FTm.If (Common.External.Nonzero v,
           collapse_command ctx parity s1, collapse_command ctx parity s2)

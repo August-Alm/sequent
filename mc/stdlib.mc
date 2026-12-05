@@ -7,6 +7,8 @@ module Stdlib = struct
   include List
   include Vec
   include Array
+  include Str
+  include Io
   
   type nat = Nat.nat
   type option(a: type) = Option.option(a)
@@ -16,4 +18,5 @@ module Stdlib = struct
   type vec(a: type)(n: Nat.nat) = Vec.vec(a)(n)
   type array(a: type) = Array.t(a)
   type int_array = IntArray.t
+  type string = Str.t
 end

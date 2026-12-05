@@ -44,6 +44,8 @@ type binop =
   | And | Or                     (* t && u, t || u; both operands are evaluated *)
   (* Unsafe.poke(p)(v): the word v goes to address p *)
   | Poke
+  (* Unsafe.poke8(p)(v): the low byte of v goes to address p *)
+  | Poke8
   (* Unsafe.slot(a)(i): the address of word i after the first word of a *)
   | Slot
 
@@ -52,6 +54,7 @@ type unop =
   | Words                        (* Unsafe.words(n): the address of n new words, all 0 *)
   | Release                      (* Unsafe.release(p): gives the words at p back *)
   | Peek                         (* Unsafe.peek(p): the word at address p *)
+  | Peek8                        (* Unsafe.peek8(p): the byte at address p, 0 to 255 *)
   | Abort                        (* Unsafe.abort(n): the program ends with status n *)
 
 (** The types of the two operands and of the result *)
@@ -59,21 +62,22 @@ let binop_type = function
     Add | Sub | Mul | Div | Rem -> (Int, Int, Int)
   | Eq | Lt -> (Int, Int, Bool)
   | And | Or -> (Bool, Bool, Bool)
-  | Poke | Slot -> (Int, Int, Int)
+  | Poke | Poke8 | Slot -> (Int, Int, Int)
 
 (** The type of the operand and of the result *)
 let unop_type = function
     Not -> (Bool, Bool)
-  | Words | Release | Peek | Abort -> (Int, Int)
+  | Words | Release | Peek | Peek8 | Abort -> (Int, Int)
 
 let binop_to_string = function
     Add -> "+" | Sub -> "-" | Mul -> "*" | Div -> "/" | Rem -> "%"
   | Eq -> "==" | Lt -> "<" | And -> "&&" | Or -> "||"
-  | Poke -> "Unsafe.poke" | Slot -> "Unsafe.slot"
+  | Poke -> "Unsafe.poke" | Poke8 -> "Unsafe.poke8" | Slot -> "Unsafe.slot"
 
 let unop_to_string = function
     Not -> "not"
   | Words -> "Unsafe.words" | Release -> "Unsafe.release" | Peek -> "Unsafe.peek"
+  | Peek8 -> "Unsafe.peek8"
   | Abort -> "Unsafe.abort"
 
 (** What an operator computes, on machine words. The operators on memory
@@ -90,12 +94,13 @@ let eval_binop (op: binop) (m: int64) (n: int64) : int64 =
   | Lt -> word (Int64.compare m n < 0)
   | And -> Int64.logand m n
   | Or -> Int64.logor m n
-  | Poke | Slot -> failwith (binop_to_string op ^ " needs a memory")
+  | Poke | Poke8 | Slot -> failwith (binop_to_string op ^ " needs a memory")
 
 let eval_unop (op: unop) (m: int64) : int64 =
   match op with
     Not -> Int64.logxor m 1L
-  | Words | Release | Peek -> failwith (unop_to_string op ^ " needs a memory")
+  | Words | Release | Peek | Peek8 ->
+      failwith (unop_to_string op ^ " needs a memory")
   | Abort -> failwith ("aborted with code " ^ Int64.to_string m)
 
 (* ========================================================================= *)

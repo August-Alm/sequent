@@ -12,7 +12,8 @@ open Stdint
 type runtime =
   { mutable next: int                (* Address of the next allocation *)
   ; mutable live: (int * int) list   (* Address and words of each live one *)
-  ; contents: (int, int) Hashtbl.t   (* The words that were written, by address *)
+  ; contents: (int, int) Hashtbl.t   (* The bytes that were written, by address *)
+  ; output: Buffer.t                 (* What was written to the outputs *)
   }
 
 let runtime_base = 1 lsl 40
@@ -89,45 +90,72 @@ let store (mem: int array ref) (addr: int) (value: int) : unit =
   end;
   (!mem).(addr) <- value
 
-(** The allocation of the runtime that an address belongs to *)
-let allocated (rt: runtime) (addr: int) : unit =
+(** An access of that many bytes has to be inside a live allocation of the
+    runtime, and one of a word at a word of it *)
+let allocated (rt: runtime) (addr: int) (bytes: int) : unit =
   if not (List.exists (fun (start, words) ->
-      start <= addr && addr < start + 8 * words && (addr - start) mod 8 = 0
+      start <= addr && addr + bytes <= start + 8 * words
+      && (bytes < 8 || (addr - start) mod 8 = 0)
     ) rt.live)
   then failwith (Printf.sprintf "access outside of a live allocation (offset %d)"
     (addr - runtime_base))
 
-(** Load from the blocks or from an allocation of the runtime *)
+(** The byte at an address of the runtime *)
+let read_byte (rt: runtime) (addr: int) : int =
+  allocated rt addr 1;
+  Option.value (Hashtbl.find_opt rt.contents addr) ~default:0
+
+let write_byte (rt: runtime) (addr: int) (value: int) : unit =
+  allocated rt addr 1;
+  Hashtbl.replace rt.contents addr (value land 255)
+
+(** Load from the blocks or from an allocation of the runtime, where a word
+    is eight bytes, the lowest first *)
 let read (st: state) (mem: int array) (addr: int) : int =
   if addr >= runtime_base then begin
-    allocated st.runtime addr;
-    Option.value (Hashtbl.find_opt st.runtime.contents addr) ~default:0
+    allocated st.runtime addr 8;
+    List.fold_left (fun word i ->
+      (word lsl 8) lor read_byte st.runtime (addr + i)) 0 [7; 6; 5; 4; 3; 2; 1; 0]
   end else load mem addr
 
 (** Store to the blocks or to an allocation of the runtime *)
 let write (st: state) (mem: int array ref) (addr: int) (value: int) : unit =
   if addr >= runtime_base then begin
-    allocated st.runtime addr;
-    Hashtbl.replace st.runtime.contents addr value
+    allocated st.runtime addr 8;
+    List.iter (fun i ->
+      write_byte st.runtime (addr + i) (value asr (8 * i))) [0; 1; 2; 3; 4; 5; 6; 7]
   end else store mem addr value
 
-(** What a function of the driver does with its argument *)
-let call_runtime (rt: runtime) (name: string) (arg: int) : int =
-  if name = Runtime.alloc then begin
-    if arg < 0 then failwith "negative size of an allocation";
-    let start = rt.next in
-    (* One word apart, so that the word after an allocation is not one *)
-    rt.next <- start + 8 * (arg + 1);
-    rt.live <- (start, arg) :: rt.live;
-    start
-  end else if name = Runtime.free then begin
-    if not (List.mem_assoc arg rt.live) then
-      failwith "release of an address that is not allocated";
-    rt.live <- List.remove_assoc arg rt.live;
-    0
-  end else if name = Runtime.abort then
-    failwith (Printf.sprintf "aborted with code %d" arg)
-  else failwith ("unknown function of the runtime: " ^ name)
+(** What a C function does with its arguments: those of the driver, and
+    write to one of the two outputs *)
+let call_runtime (rt: runtime) (name: string) (args: int list) : int =
+  match args with
+    [words] when name = Runtime.alloc ->
+      if words < 0 then failwith "negative size of an allocation";
+      let start = rt.next in
+      (* One word apart, so that the word after an allocation is not one *)
+      rt.next <- start + 8 * (words + 1);
+      rt.live <- (start, words) :: rt.live;
+      start
+  | [addr] when name = Runtime.free ->
+      if not (List.mem_assoc addr rt.live) then
+        failwith "release of an address that is not allocated";
+      rt.live <- List.remove_assoc addr rt.live;
+      0
+  | [code] when name = Runtime.abort ->
+      failwith (Printf.sprintf "aborted with code %d" code)
+  | [fd; addr; bytes] when name = "write" ->
+      if fd <> 1 && fd <> 2 then
+        failwith (Printf.sprintf "write to file descriptor %d" fd);
+      if bytes < 0 then failwith "write of a negative number of bytes";
+      for i = 0 to bytes - 1 do
+        Buffer.add_char rt.output (Char.chr (read_byte rt (addr + i)))
+      done;
+      bytes
+  | _ when List.mem name [Runtime.alloc; Runtime.free; Runtime.abort; "write"] ->
+      failwith (Printf.sprintf "%s called with %d arguments" name
+        (List.length args))
+  | _ -> failwith ("unknown C function: " ^ name)
 
 
 (* Trace mode - disabled *)
@@ -328,6 +356,19 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
           addr value st.counter;
       write st mem_ref addr value;
       { st with counter = st.counter + 4; memory = !mem_ref }
+
+  (* Bytes are only those of the runtime: a block is made of words *)
+  | LDRB (rt, rn, offset) ->
+      let addr = get st.registers rn + offset in
+      if addr < runtime_base then failwith "a byte read from the blocks";
+      set st.registers rt (read_byte st.runtime addr);
+      { st with counter = st.counter + 4 }
+
+  | STRB (rs, rn, offset) ->
+      let addr = get st.registers rn + offset in
+      if addr < runtime_base then failwith "a byte written to the blocks";
+      write_byte st.runtime addr (get st.registers rs);
+      { st with counter = st.counter + 4 }
   
   | CMPR (rs1, rs2) ->
       let comparee1 = get st.registers rs1 in
@@ -383,8 +424,9 @@ let step (st: state) (mem_ref: int array ref) (step_count: int) : state =
       then { st with counter = get_counter st.code label }
       else { st with counter = st.counter + 4 }
 
-  | CALL (name, arg, res, _) ->
-      set st.registers res (call_runtime st.runtime name (get st.registers arg));
+  | CALL (name, args, res, _) ->
+      set st.registers res
+        (call_runtime st.runtime name (List.map (get st.registers) args));
       { st with counter = st.counter + 4 }
   
   | LAB _ -> failwith "jumped between instructions (label)"
@@ -404,7 +446,9 @@ let initial (code: code) : state =
   { code; counter = 0
   ; registers = regs
   ; memory = Array.make (64 + 10 * block_size) 0
-  ; runtime = { next = runtime_base; live = []; contents = Hashtbl.create 16 }
+  ; runtime =
+      { next = runtime_base; live = []; contents = Hashtbl.create 16
+      ; output = Buffer.create 16 }
   ; o_flag = false; s_flag = false; z_flag = false
   }
 
@@ -453,12 +497,14 @@ let trace ?(max_steps=1000) (st: state) : unit =
   in
   loop st 0
 
-(** Run and return the value in register X1 (return2). Whatever the runtime
-    handed out has to be given back by then. *)
-let run_and_get_result ?(max_steps=10000) (code: code) : int =
+(** Run and return the value in register X1 (return2), and what was written
+    to the outputs. Whatever the runtime handed out has to be given back by
+    then. *)
+let run_and_get_result ?(max_steps=10000) (code: code) : int * string =
   let st = initial code in
   let final_regs = run ~max_steps st in
   if st.runtime.live <> [] then
     failwith (Printf.sprintf "%d allocations were not released"
       (List.length st.runtime.live));
-  final_regs.(Register.to_int Register.return2)
+  (final_regs.(Register.to_int Register.return2),
+   Buffer.contents st.runtime.output)

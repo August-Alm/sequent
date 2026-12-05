@@ -9,6 +9,7 @@
 %token KW_IF KW_THEN KW_ELSE KW_TRUE KW_FALSE KW_NOT
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
 %token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE KW_FUNCTOR KW_OPEN KW_INCLUDE
+%token KW_EXTERN
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
 %token EQEQ LESS AMPAMP BARBAR
@@ -16,6 +17,7 @@
 %token <string> IDENT
 %token <string> QIDENT
 %token <int64> INT
+%token <string> STRING
 %token EOF
 
 (* Precedence and associativity - lowest to highest *)
@@ -163,6 +165,7 @@ expr_app:
 
 expr_atom:
   | n = INT { AST_Lit (IntVal n) }
+  | s = STRING { AST_String s }
   | KW_TRUE { AST_Lit (BoolVal true) }
   | KW_FALSE { AST_Lit (BoolVal false) }
   | x = name { AST_Var x }
@@ -337,6 +340,12 @@ term_def:
       ; type_args = List.map fst ty_args
       ; type_uses = List.map snd ty_args
       ; term_args = tm_args; return_type = ret; body = body } }
+  (* let extern f (x0: int) ... (xN: int) : int = "name", a function of C *)
+  | KW_LET KW_EXTERN name = IDENT tm_args = term_def_args COLON ret = typ EQUAL symbol = STRING
+    { { name = name
+      ; type_args = []
+      ; type_uses = []
+      ; term_args = tm_args; return_type = ret; body = AST_Extern symbol } }
 
 term_def_args:
   | { [] }

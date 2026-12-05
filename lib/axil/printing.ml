@@ -192,6 +192,11 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
   | Unop (op, x, r, body) ->
       ind ^ "let " ^ pp_var r ^ " = " ^ unop_to_string op ^ "(" ^ pp_var x ^ ");\n" ^
       pp_cmd ~cfg n body
+  (* f(x, ..) { r ⇒ body } *)
+  | Extern (name, args, r, body) ->
+      ind ^ "let " ^ pp_var r ^ " = extern \"" ^ name ^ "\"(" ^
+      String.concat ", " (List.map pp_var args) ^ ");\n" ^
+      pp_cmd ~cfg n body
   (* new k = { v ⇒ branch }; cont *)
   | NewInt { k; v; branch; cont; _ } ->
       let ind2 = String.make (n + cfg.indent_size) ' ' in

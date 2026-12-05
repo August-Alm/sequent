@@ -96,6 +96,10 @@ type instruction =
   | MOVI of Register.t * Stdint.int64
   | LDR of Register.t * Register.t * int
   | STR of Register.t * Register.t * int
+  (* The byte at an address, as a word *)
+  | LDRB of Register.t * Register.t * int
+  (* The low byte of a word to an address *)
+  | STRB of Register.t * Register.t * int
   | CMPR of Register.t * Register.t
   | CMPI of Register.t * int
   (* 1 if the last comparison found its operands equal, else 0 *)
@@ -107,14 +111,14 @@ type instruction =
   | BLT of string
   | BGE of string
   | LAB of string
-  (* A call of the runtime in the driver: its name, the register of the
-    argument, the register of the result, and the registers that are in use
-    and have to survive the call *)
-  | CALL of string * Register.t * Register.t * Register.t list
+  (* A call of a C function: its name, the registers of the arguments, the
+    register of the result, and the registers that are in use and have to
+    survive the call *)
+  | CALL of string * Register.t list * Register.t * Register.t list
 
 type code = instruction list
 
-(* The runtime of the driver, by the names that compiled code calls *)
+(* The functions of the driver that compiled code calls *)
 module Runtime = struct
   let alloc = "seq_alloc"
   let free = "seq_free"
@@ -145,8 +149,10 @@ module Code = struct
   (** A call of a C function. C keeps X19 to X29; whatever else is in use
       is pushed around the call. Pairs keep the stack aligned: an odd
       register is pushed twice and popped into the scratch register too.
-      The result register is not in use and not the scratch register. *)
-  let emit_call name arg res live =
+      The result register is not in use and not the scratch register.
+      The arguments go to X0, X1, ..: by plain moves, or over the stack if
+      a move would overwrite an argument that is still to be moved. *)
+  let emit_call name args res live =
     let x = Register.to_string in
     let overwritten r = Register.to_int r < 18 || Register.to_int r = 30 in
     let rec pairs = function
@@ -159,16 +165,29 @@ module Code = struct
     let pop (a, b) =
       Printf.sprintf "LDP %s, %s, [sp], 16" (x a)
         (x (if Register.equal a b then Register.temp else b)) in
+    let targets = List.mapi (fun i _ -> Register.mk i) args in
+    let clash =
+      List.exists Fun.id
+        (List.mapi (fun i arg -> Register.to_int arg < i) args) in
+    let moves =
+      if clash then
+        List.map (fun arg -> Printf.sprintf "STR %s, [sp, -16]!" (x arg)) args @
+        List.rev_map (fun t -> Printf.sprintf "LDR %s, [sp], 16" (x t)) targets
+      else
+        List.map2 (fun t arg -> Printf.sprintf "MOV %s, %s" (x t) (x arg))
+          targets args
+    in
     String.concat "\n"
       (List.map push saved @
-       [ Printf.sprintf "MOV %s, %s" (x Register.return1) (x arg)
-       ; "BL " ^ name
+       moves @
+       [ "BL C(" ^ name ^ ")"
        ; Printf.sprintf "MOV %s, %s" (x res) (x Register.return1)
        ] @
        List.rev_map pop saved)
 
   let emit =
     let x rd = Register.to_string rd in
+    let w rd = "W" ^ string_of_int (Register.to_int rd) in
     function
       ADD (rd, rn, rm) -> Printf.sprintf "ADD %s, %s, %s" (x rd) (x rn) (x rm)
     | ADDSL (rd, rn, rm, shift) ->
@@ -189,6 +208,8 @@ module Code = struct
     | MOVI (rd, imm) -> emit_movi rd imm
     | LDR (rt, rn, offset) -> Printf.sprintf "LDR %s, [%s, %d]" (x rt) (x rn) offset
     | STR (rt, rn, offset) -> Printf.sprintf "STR %s, [%s, %d]" (x rt) (x rn) offset
+    | LDRB (rt, rn, offset) -> Printf.sprintf "LDRB %s, [%s, %d]" (w rt) (x rn) offset
+    | STRB (rt, rn, offset) -> Printf.sprintf "STRB %s, [%s, %d]" (w rt) (x rn) offset
     | CMPR (rn, rm) -> Printf.sprintf "CMP %s, %s" (x rn) (x rm)
     | CMPI (rn, imm) -> Printf.sprintf "CMP %s, %d" (x rn) imm
     | CSETEQ rd -> Printf.sprintf "CSET %s, EQ" (x rd)
@@ -198,14 +219,20 @@ module Code = struct
     | BLT label -> Printf.sprintf "BLT %s" label
     | BGE label -> Printf.sprintf "BGE %s" label
     | LAB label -> Printf.sprintf "\n%s:" label
-    | CALL (name, arg, res, live) -> emit_call name arg res live
+    | CALL (name, args, res, live) -> emit_call name args res live
 
   let emit_all code = String.concat "\n" (List.map emit code)
 
+  (* C(name) is the symbol of a C function: with an underscore on macOS *)
   let header name =
     "// To create an executable:\n" ^
-    "// $ as -o " ^ name ^ ".aarch64.o " ^ name ^ ".aarch64.asm\n" ^
-    "// $ gcc -o " ^ name ^ " path/to/aarch64-infrastructure/driver.c " ^ name ^ ".aarch64.o"
+    "// $ gcc -c -x assembler-with-cpp -o " ^ name ^ ".aarch64.o " ^ name ^ ".aarch64.asm\n" ^
+    "// $ gcc -o " ^ name ^ " path/to/aarch64-infrastructure/driver.c " ^ name ^ ".aarch64.o\n" ^
+    "#ifdef __APPLE__\n" ^
+    "#define C(name) _##name\n" ^
+    "#else\n" ^
+    "#define C(name) name\n" ^
+    "#endif"
 
   let rec move_params n =
     let x i = Register.to_string (Register.mk i) in

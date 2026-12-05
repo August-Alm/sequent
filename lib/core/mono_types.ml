@@ -210,6 +210,8 @@ and collect_instantiations_cmd (cmd: T.command): typ list =
       List.concat_map collect_instantiations_term [t1; t2; t3]
   | T.Unop (_, t1, t2) ->
       List.concat_map collect_instantiations_term [t1; t2]
+  | T.Extern (_, args, k) ->
+      List.concat_map collect_instantiations_term (args @ [k])
   | T.If (c, then_cmd, else_cmd) ->
       collect_instantiations_term c @ 
       collect_instantiations_cmd then_cmd @ 
@@ -375,6 +377,8 @@ and subst_command (sbs: typ Ident.tbl) (cmd: T.command): T.command =
       T.Binop (op, subst_term sbs t1, subst_term sbs t2, subst_term sbs t3)
   | T.Unop (op, t1, t2) ->
       T.Unop (op, subst_term sbs t1, subst_term sbs t2)
+  | T.Extern (name, args, k) ->
+      T.Extern (name, List.map (subst_term sbs) args, subst_term sbs k)
   | T.If (cond, then_cmd, else_cmd) ->
       T.If (subst_term sbs cond, subst_command sbs then_cmd, subst_command sbs else_cmd)
   | T.Alloc (v, d, ty, body) ->

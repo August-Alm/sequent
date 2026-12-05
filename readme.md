@@ -202,6 +202,30 @@ let main: int =
   finalize(r)
 ```
 
+Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back next to its length, and `Io.print` ends it. This is `examples/hello.mc`:
+
+```
+open Stdlib
+open Tuple
+
+--- Prints a greeting. The result of main, which the program prints at its
+--- end, is the number of bytes of the greeting.
+let main: int =
+  let greeting = "Hello, world!\n" in
+  match Str.length(greeting) with
+  { mk_tuple(n)(greeting) =>
+      let _ = Io.print(greeting) in
+      n
+  }
+```
+
+```bash
+$ dune exec bin/compile.exe -- --link mc/stdlib.mc examples/hello.mc examples/hello/hello
+$ ./examples/hello/hello
+Hello, world!
+14
+```
+
 ## Building and Running
 
 ### Prerequisites
@@ -293,9 +317,10 @@ This compiler is based on:
 ## Future Work
 
 - [ ] Improved garbage collection
-- [ ] Primitive strings
-- [ ] Array support
-- [ ] I/O
+- [x] Strings (bytes, in the library; literals)
+- [x] Array support
+- [x] Output to stdout, and calls of C functions on ints
+- [ ] Input, files, and printing of numbers
 - [x] Sweeter syntax and inference
 - [ ] Nicer error messages
 - [x] Module system

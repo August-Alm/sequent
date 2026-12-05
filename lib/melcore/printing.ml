@@ -193,7 +193,7 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
     Lit v -> ext_value_to_string v
   
-  | Binop ((Poke | Slot) as op, t1, t2) ->
+  | Binop ((Poke | Poke8 | Slot) as op, t1, t2) ->
       binop_to_string op ^ parens (pp_term ~cfg ~lvl t1) ^
         parens (pp_term ~cfg ~lvl t2)
 
@@ -309,11 +309,15 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
       (match ann with Some a -> braces (pp_typ ~cfg a) | None -> "") ^
       parens (pp_term ~cfg ~lvl t)
 
+  | Extern (name, args) ->
+      "extern \"" ^ name ^ "\"" ^
+      String.concat "" (List.map (fun a -> parens (pp_term ~cfg ~lvl a)) args)
+
 and pp_term_app ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
     Lit _ | Var _ | Sym _ | Binop _ | Unop _ | App _ | Ins _ 
   | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _
-  | Take _ | Put _ | Abort _ ->
+  | Take _ | Put _ | Abort _ | Extern _ ->
       pp_term ~cfg ~lvl tm
   | _ -> parens (pp_term ~cfg ~lvl tm)
 
@@ -338,7 +342,7 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
     TypedLit v -> ext_value_to_string v
   
-  | TypedBinop ((Poke | Slot) as op, t1, t2) ->
+  | TypedBinop ((Poke | Poke8 | Slot) as op, t1, t2) ->
       binop_to_string op ^ parens (pp_typed_term ~cfg ~lvl t1) ^
         parens (pp_typed_term ~cfg ~lvl t2)
 
@@ -451,12 +455,18 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   | TypedAbort (t, ty) ->
       "Unsafe.abort" ^ braces (pp_typ ~cfg ty) ^ parens (pp_typed_term ~cfg ~lvl t)
 
+  | TypedExtern (name, args) ->
+      "extern \"" ^ name ^ "\"" ^
+      String.concat ""
+        (List.map (fun a -> parens (pp_typed_term ~cfg ~lvl a)) args)
+
 and pp_typed_term_app ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   match tm with
     TypedLit _ | TypedVar _ | TypedSym _ | TypedBinop _ | TypedUnop _ | TypedApp _ 
   | TypedIns _ | TypedCtor _ | TypedDtor _
   | TypedAlloc _ | TypedFill _ | TypedCompose _ | TypedFinalize _
-  | TypedTake _ | TypedPut _ | TypedAbort _ -> pp_typed_term ~cfg ~lvl tm
+  | TypedTake _ | TypedPut _ | TypedAbort _ | TypedExtern _ ->
+      pp_typed_term ~cfg ~lvl tm
   | _ -> parens (pp_typed_term ~cfg ~lvl tm)
 
 and pp_typed_clause ?(cfg=default_config) ?(lvl=0) 
@@ -594,6 +604,9 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       "inferred type " ^ pp_typ ~cfg typ ^ " mentions type variable " ^
       pp_ident var ^ ", which is bound by a pattern and unknown outside \
       its branch; add a type annotation"
+  | EscapingBoundVar { var; typ } ->
+      "type " ^ pp_typ ~cfg typ ^ " would have to be known outside of the \
+      function that takes " ^ pp_ident var ^ " as a type argument"
   | RefinedTypeEscapes { var; refined; typ } ->
       "inferred type " ^ pp_typ ~cfg typ ^ " relies on " ^ pp_ident var ^
       " = " ^ pp_typ ~cfg refined ^ ", which only holds in one branch of a \

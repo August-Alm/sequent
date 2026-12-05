@@ -95,9 +95,11 @@ let ensure_dir (path: string) : unit =
   if dir <> "." && dir <> "/" && not (Sys.file_exists dir) then
     ignore (Sys.command (Printf.sprintf "mkdir -p %s" (Filename.quote dir)))
 
-(** Assemble .asm to .o and link with driver to produce executable *)
+(** Assemble .asm to .o and link with driver to produce executable. The
+    assembly goes through the C preprocessor, for the names of C functions. *)
 let assemble_and_link ~asm_file ~obj_file ~exe_file : (unit, string) result =
-  let as_cmd = Printf.sprintf "as -o %s %s" (Filename.quote obj_file) (Filename.quote asm_file) in
+  let as_cmd = Printf.sprintf "gcc -c -x assembler-with-cpp -o %s %s"
+    (Filename.quote obj_file) (Filename.quote asm_file) in
   let gcc_cmd = Printf.sprintf "gcc -o %s %s %s" 
     (Filename.quote exe_file) (Filename.quote driver_path) (Filename.quote obj_file) in
   match Sys.command as_cmd with
@@ -105,7 +107,7 @@ let assemble_and_link ~asm_file ~obj_file ~exe_file : (unit, string) result =
       (match Sys.command gcc_cmd with
         0 -> Ok ()
       | n -> Error (Printf.sprintf "gcc failed with exit code %d" n))
-  | n -> Error (Printf.sprintf "as failed with exit code %d" n)
+  | n -> Error (Printf.sprintf "assembling failed with exit code %d" n)
 
 let print_usage () =
   Printf.eprintf "Usage:\n";

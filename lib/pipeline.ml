@@ -325,8 +325,10 @@ module EmitStage = struct
         with e ->
           Error (Printf.sprintf "Compilation error: %s" (Printexc.to_string e))
 
-  (** Evaluate compiled assembly using abstract machine semantics *)
-  let eval ?(trace=false) ?(max_steps=500) (code: ACode.code) : (int, string) result =
+  (** Evaluate compiled assembly using abstract machine semantics: the
+      result, and what the program wrote to the outputs *)
+  let eval ?(trace=false) ?(max_steps=500) (code: ACode.code)
+      : (int * string, string) result =
     try
       if trace then begin
         let st = AMachine.initial code in

@@ -412,6 +412,11 @@ and transform_command (ctx: transform_ctx) (cmd: T.command): T.command mono_chec
       let* t2' = transform_term ctx t2 in
       Ok (T.Unop (op, t1', t2'))
   
+  | T.Extern (name, args, k) ->
+      let* args' = traverse_result (List.map (transform_term ctx) args) in
+      let* k' = transform_term ctx k in
+      Ok (T.Extern (name, args', k'))
+  
   | T.If (cond, then_cmd, else_cmd) ->
       let* cond' = transform_term ctx cond in
       let* then_cmd' = transform_command ctx then_cmd in

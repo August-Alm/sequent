@@ -3182,4 +3182,75 @@ let sum(xs: list(int)): int =
 let main: int = sum(tail(cons(1)(cons(2)(nil)))) + sum(tail(nil))
     |};
 
+  (* Test 130: The variable of a ∀ type is known only inside of it: the
+    result of open_with cannot be a type that names b *)
+  run_reject_test
+    ~name: "Reject: a type variable of a function type in its result"
+    ~expected: "would have to be known outside"
+    {|
+data box: type -> type where
+  { box: {a} a -> box(a)
+  }
+
+let open_with{r}(f: {b} box(b) -> r): r = f{int}(box{int}(1))
+
+let main: int =
+  match open_with(fun{b}(x: box(b)) => x) with
+  { box{_}(n) => 1
+  }
+    |};
+
+  (* Test 131: A function of C with three arguments, on bytes that the
+    program wrote one by one *)
+  run_test
+    ~name: "extern: write, and bytes"
+    ~expected: 108
+    ~output: "Hi\n"
+    {|
+let extern write(fd: int)(p: int)(n: int): int = "write"
+
+let main: int =
+  let p = Unsafe.words(2) in
+  let a = Unsafe.poke8(p)(72) in
+  let b = Unsafe.poke8(p + 1)(105) in
+  let c = Unsafe.poke8(p + 2)(10) in
+  let n = write(1)(p)(3) in
+  let x = Unsafe.peek8(p + 1) in
+  let r = Unsafe.release(p) in
+  n + x
+    |};
+
+  (* Test 132: A word is eight bytes, the lowest first. A byte is written
+    without its neighbours, and only the low byte of the value is. *)
+  run_test
+    ~name: "Unsafe: bytes and words of the same memory"
+    ~expected: 725204865
+    {|
+let main: int =
+  let p = Unsafe.words(2) in
+  let a = Unsafe.poke(p)(0 - 1) in
+  let b = Unsafe.poke8(p + 3)(200) in
+  let c = Unsafe.poke8(p + 8)(1) in
+  let d = Unsafe.poke8(p + 9)(2) in
+  let e = Unsafe.poke8(p + 10)(1000) in
+  let x = Unsafe.peek8(p + 3) + Unsafe.peek8(p + 2) + Unsafe.peek8(p + 4) in
+  let w = Unsafe.peek(p + 8) in
+  let r = Unsafe.release(p) in
+  x * 1000000 + w
+    |};
+
+  (* Test 133: A string literal is make and set of whatever module Str is
+    in scope: here one that only adds up the length and the bytes *)
+  run_test
+    ~name: "String literal: make and set of the module Str"
+    ~expected: 3294
+    {|
+module Str = struct
+  let make(n: int)(v: int): int = n * 1000
+  let set(s: int)(i: int)(v: int): int = s + v
+end
+
+let main: int = "abc"
+    |};
+
   print_summary ()

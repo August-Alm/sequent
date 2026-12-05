@@ -16,15 +16,11 @@ struct ret_val_mem asm_main5(void *heap, int64_t input1, int64_t input2, int64_t
 struct ret_val_mem asm_main6(void *heap, int64_t input1, int64_t input2, int64_t input3, int64_t input4, int64_t input5, int64_t input6);
 struct ret_val_mem asm_main7(void *heap, int64_t input1, int64_t input2, int64_t input3, int64_t input4, int64_t input5, int64_t input6, int64_t input7);
 
-// What compiled code calls, by exactly these names on every platform
-int64_t seq_alloc(int64_t words) __asm__("seq_alloc");
-int64_t seq_free(int64_t address) __asm__("seq_free");
-void seq_abort(int64_t code) __asm__("seq_abort");
-
 // Allocations that were not given back
 static long live_allocations = 0;
 
-// The address of that many words, all 0
+// What compiled code calls for Unsafe.words: the address of that many
+// words, all 0
 int64_t seq_alloc(int64_t words) {
   if (words < 0) {
     fprintf(stderr, "negative size of an allocation\n");

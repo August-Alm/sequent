@@ -209,6 +209,10 @@ let rec free_vars_cmd (cmd: FTm.command) : int VarMap.t =
       let body_fv = free_vars_cmd body in
       let body_fv' = VarMap.remove r body_fv in
       add_var x body_fv'
+  | FTm.Extern (_name, args, r, body) ->
+      let body_fv = free_vars_cmd body in
+      let body_fv' = VarMap.remove r body_fv in
+      add_vars args body_fv'
   | FTm.If (test, then_cmd, else_cmd) ->
       let then_fv = free_vars_cmd then_cmd in
       let else_fv = free_vars_cmd else_cmd in
@@ -630,6 +634,14 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       let body' = linearize_cmd st (r :: new_ctx) rename_map body in
       wrap_with_reordering ctx subst (ATm.Unop (op, actual_x, r, body'))
 
+  (* Like an operator, a call of C does not consume its arguments *)
+  | FTm.Extern (name, args, r, body) ->
+      let actual_args = apply_rename_list rename_map args in
+      let (subst, new_ctx) = build_reordering st ctx [] fv in
+      let body' = linearize_cmd st (r :: new_ctx) rename_map body in
+      wrap_with_reordering ctx subst
+        (ATm.Extern (name, actual_args, r, body'))
+
   (* NewInt(k, v, branch, cont) - integer continuation
     Similar to New, we need contraction for vars used in both branch and cont
     with move semantics.
@@ -823,7 +835,7 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
   let plain_uses = match cmd with
       FTm.Let (_, dec, _, args, _) | FTm.Invoke (_, dec, _, args) ->
         if boxes_value dec then List.tl args else args
-    | FTm.Jump (_, args) -> args
+    | FTm.Jump (_, args) | FTm.Extern (_, args, _, _) -> args
     | FTm.Binop (_, x, y, _, _) -> x :: Common.External.operand_vars y
     | FTm.Put (p, v, _, _) -> [p; v]
     | FTm.If (test, _, _) -> Common.External.test_vars test
@@ -865,6 +877,8 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
           FTm.NewDest (k, d, ty, go branch, go cont)
       | FTm.Binop (op, x, y, r, body) -> FTm.Binop (op, x, y, r, go body)
       | FTm.Unop (op, x, r, body) -> FTm.Unop (op, x, r, go body)
+      | FTm.Extern (name, args, r, body) ->
+          FTm.Extern (name, args, r, go body)
       | FTm.If (v, then_cmd, else_cmd) ->
           FTm.If (v, go then_cmd, go else_cmd)
       | FTm.Fill (d, v, ty, body) -> FTm.Fill (d, v, ty, go body)

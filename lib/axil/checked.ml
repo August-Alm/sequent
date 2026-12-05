@@ -162,6 +162,14 @@ and checked_command =
       ; v: var
       ; body: checked_command          (* in (v, Prd Int)::ctx *)
       }
+  (* f(x, ..) { v => body } *)
+  | CExtern of
+      { ctx: ctx
+      ; name: string
+      ; args: var list
+      ; v: var
+      ; body: checked_command          (* in (v, Prd Int)::ctx *)
+      }
   (* if(test) { then; else } *)
   | CIf of
       { ctx: ctx
@@ -461,6 +469,10 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CUnop { ctx; op; x; v; body = check_cmd defs new_ctx body }
 
+  | Extern (name, args, v, body) ->
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
+      CExtern { ctx; name; args; v; body = check_cmd defs new_ctx body }
+
   | If (test, then_cmd, else_cmd) ->
       CIf
         { ctx
@@ -598,6 +610,7 @@ let get_ctx : checked_command -> ctx = function
   | CNewDest { ctx; _ } -> ctx
   | CBinop { ctx; _ } -> ctx
   | CUnop { ctx; _ } -> ctx
+  | CExtern { ctx; _ } -> ctx
   | CIf { ctx; _ } -> ctx
   | CAlloc { ctx; _ } -> ctx
   | CFill { ctx; _ } -> ctx

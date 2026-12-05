@@ -353,6 +353,13 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       CTm.MuPrd (CTy.Ext Int, alpha,
         CTm.Unop (op, t', CTm.Var alpha))
 
+  | MTm.TypedExtern (name, args) ->
+      (* f(m, ..) → μα.f(m', .., α) *)
+      let args' = List.map (encode_term ctx) args in
+      let alpha = Ident.fresh () in
+      CTm.MuPrd (CTy.Ext Int, alpha,
+        CTm.Extern (name, args', CTm.Var alpha))
+
   | MTm.TypedLam (x, _a, body, fun_ty) ->
       (* λx:a. body → thunk(Comatch(fun_sym, [apply{dom,cod}(k, x) => ⟨body' | k⟩]))
          

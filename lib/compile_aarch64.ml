@@ -942,6 +942,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         | And, _ -> load @ [AND (v_reg, x_reg, y_reg)]
         | Or, _ -> load @ [ORR (v_reg, x_reg, y_reg)]
         | Poke, _ -> load @ [STR (y_reg, x_reg, 0); MOVR (v_reg, y_reg)]
+        | Poke8, _ -> load @ [STRB (y_reg, x_reg, 0); MOVR (v_reg, y_reg)]
         | Slot, _ ->
             load @ [ADDSL (v_reg, x_reg, y_reg, 3); ADDI (v_reg, v_reg, 8)]
       in
@@ -956,12 +957,21 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let code = match op with
           Not -> [EORI (v_reg, x_reg, 1)]
         | Peek -> [LDR (v_reg, x_reg, 0)]
-        | Words -> [CALL (Runtime.alloc, x_reg, v_reg, registers_in_use ctx)]
-        | Release -> [CALL (Runtime.free, x_reg, v_reg, registers_in_use ctx)]
+        | Peek8 -> [LDRB (v_reg, x_reg, 0)]
+        | Words -> [CALL (Runtime.alloc, [x_reg], v_reg, registers_in_use ctx)]
+        | Release -> [CALL (Runtime.free, [x_reg], v_reg, registers_in_use ctx)]
         (* Does not come back *)
-        | Abort -> [CALL (Runtime.abort, x_reg, v_reg, [])]
+        | Abort -> [CALL (Runtime.abort, [x_reg], v_reg, [])]
       in
       return (code @ rest)
+
+  (* Extern: the ints go to the C function as they are *)
+  | CExtern { ctx; name; args; v; body } ->
+      let new_ctx = (v, Prd (Ext Int)) :: ctx in
+      let arg_regs = List.map (symbol_location2 ctx) args in
+      let v_reg = symbol_location2 new_ctx v in
+      let* rest = code_command lmap switch_defs body in
+      return (CALL (name, arg_regs, v_reg, registers_in_use ctx) :: rest)
 
   (* If: the flags of the test, and the else branch unless it holds *)
   | CIf { ctx; test; then_cmd; else_cmd } ->

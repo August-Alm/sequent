@@ -99,6 +99,8 @@ type command =
   | NewDest of var * var * typ * command * command  (* new k = { v ⇒ s1 }; s2 - Dest consumer binding, k : Cns dest(T) *)
   | Binop of binop * var * operand * var * command  (* op(x, y) { v ⇒ s } *)
   | Unop of unop * var * var * command          (* op(x) { v ⇒ s } *)
+  (* f(x, ..) { v ⇒ s }: the C function of that name, on ints *)
+  | Extern of string * var list * var * command
   | If of test * command * command   (* if(test) { sThen; sElse }: sThen if the test holds *)
 
   (* Destination primitives *)
@@ -549,6 +551,19 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
         None -> Error (UnificationFailed (x_ty, int_ty))
       | Some subs' ->
           check_command (extend ctx v (Prd int_ty)) subs' body)
+
+  (* f(x, ..) { v => s } *)
+  | Extern (_, args, v, body) ->
+      let int_ty = Ext Int in
+      let* subs' = List.fold_left (fun acc x ->
+        let* subs = acc in
+        let* x_ct = lookup_var ctx x in
+        let* x_ty = expect_prd x_ct in
+        match unify x_ty int_ty subs with
+          None -> Error (UnificationFailed (x_ty, int_ty))
+        | Some subs' -> Ok subs'
+      ) (Ok subs) args in
+      check_command (extend ctx v (Prd int_ty)) subs' body
 
   (* new k = { v => s1 }; s2 - Int consumer binding, k : Cns Int *)
   | NewInt (k, v, branch_body, cont) ->

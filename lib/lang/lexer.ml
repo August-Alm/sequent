@@ -46,6 +46,7 @@ let keywords = [
   ("functor", KW_FUNCTOR);
   ("open", KW_OPEN);
   ("include", KW_INCLUDE);
+  ("extern", KW_EXTERN);
 ]
 
 let keyword_table =
@@ -92,6 +93,7 @@ let rec token lexbuf =
   | integer ->
       let s = Sedlexing.Utf8.lexeme lexbuf in
       INT (Int64.of_string s)
+  | '"' -> string (Buffer.create 16) lexbuf
   (* M.N.x, without spaces: a component of a module *)
   | identifier, Plus ('.', identifier) ->
       QIDENT (Sedlexing.Utf8.lexeme lexbuf)
@@ -114,6 +116,26 @@ and operator lexbuf =
     "-" -> MINUS
   | "=" -> EQUAL
   | _ -> failwith "Unexpected in operator"
+
+(* The bytes of a string up to its closing quote, on one line. What is not
+  ASCII is there in UTF-8. *)
+and string buf lexbuf =
+  let escaped c = Buffer.add_char buf c; string buf lexbuf in
+  match%sedlex lexbuf with
+    '"' -> STRING (Buffer.contents buf)
+  | "\\n" -> escaped '\n'
+  | "\\t" -> escaped '\t'
+  | "\\r" -> escaped '\r'
+  | "\\0" -> escaped '\000'
+  | "\\\\" -> escaped '\\'
+  | "\\\"" -> escaped '"'
+  | '\\', any ->
+      failwith ("Unknown escape in a string: " ^ Sedlexing.Utf8.lexeme lexbuf)
+  | '\n' | eof -> failwith "Unterminated string"
+  | any ->
+      Buffer.add_string buf (Sedlexing.Utf8.lexeme lexbuf);
+      string buf lexbuf
+  | _ -> failwith "Unexpected in string"
 
 (* Handle nested comments *)
 and comment lexbuf =

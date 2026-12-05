@@ -595,7 +595,9 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
     "Unsafe.words" -> unop Common.External.Words
   | "Unsafe.release" -> unop Common.External.Release
   | "Unsafe.peek" -> unop Common.External.Peek
+  | "Unsafe.peek8" -> unop Common.External.Peek8
   | "Unsafe.poke" -> binop Common.External.Poke
+  | "Unsafe.poke8" -> binop Common.External.Poke8
   | "Unsafe.slot" -> binop Common.External.Slot
   | "Unsafe.take" ->
       call ~ty_params:1 1 (fun args ->
@@ -610,10 +612,46 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
       then failwith ("Unknown operator: " ^ name)
       else None
 
+(* The body of let extern f(x: int)..: int = "name": the C function of that
+  name on the parameters. As with the operators of Unsafe, nothing checks
+  that the function takes and returns that. A parameter () passes nothing. *)
+let extern_call (def: string) (symbol: string) (s: Trm.def_sig) : Trm.term =
+  let fail msg = failwith ("extern " ^ def ^ ": " ^ msg) in
+  let is_int = function MT.Ext Int -> true | _ -> false in
+  let is_unit = function
+      MT.Sgn (p, []) -> Path.equal p Prim.unit_sym | _ -> false in
+  let letter c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c = '_' in
+  let digit c = c >= '0' && c <= '9' in
+  if symbol = "" || not (letter symbol.[0])
+     || not (String.for_all (fun c -> letter c || digit c) symbol) then
+    fail ("\"" ^ symbol ^ "\" is not the name of a C function");
+  let passed = List.filter (fun (_, ty) -> not (is_unit ty)) s.term_params in
+  if not (List.for_all (fun (_, ty) -> is_int ty) passed) then
+    fail "a parameter is an int, or ()";
+  if not (is_int s.return_type) then fail "the result is an int";
+  if List.length passed > 8 then fail "more than 8 ints";
+  Trm.Extern (symbol, List.map (fun (x, _) -> Trm.Var x) passed)
+
 let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   match trm with
     AST_Unit -> Trm.Ctor (Prim.unit_sym, Prim.the_unit_sym, [], [])
   | AST_Lit v -> Trm.Lit v
+
+  (* "ab" is Str.set(Str.set(Str.make(2)(0))(0)(97))(1)(98), for the module
+    that Str names where the literal stands *)
+  | AST_String s ->
+      let member x =
+        match (try lookup_term_symbol ctx ("Str." ^ x) with Failure _ -> None) with
+          Some path -> Trm.Sym path
+        | None ->
+            failwith ("A string literal needs the module Str and its " ^ x)
+      in
+      let call f args = List.fold_left (fun t arg -> Trm.App (t, arg)) f args in
+      let int n = Trm.Lit (IntVal (Int64.of_int n)) in
+      let zeros = call (member "make") [int (String.length s); int 0] in
+      fst (String.fold_left (fun (str, i) c ->
+        (call (member "set") [str; int i; int (Char.code c)], i + 1)
+      ) (zeros, 0) s)
   
   | AST_Binop (op, t1, t2) ->
       Trm.Binop (op, term_of_ast ctx t1, term_of_ast ctx t2)
@@ -824,6 +862,8 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   | AST_Finalize t ->
       Trm.Finalize (term_of_ast ctx t)
 
+  | AST_Extern _ -> failwith "extern: only as the body of a definition"
+
 and branch_of_clause
     (ctx: conv_ctx) (xtor_name, ty_binders, tm_binders, body) : Trm.branch =
   (* Look up the xtor *)
@@ -906,7 +946,9 @@ let term_def_of_ast (ctx: conv_ctx) (def: ast_term_def) : Trm.term_def =
     | None -> failwith ("Term symbol not found: " ^ def.name)
   in
   let (s, ctx) = interface_of_ast ctx (spec_of_def def) in
-  let body = term_of_ast ctx def.body in
+  let body = match def.body with
+      AST_Extern symbol -> extern_call def.name symbol s
+    | body -> term_of_ast ctx body in
   
   { Trm.name = path
   ; type_params = s.type_params

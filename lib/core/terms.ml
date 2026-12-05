@@ -21,6 +21,8 @@ type command =
   | Binop of Common.External.binop * term * term * term
   (* op(m, k) *)
   | Unop of Common.External.unop * term * term
+  (* The C function of that name called with ints; its int goes to k *)
+  | Extern of string * term list * term
   (* The first command if the int is not 0, else the second *)
   | If of term * command * command
   (* Destination primitives *)
@@ -295,6 +297,8 @@ let rec refine_cmd_types (subst: typ Ident.tbl) (cmd: command) : command =
   | Binop (op, t1, t2, t3) ->
       Binop (op, refine_term t1, refine_term t2, refine_term t3)
   | Unop (op, t1, t2) -> Unop (op, refine_term t1, refine_term t2)
+  | Extern (name, args, k) ->
+      Extern (name, List.map refine_term args, refine_term k)
   | If (t, c1, c2) ->
       If (refine_term t, refine_cmd_types subst c1, refine_cmd_types subst c2)
   | Alloc (v, d, ty, body) ->
@@ -613,6 +617,25 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
       (match unify (strip_chirality t1_ct) (Ext Int) subs'', t1_ct, t2_ct with
         Some _, Prd (Ext Int), Cns (Ext Int) -> Ok ()
       | _ -> Error (OperatorTypeMismatch { args = [t1_ct]; result = t2_ct }))
+  | Extern (_, args, k) ->
+      let rec infer_all subs = function
+          [] -> Ok ([], subs)
+        | t :: rest ->
+            let* (ct, subs) = infer_typ ctx subs t in
+            let* (cts, subs) = infer_all subs rest in
+            Ok (ct :: cts, subs)
+      in
+      let* (arg_cts, subs') = infer_all subs args in
+      let* (k_ct, subs'') = infer_typ ctx subs' k in
+      (* Int producers and a consumer of the int result *)
+      let int_producer subs ct =
+        Option.bind subs (fun subs ->
+          match ct with
+            Prd ty -> unify ty (Ext Int) subs
+          | Cns _ -> None) in
+      (match List.fold_left int_producer (Some subs'') arg_cts, k_ct with
+        Some subs3, Cns ty when unify ty (Ext Int) subs3 <> None -> Ok ()
+      | _ -> Error (OperatorTypeMismatch { args = arg_cts; result = k_ct }))
   | If (t, cmd1, cmd2) ->
       let* (t_ct, subs') = infer_typ ctx subs t in
       (match unify (strip_chirality t_ct) (Ext Int) subs' with

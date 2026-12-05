@@ -55,9 +55,9 @@ let print_header (name: string) (libs: string list) (before: string list)
   Printf.printf "%s\n\n" source
 
 (** A program through all stages: the value that the abstract machine
-    computes, or what went wrong on the way *)
+    computes and what the program wrote, or what went wrong on the way *)
 let run_stages ?(trace=false) ?(print_asm=false) (libs: string list)
-    (before: string list) (source: string) : (int, string) result =
+    (before: string list) (source: string) : (int * string, string) result =
     (* Stage 1: Parse and desugar *)
     let* program = to_melcore libs before source in
     print_endline "1. Parse + Desugar: OK";
@@ -190,20 +190,25 @@ let run_stages ?(trace=false) ?(print_asm=false) (libs: string list)
 
     Ok result
 
-let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ~name
-    ~expected (source: string) =
+(** With output, the program must also have written exactly that *)
+let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ?output
+    ~name ~expected (source: string) =
   print_header name libs before source;
   let result = run_stages ~trace ~print_asm libs before source in
 
   print_newline ();
   (match result with
-    Ok actual ->
+    Ok (actual, written) ->
       Printf.printf "Result: %d\n" actual;
-      if actual = expected then begin
-        Printf.printf "PASS ✓ (expected %d)\n" expected;
-        incr pass_count
-      end else
-        Printf.printf "FAIL ✗ (expected %d, got %d)\n" expected actual;
+      if written <> "" then Printf.printf "Output: %S\n" written;
+      if actual <> expected then
+        Printf.printf "FAIL ✗ (expected %d, got %d)\n" expected actual
+      else (match output with
+        Some wanted when wanted <> written ->
+          Printf.printf "FAIL ✗ (expected the output %S)\n" wanted
+      | _ ->
+          Printf.printf "PASS ✓ (expected %d)\n" expected;
+          incr pass_count)
 
   | Error msg -> Printf.printf "FAIL ✗: %s\n" msg);
   print_newline ()
@@ -260,7 +265,7 @@ let run_fail_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
       incr pass_count
   | Error msg ->
       Printf.printf "FAIL ✗ (expected the run to stop with \"%s\"): %s\n" expected msg
-  | Ok actual ->
+  | Ok (actual, _) ->
       Printf.printf "FAIL ✗ (result %d, expected the run to stop with \"%s\")\n"
         actual expected);
   print_newline ()

@@ -419,10 +419,24 @@ module TypeSystem(Base: BASE) = struct
     assuming := true;
     Fun.protect ~finally:(fun () -> assuming := outer) check
 
+  (* The solution that after has for an unknown and before did not have,
+    if one of them mentions one of the variables *)
+  let escapes (vars: Ident.t list) (before: subst) (after: subst) : typ option =
+    List.find_map (fun (m, _) ->
+      if Ident.contains_key m before || List.exists (Ident.equal m) vars
+      then None
+      else
+        let solution = apply_subst after (TMeta m) in
+        if List.exists (fun v -> occurs v solution) vars then Some solution
+        else None
+    ) (Ident.to_list after)
+
   (* An equation with a stuck call can be neither solved nor refuted:
-    undecided says if it may pass, and nothing is learned from it. *)
-  let rec unify_with (undecided: typ -> typ -> bool) t1 t2 sbs =
-    let unify = unify_with undecided in
+    undecided says if it may pass, and nothing is learned from it. With
+    scoped, the variable of two ∀ types is known only inside of them: no
+    unknown is solved with it. *)
+  let rec unify_with ?(scoped=false) (undecided: typ -> typ -> bool) t1 t2 sbs =
+    let unify = unify_with ~scoped undecided in
     let rec fold_zip acc = function
       | [], [] -> acc
       | x :: xs, y :: ys ->
@@ -446,10 +460,16 @@ module TypeSystem(Base: BASE) = struct
     | Arrow (a1, b1), Arrow (a2, b2) ->
         Option.bind (unify a1 a2 sbs) (unify b1 b2)
     | Forall (x1, k1, body1), Forall (x2, k2, body2) ->
-        (* Alpha-rename x2 to x1 in body2 for comparison *)
-        let renamed = Ident.add x2 (TVar x1) Ident.emptytbl in
-        let body2' = apply_fresh_subst renamed body2 in
-        Option.bind (unify k1 k2 sbs) (unify body1 body2')
+        (* Both variables stand for one new one, also where the solution of
+          an unknown mentions them *)
+        let x = Ident.mk (Ident.name x1) in
+        let inside = Ident.add x1 (TVar x) (Ident.add x2 (TVar x) sbs) in
+        Option.bind
+          (Option.bind (unify k1 k2 inside) (unify body1 body2))
+          (fun sbs' ->
+            let sbs' = Ident.remove x1 (Ident.remove x2 sbs') in
+            if scoped && escapes [x; x1; x2] sbs sbs' <> None then None
+            else Some sbs')
     | Ext e, Ext e' when e = e' -> Some sbs
     | Base pol1, Base pol2 when Base.eq_polarity pol1 pol2 -> Some sbs
     | Sgn (name1, args1), Sgn (name2, args2) when
@@ -469,6 +489,18 @@ module TypeSystem(Base: BASE) = struct
     | _ -> result
 
   let unify t1 t2 sbs = unify_with (fun _ _ -> false) t1 t2 sbs
+
+  (** Two ∀ types that are equal only if an unknown from outside is solved
+      with their variable: the variable and that solution *)
+  let escaping t1 t2 sbs : (Ident.t * typ) option =
+    match whnf (apply_subst sbs t1), whnf (apply_subst sbs t2) with
+      Forall (x1, _, body1), Forall (x2, _, body2) ->
+        let inside = Ident.add x2 (TVar x1) sbs in
+        Option.bind
+          (unify_with (fun _ _ -> false) body1 body2 inside)
+          (fun sbs' ->
+            Option.map (fun ty -> (x1, ty)) (escapes [x1; x2] sbs sbs'))
+    | _ -> None
 
   let equiv sbs t1 t2 =
     match unify t1 t2 sbs with Some _ -> true | None -> false

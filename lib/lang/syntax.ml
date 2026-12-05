@@ -27,6 +27,8 @@ type ast =
     AST_Unit
   (* n, true, false *)
   | AST_Lit of Common.External.ext_value
+  (* "text": a new string of the module Str with these bytes *)
+  | AST_String of string
   (* t + u, t == u, t && u, ...: a builtin operator on two operands *)
   | AST_Binop of Common.External.binop * ast * ast
   (* not(t) *)
@@ -68,6 +70,9 @@ type ast =
   | AST_Compose of ast * ast
   (* finalize(t) *)
   | AST_Finalize of ast
+  (* "name", as the body of let extern f(x: int): int = "name": the C
+    function of that name on the parameters *)
+  | AST_Extern of string
 
 and type_args = (string * (ast_kind option)) list
 and term_args = (string * (ast_typ option)) list
@@ -250,6 +255,7 @@ and typ_atom_to_string = function
 let rec ast_to_string (lvl: int) = function
     AST_Unit -> "()"
   | AST_Lit v -> Common.External.ext_value_to_string v
+  | AST_String s -> "\"" ^ String.escaped s ^ "\""
   | AST_Binop (op, t1, t2) ->
     "(" ^ ast_to_string lvl t1 ^ " " ^ Common.External.binop_to_string op ^ " " ^
     ast_to_string lvl t2 ^ ")"
@@ -324,9 +330,10 @@ let rec ast_to_string (lvl: int) = function
     "compose(" ^ ast_to_string lvl t ^ ")(" ^ ast_to_string lvl u ^ ")"
   | AST_Finalize t ->
     "finalize(" ^ ast_to_string lvl t ^ ")"
+  | AST_Extern symbol -> "\"" ^ symbol ^ "\""
 
 and ast_app_to_string (lvl: int) = function
-    AST_Lit _ | AST_Var _ | AST_Binop _ | AST_Unop _ | AST_App _ | AST_Ins _ | AST_Xtor _
+    AST_Lit _ | AST_String _ | AST_Var _ | AST_Binop _ | AST_Unop _ | AST_App _ | AST_Ins _ | AST_Xtor _
   | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ as t ->
       ast_to_string lvl t
   | t -> "(" ^ ast_to_string lvl t ^ ")"
