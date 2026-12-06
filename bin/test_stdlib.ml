@@ -358,7 +358,8 @@ let main: int =
       let w = Str.part(v)(1)(3) in
       let _ = Io.show(w) in
       let _ = Io.print(Str.copy(w)) in
-      total(v)(0)(0) + Str.size(w) * 1000) with
+      total(v)(0)(0) + Str.size(w) * 1000)
+  with
   { mk_tuple(n)(s) => let _ = Str.free(s) in n
   }
     |};
@@ -771,11 +772,6 @@ let main: int =
     {|
 open Stdlib
 
-module Int = struct
-  type t = int
-  let less(x: int)(y: int): bool = x < y
-end
-
 module IntSet = Set(Int)
 
 let filled(s: IntSet.t)(i: int): IntSet.t =
@@ -831,26 +827,17 @@ data point: type where
 module Point = struct
   type t = point
   let less(p: point)(q: point): bool =
-    match p with
-    { pt(a)(b) =>
-        match q with
-        { pt(c)(d) => if(a == c) then b < d else a < c
-        }
-    }
-end
-
-module Number = struct
-  type t = float
-  let less(x: float)(y: float): bool = x < y
+    let pt(a)(b) = p in
+    let pt(c)(d) = q in
+    if(a == c) then b < d else a < c
 end
 
 module Points = Set(Point)
-module Numbers = Set(Number)
+module Numbers = Set(Float)
 
 let weigh(p: point)(acc: int): int =
-  match p with
-  { pt(a)(b) => acc * 100 + a * 10 + b
-  }
+  let pt(a)(b) = p in
+  acc * 100 + a * 10 + b
 
 let main: int =
   let s = Points.make() in
@@ -865,7 +852,9 @@ let main: int =
   let _ = Points.free(s) in
   let t = Numbers.add(Numbers.add(Numbers.add(Numbers.make())(2.5))(0.5))(2.5) in
   let m = Numbers.size(&t) in
-  let total = Numbers.fold{float}(fun(x: float)(acc: float) => x + acc * 10.0)(0.0)(&t) in
+  let total = Numbers.fold{float}(
+    fun(x: float)(acc: float) => x + acc * 10.0
+  )(0.0)(&t) in
   let _ = Numbers.free(t) in
   w * 100000 + n * 10000 + m * 1000 + Float.to_int(total * 10.0)
     |};
@@ -879,18 +868,8 @@ let main: int =
     {|
 open Stdlib
 
-module Int = struct
-  type t = int
-  let less(x: int)(y: int): bool = x < y
-end
-
-module Number = struct
-  type t = float
-  let less(x: float)(y: float): bool = x < y
-end
-
 module IntDict = Dict(Int)
-module Prices = Dict(Number)
+module Prices = Dict(Float)
 
 let ones(n: int): list(int) =
   if(n == 0) then List.nil{int} else List.cons{int}(1)(ones(n - 1))
@@ -948,6 +927,151 @@ end
 module Texts = Set(Text)
 
 let main: int = 1
+    |};
+
+  (* Test 44: Float.parse: each string that is its float sets one bit *)
+  run_test ~libs
+    ~name: "Float.parse: digits, a sign, and . or , as the marker"
+    ~expected: 2047
+    {|
+open Stdlib
+
+let is(s: string)(x: float)(bit: int): int =
+  let o = Float.parse(&s) in
+  let _ = Str.free(s) in
+  match o with
+  { Option.none => 0
+  ; Option.some(y) => if(y == x) then bit else 0
+  }
+
+let main: int =
+  is("12")(12.0)(1)
+  + is("12.5")(12.5)(2)
+  + is("12,5")(12.5)(4)
+  + is("-3,25")(0.0 - 3.25)(8)
+  + is(".5")(0.5)(16)
+  + is("5.")(5.0)(32)
+  + is("0.1")(0.1)(64)
+  + is("3.14159")(3.14159)(128)
+  + is("123456789.125")(123456789.125)(256)
+  + is("-0")(0.0)(512)
+  + is("007,250")(7.25)(1024)
+    |};
+
+  (* Test 45: Float.parse: each string that is no float sets one bit: / and
+    : are the bytes before 0 and after 9. One bit is the sign of -0.0 *)
+  run_test ~libs
+    ~name: "Float.parse: none for what is not a float"
+    ~expected: 32767
+    {|
+open Stdlib
+
+let no(s: string)(bit: int): int =
+  let o = Float.parse(&s) in
+  let _ = Str.free(s) in
+  match o with
+  { Option.none => bit
+  ; Option.some(y) => 0
+  }
+
+let negative_zero(s: string)(bit: int): int =
+  let o = Float.parse(&s) in
+  let _ = Str.free(s) in
+  match o with
+  { Option.none => 0
+  ; Option.some(y) => if(Unsafe.bits_of_float(y) < 0) then bit else 0
+  }
+
+let main: int =
+  no("")(1)
+  + no("-")(2)
+  + no(".")(4)
+  + no("1.2.3")(8)
+  + no("1,2.3")(16)
+  + no("12a")(32)
+  + no(" 12")(64)
+  + no("1e5")(128)
+  + no("+1")(256)
+  + no("--1")(512)
+  + no("1-")(1024)
+  + no("-,")(2048)
+  + negative_zero("-0.0")(4096)
+  + no("1/2")(8192)
+  + no("1:2")(16384)
+    |};
+
+  (* Test 46: Int.parse: each string that is its int sets one bit. The
+    largest and the smallest int, and two next to where the room ends *)
+  run_test ~libs
+    ~name: "Int.parse: digits and a sign"
+    ~expected: 1023
+    {|
+open Stdlib
+
+let is(s: string)(x: int)(bit: int): int =
+  let o = Int.parse(&s) in
+  let _ = Str.free(s) in
+  match o with
+  { Option.none => 0
+  ; Option.some(y) => if(y == x) then bit else 0
+  }
+
+let main: int =
+  let tenth = 922337203685477580 in
+  is("12")(12)(1)
+  + is("-7")(0 - 7)(2)
+  + is("0")(0)(4)
+  + is("-0")(0)(8)
+  + is("007")(7)(16)
+  + is("9223372036854775807")(tenth * 10 + 7)(32)
+  + is("-9223372036854775808")(0 - tenth * 10 - 8)(64)
+  + is("1234567890123")(1234567890123)(128)
+  + is("-922337203685477581")(0 - tenth - 1)(256)
+  + is("9223372036854775799")((tenth - 1) * 10 + 9)(512)
+    |};
+
+  (* Test 47: Str.cmp: each pair that compares as it should sets one bit.
+    A beginning of a string, 0 bytes inside, a byte above 127, and a first
+    byte against a later one. The machine's memcmp gives a C int, and it
+    stops at a byte outside of a string: the 20 against none. *)
+  run_test ~libs
+    ~name: "Str.cmp: -1, 0 or 1, and both strings back"
+    ~expected: 16383
+    {|
+open Stdlib
+
+let is(a: string)(b: string)(want: int)(bit: int): int =
+  let (c, both) = Str.cmp(a)(b) in
+  let (a, b) = both in
+  let _ = Str.free(a) in
+  let _ = Str.free(b) in
+  if(c == want) then bit else 0
+
+--- The two strings come back as they went in
+let kept(bit: int): int =
+  let (c, both) = Str.cmp("abc")("abd") in
+  let (a, b) = both in
+  let x = Str.get(&a)(2) in
+  let y = Str.get(&b)(2) in
+  let _ = Str.free(a) in
+  let _ = Str.free(b) in
+  if(c == 0 - 1 && x == 99 && y == 100) then bit else 0
+
+let main: int =
+  is("abc")("abd")(0 - 1)(1)
+  + is("abd")("abc")(1)(2)
+  + is("abc")("abc")(0)(4)
+  + is("ab")("abc")(0 - 1)(8)
+  + is("abc")("ab")(1)(16)
+  + is("")("")(0)(32)
+  + is("")("a")(0 - 1)(64)
+  + is("a\0b")("a\0c")(0 - 1)(128)
+  + is("a\0")("a")(1)(256)
+  + is(Str.make(1)(200))(Str.make(1)(100))(1)(512)
+  + is("ba")("ab")(1)(1024)
+  + is("b")("abc")(1)(2048)
+  + kept(4096)
+  + is(Str.make(20)(0))("")(1)(8192)
     |};
 
   print_summary ()

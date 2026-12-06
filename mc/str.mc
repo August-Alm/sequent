@@ -18,6 +18,9 @@ module Str: sig
   --- The low byte of v
   let set(s: t)(i: int)(v: int): t
   let free(s: t): unit
+  --- -1 if s1 is before s2 byte by byte, as a beginning of it is, 1 if it
+  --- is after it, and 0 if they are the same
+  let cmp(s1: t)(s2: t): Tuple.tuple(int)(Tuple.tuple(t)(t))
   --- What f makes of a view of all bytes
   let borrow(s: t)(f: view -> int): Tuple.tuple(int)(t)
 
@@ -72,6 +75,25 @@ end = struct
   let free(s: t): unit =
     let _ = Unsafe.release(s) in
     ()
+
+  let extern memcmp(a: int)(b: int)(n: int): int = "memcmp"
+
+  --- -1, 0 or 1 for an int of C: what is above its 32 bits is not read
+  let sign(r: int): int =
+    let w = r % 4294967296 in
+    if(w == 0) then 0
+    else if(2147483647 < w || (0 - 2147483649 < w && w < 0)) then 0 - 1
+    else 1
+
+  let cmp(s1: t)(s2: t): Tuple.tuple(int)(Tuple.tuple(t)(t)) =
+    let n1 = Unsafe.peek(s1) in
+    let n2 = Unsafe.peek(s2) in
+    let c = sign(memcmp(s1 + 8)(s2 + 8)(if(n1 < n2) then n1 else n2)) in
+    let c =
+      if(c == 0 && n1 < n2) then 0 - 1
+      else if(c == 0 && n2 < n1) then 1
+      else c in
+    Tuple.mk_tuple{int}{Tuple.tuple(t)(t)}(c)(Tuple.mk_tuple{t}{t}(s1)(s2))
 
   --- The view of all bytes, with which a borrow begins
   let first_view(s: int): int =

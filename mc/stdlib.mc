@@ -6,9 +6,10 @@ module Stdlib = struct
   include Pair
   include List
   include Vec
-  include Float
   include Array
   include Str
+  include Int
+  include Float
   include Io
   include Set
   include Dict

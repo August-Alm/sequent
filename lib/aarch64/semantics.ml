@@ -270,11 +270,22 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
       List.iteri (fun i byte -> write_byte rt (target + i) byte)
         (List.init bytes (fun i -> read_byte rt (source + i)));
       Int64.of_int target
+  (* An int of C: the upper half of the register is not its sign *)
+  | [left; right; bytes], [] when name = "memcmp" ->
+      if bytes < 0 then failwith "memcmp of a negative number of bytes";
+      let rec differ i =
+        if i = bytes then 0
+        else
+          let d = read_byte rt (left + i) - read_byte rt (right + i) in
+          if d <> 0 then d else differ (i + 1)
+      in
+      Int64.of_int (differ 0 land 0xFFFFFFFF)
   | [], [x] when List.mem_assoc name math -> bits ((List.assoc name math) x)
   | [], [x; y] when name = "pow" -> bits (x ** y)
   | _ when List.mem name
       ([Runtime.alloc; Runtime.free; Runtime.abort; "write"; "pow";
-        "fopen"; "fwrite"; "fread"; "ftell"; "fseek"; "fclose"; "memmove"]
+        "fopen"; "fwrite"; "fread"; "ftell"; "fseek"; "fclose"; "memmove";
+        "memcmp"]
        @ List.map fst math) ->
       failwith (Printf.sprintf "%s called with %d ints and %d floats" name
         (List.length ints) (List.length floats))
