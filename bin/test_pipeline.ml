@@ -3360,4 +3360,179 @@ let main: int =
   k
     |};
 
+  (* Test 138: The operators on two floats, and a float as an int *)
+  run_test
+    ~name: "Floats: arithmetic and comparison"
+    ~expected: 71
+    {|
+let half(x: float): float = x / 2.0
+
+let main: int =
+  let a = 1.5 + 2.25 in
+  let b = half(a * 4.0) in
+  let c = if(b < 8.0) then b - 0.5 else 0.0 in
+  let n = Unsafe.to_int(c * 10.0) in
+  if(c == 7.0) then n + 1 else 0
+    |};
+
+  (* Test 139: With a NaN, == and < are false, where an if decides on them
+    and where they are values. The digits of special are 1 where the line
+    holds: all but the first three and the last one. *)
+  run_test
+    ~name: "Floats: NaN, infinity, negative zero, conversions and bits"
+    ~expected: 11111110130200
+    {|
+let neg(x: float): float = 0.0 - x
+
+let flag(b: bool): int = if(b) then 1 else 0
+
+let first(nan: float)(inf: float): int =
+  flag(nan == nan) * 10000 + flag(nan < 1.0) * 1000 + flag(1.0 < nan) * 100
+  + flag(1.0e300 < inf) * 10 + flag(neg(inf) < neg(1.0e300))
+
+let second(u: unit): int =
+  flag(Unsafe.to_int(neg(2.75)) == 0 - 2) * 100000
+  + flag(Unsafe.bits_of_float(1.0) == 4607182418800017408) * 10000
+  + flag(Unsafe.float_of_bits(4611686018427387904) == 2.0) * 1000
+  + flag(Unsafe.to_float(0 - 3) == neg(3.0)) * 100
+  + flag(0.0 * neg(1.0) == 0.0) * 10
+  + flag(Unsafe.bits_of_float(0.0 * neg(1.0)) == 0)
+
+let pick(x: float)(y: float): int =
+  let less = x < y in
+  let equal = x == y in
+  (if(x < y) then 100000 else 0) + (if(x == y) then 0 else 10000)
+  + (if(less || equal) then 100 else 0)
+
+let main: int =
+  let zero = 0.0 in
+  let nan = zero / zero in
+  let special = first(nan)(1.0 / zero) * 1000000 + second(()) in
+  let picks = pick(nan)(1.0) + pick(1.0)(2.0) + pick(2.0)(2.0) + pick(1.0)(nan) in
+  special * 1000000 + picks
+    |};
+
+  (* Test 140: Nothing turns an int into a float by itself *)
+  run_reject_test
+    ~name: "Reject: a float plus an int"
+    ~expected: "float ≠ int"
+    {|
+let main: int = Unsafe.to_int(1.5 + 1)
+    |};
+
+  (* Test 141: Not every operator on ints is one on floats *)
+  run_reject_test
+    ~name: "Reject: the remainder of floats"
+    ~expected: "int ≠ float"
+    {|
+let main: int = Unsafe.to_int(1.5 % 2.0)
+    |};
+
+  (* Test 142: A float through the steps of a loop: the sum of 1/i^2 up to
+    1000, which is pi^2/6 less about 1/1000, and Newton's iteration for the
+    square root of 2 *)
+  run_test
+    ~name: "Floats: loops"
+    ~expected: 141585749
+    {|
+let basel(i: int)(n: int)(acc: float): float =
+  if(n < i) then acc
+  else
+    let x = Unsafe.to_float(i) in
+    basel(i + 1)(n)(acc + 1.0 / (x * x))
+
+let abs(x: float): float = if(x < 0.0) then 0.0 - x else x
+
+let newton(a: float)(x: float)(steps: int): float =
+  let next = (x + a / x) / 2.0 in
+  if(abs(next - x) < 1.0e-12) then next
+  else if(steps == 0) then 0.0
+  else newton(a)(next)(steps - 1)
+
+let main: int =
+  Unsafe.to_int(basel(1)(1000)(0.0) * 100000.0)
+  + Unsafe.to_int(newton(2.0)(1.0)(50) * 100000000.0)
+    |};
+
+  (* Test 143: Floats as the fields of data, captured by a closure in more
+    than one block, between ints as arguments, and at a type variable *)
+  run_test
+    ~name: "Floats: data, closures and arguments"
+    ~expected: 109500
+    {|
+data shape: type where
+  { circle: float -> shape
+  ; rect: float -> float -> shape
+  }
+
+let area(s: shape): float =
+  match s with
+    { circle(r) => r * r * 3.0
+    ; rect(w)(h) => w * h
+    }
+
+let mix(a: int)(x: float)(b: int)(y: float)(c: int): float =
+  Unsafe.to_float(a) * x + Unsafe.to_float(b) * y + Unsafe.to_float(c)
+
+let capture(a: float)(b: float)(c: float)(d: float)(e: float): float -> float =
+  fun x => ((((a * x + b) * x + c) * x + d) * x + e)
+
+let twice{a}(f: a -> a)(x: a): a = f(f(x))
+
+let main: int =
+  let m = mix(2)(1.5)(3)(0.5)(1) in
+  let p = capture(1.0)(2.0)(3.0)(4.0)(5.0) in
+  let partial = mix(1)(m * 2.0)(1) in
+  let quarter = twice{float}(fun x => x / 2.0)(m * 2.0) in
+  Unsafe.to_int((p(2.0) + m * 2.0 + quarter + area(circle(2.0))
+    + area(rect(1.5)(4.0)) + partial(quarter)(7)) * 1000.0)
+    |};
+
+  (* Test 144: C functions that take and return floats. The floats in use
+    stay what they are across the calls. *)
+  run_test
+    ~name: "Extern: floats"
+    ~expected: 24157
+    {|
+let extern sqrt(x: float): float = "sqrt"
+let extern pow(x: float)(y: float): float = "pow"
+let extern exp(x: float): float = "exp"
+let extern log(x: float): float = "log"
+let extern sin(x: float): float = "sin"
+let extern cos(x: float): float = "cos"
+
+let main: int =
+  let a = sqrt(2.0) in
+  let b = pow(a)(4.0) in
+  let c = log(exp(3.0)) in
+  let s = sin(1.0) in
+  let d = s * s + cos(1.0) * cos(1.0) in
+  Unsafe.to_int((a + b + c + d) * 1000.0) + Unsafe.to_int(pow(a)(2.0) * 7000.0 + 0.5) + 743
+    |};
+
+  (* Test 145: A float as what an alloc is filled with, and at two
+    addresses of the runtime: taken in the other order, after the float
+    registers held something else *)
+  run_test
+    ~name: "Floats: alloc and fill, take and put"
+    ~expected: 19550
+    {|
+let boxed(x: float): float =
+  let init = alloc{float}() in
+  let r = update init with { (d) => fill(d)(x * 2.0) } in
+  finalize(r)
+
+let cell(x: float)(y: float): float =
+  let p = Unsafe.words(4) in
+  let _ = Unsafe.put(p)(x * 2.0) in
+  let _ = Unsafe.put(Unsafe.slot(p)(1))(y + 0.25) in
+  let z = (x + 1.0) * (y + 2.0) in
+  let b = Unsafe.take{float}(Unsafe.slot(p)(1)) in
+  let a = Unsafe.take{float}(p) in
+  let _ = Unsafe.release(p) in
+  a - b + z
+
+let main: int = Unsafe.to_int((boxed(12.0) + cell(24.25)(3.0)) * 100.0)
+    |};
+
   print_summary ()

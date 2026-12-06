@@ -240,9 +240,10 @@ module Target = struct
     | CutNewForall of Ident.t * CTy.typ * CTy.typ * command * Ident.t
     (* Primitives *)
     | LetInt of int64 * Ident.t * command
-    | LetNewInt of Ident.t * Ident.t * command * command  (* new k = { v => branch }; cont - int continuation *)
+    (* new k = { v => branch }; cont - a continuation for an int or a float *)
+    | LetNewInt of Common.External.ext_type * Ident.t * Ident.t * command * command
     | LetNewDest of Ident.t * Ident.t * CTy.typ * command * command  (* new k = { v => branch }; cont - dest continuation *)
-    | CutInt of Ident.t * Ident.t
+    | CutInt of Common.External.ext_type * Ident.t * Ident.t
     | CutDest of Ident.t * Ident.t * CTy.typ  (* producer dest, consumer dest, dest type *)
     (* Administrative cuts at type variables (should be eliminated by monomorphization) *)
     | CutTyped of Ident.t * Ident.t * Ident.t  (* tvar, producer, consumer *)
@@ -251,7 +252,7 @@ module Target = struct
     | AdministrativeDest of Ident.t * command * Ident.t * command  (* x, s1, a, s2 for ⟨µα.s1 | µ~x.s2⟩_dest(T) *)
     | Binop of Common.External.binop * Ident.t * Ident.t * Ident.t * command
     | Unop of Common.External.unop * Ident.t * Ident.t * command
-    | Extern of string * Ident.t list * Ident.t * command
+    | Extern of Common.External.c_function * Ident.t list * Ident.t * command
     | If of Ident.t * command * command
     | Call of Path.t * CTy.typ list * Ident.t list
     (* Destination primitives *)
@@ -299,13 +300,13 @@ module Target = struct
         CutNewForall (a', k, body_ty, rename (Sub.add a a' h) body, Sub.apply h v)
     | LetInt (n, x, cont) ->
         let x' = Ident.fresh () in LetInt (n, x', rename (Sub.add x x' h) cont)
-    | LetNewInt (k, v, branch, cont) ->
+    | LetNewInt (t, k, v, branch, cont) ->
         let k' = Ident.fresh () in let v' = Ident.fresh () in
-        LetNewInt (k', v', rename (Sub.add v v' (Sub.add k k' h)) branch, rename (Sub.add k k' h) cont)
+        LetNewInt (t, k', v', rename (Sub.add v v' (Sub.add k k' h)) branch, rename (Sub.add k k' h) cont)
     | LetNewDest (k, v, ty, branch, cont) ->
         let k' = Ident.fresh () in let v' = Ident.fresh () in
         LetNewDest (k', v', ty, rename (Sub.add v v' (Sub.add k k' h)) branch, rename (Sub.add k k' h) cont)
-    | CutInt (x, a) -> CutInt (Sub.apply h x, Sub.apply h a)
+    | CutInt (t, x, a) -> CutInt (t, Sub.apply h x, Sub.apply h a)
     | CutDest (x, a, ty) -> CutDest (Sub.apply h x, Sub.apply h a, ty)
     | CutTyped (tvar, x, a) -> CutTyped (tvar, Sub.apply h x, Sub.apply h a)
     | AdministrativeTyped (tvar, x, s1, a, s2) ->
@@ -365,6 +366,13 @@ module Transform = struct
 
   let fresh_params (ps: 'a list) : Ident.t list =
     List.map (fun _ -> Ident.fresh ()) ps
+
+  (* The type of what an operator gives *)
+  let binop_result (op: Common.External.binop) : Common.External.ext_type =
+    let (_, _, result) = Common.External.binop_words op in result
+
+  let unop_result (op: Common.External.unop) : Common.External.ext_type =
+    snd (Common.External.unop_words op)
 
   let rec transform_branch (ctx: focus_ctx) ((xtor, ty_vars, tm_vars, body): CTm.branch) (h: Sub.t) 
       : Target.branch =
@@ -433,12 +441,12 @@ module Transform = struct
             Target.LetMatch (dec, branches, x', transform_command ctx s (Sub.add x x' h))
         | None ->
             (match ty with
-              CTy.Ext _ ->
-                (* Primitive type (int): create a continuation to capture the result.
+              CTy.Ext t ->
+                (* Primitive type (int, float): create a continuation to capture the result.
                   We create LetNewInt to make a new continuation that calls k when a value arrives. *)
                 let cont_var = Ident.fresh () in
                 let result_var = Ident.fresh () in
-                Target.LetNewInt (cont_var, result_var,
+                Target.LetNewInt (t, cont_var, result_var,
                   k Sub.empty result_var,  (* when result arrives, call k *)
                   transform_command ctx s (Sub.add x cont_var h))  (* pass cont_var as the continuation *)
             | CTy.TVar tvar ->
@@ -569,20 +577,22 @@ module Transform = struct
           bind_term ctx n (Sub.compose h i) (fun j n' ->
             bind_term ctx cns (Sub.compose (Sub.compose h i) j) (fun _l k' ->
               let r = Ident.fresh () in
-              Target.Binop (op, m', Sub.apply j n', r, Target.CutInt (r, k')))))
+              Target.Binop (op, m', Sub.apply j n', r,
+                Target.CutInt (binop_result op, r, k')))))
 
     | CTm.Unop (op, m, cns) ->
         bind_term ctx m h (fun i m' ->
           bind_term ctx cns (Sub.compose h i) (fun j k' ->
             let r = Ident.fresh () in
-            Target.Unop (op, Sub.apply j m', r, Target.CutInt (r, k'))))
+            Target.Unop (op, Sub.apply j m', r,
+              Target.CutInt (unop_result op, r, k'))))
 
-    | CTm.Extern (name, args, cns) ->
+    | CTm.Extern (f, args, cns) ->
         bind_terms ctx args h (fun i vs ->
           bind_term ctx cns (Sub.compose h i) (fun j k' ->
             let r = Ident.fresh () in
-            Target.Extern (name, List.map (Sub.apply j) vs, r,
-              Target.CutInt (r, k'))))
+            Target.Extern (f, List.map (Sub.apply j) vs, r,
+              Target.CutInt (f.result, r, k'))))
 
     | CTm.If (cond, s1, s2) ->
         bind_term ctx cond h (fun _i v ->
@@ -621,20 +631,22 @@ module Transform = struct
           bind_term ctx n (Sub.compose h i) (fun j n' ->
             bind_term ctx k (Sub.compose (Sub.compose h i) j) (fun _l k' ->
               let r = Ident.fresh () in
-              Target.Binop (op, m', Sub.apply j n', r, Target.CutInt (r, k')))))
+              Target.Binop (op, m', Sub.apply j n', r,
+                Target.CutInt (binop_result op, r, k')))))
 
     | CTm.Unop (op, m, k) ->
         bind_term ctx m h (fun i m' ->
           bind_term ctx k (Sub.compose h i) (fun j k' ->
             let r = Ident.fresh () in
-            Target.Unop (op, Sub.apply j m', r, Target.CutInt (r, k'))))
+            Target.Unop (op, Sub.apply j m', r,
+              Target.CutInt (unop_result op, r, k'))))
 
-    | CTm.Extern (name, args, k) ->
+    | CTm.Extern (f, args, k) ->
         bind_terms ctx args h (fun i vs ->
           bind_term ctx k (Sub.compose h i) (fun j k' ->
             let r = Ident.fresh () in
-            Target.Extern (name, List.map (Sub.apply j) vs, r,
-              Target.CutInt (r, k'))))
+            Target.Extern (f, List.map (Sub.apply j) vs, r,
+              Target.CutInt (f.result, r, k'))))
 
     | CTm.If (cond, s1, s2) ->
         bind_term ctx cond h (fun _i v ->
@@ -686,7 +698,7 @@ module Transform = struct
         | None ->
             (match ty with
               CTy.TVar tvar -> Target.CutTyped (tvar, Sub.apply h x, Sub.apply h y)
-            | CTy.Ext _ -> Target.CutInt (Sub.apply h x, Sub.apply h y)
+            | CTy.Ext t -> Target.CutInt (t, Sub.apply h x, Sub.apply h y)
             | _ -> failwith "Var/Var cut at unexpected non-declared, non-tvar, non-ext type"))
 
     (* CutPos (Variable x) (Match bs) *)
@@ -769,13 +781,13 @@ module Transform = struct
                 let s' = transform_command ctx s (Sub.add x x' h) in
                 let r' = transform_command ctx r (Sub.add a a' h) in
                 Target.AdministrativeTyped (tvar, x', s', a', r')
-            | CTy.Ext Int ->
-                (* External Int type - for ⟨μ+x.s | μ-a.r⟩ at Int, we need to 
-                  create an int continuation. Use LetNewInt to handle this.
-                  LetNewInt(k, v, branch, cont) represents:
+            | CTy.Ext t ->
+                (* External type - for ⟨μ+x.s | μ-a.r⟩ at int or float, we need to 
+                  create a continuation. Use LetNewInt to handle this.
+                  LetNewInt(t, k, v, branch, cont) represents:
                     new k = { v => branch }; cont
-                  where k is an int continuation (Cns Int) and v is the 
-                  value received (Prd Int).
+                  where k is a continuation (Cns t) and v is the 
+                  value received (Prd t).
                   
                   For ⟨μ+x.s | μ-a.r⟩:
                   - x is the continuation (Cns Int in Core)
@@ -788,7 +800,7 @@ module Transform = struct
                 let a' = Ident.fresh () in
                 let s' = transform_command ctx s (Sub.add x x' h) in
                 let r' = transform_command ctx r (Sub.add a a' h) in
-                Target.LetNewInt (x', a', r', s')
+                Target.LetNewInt (t, x', a', r', s')
             | CTy.Dest _ as dest_ty ->
                 (* Destination type - for ⟨μ+x.s | μ-a.r⟩ at dest(T), we need to 
                   create a dest continuation. Use LetNewDest to handle this.
@@ -836,11 +848,11 @@ module Transform = struct
           let z = Ident.fresh () in
           Target.LetDtor (dec, c, vs, z, transform_command ctx s (Sub.add x z (Sub.compose h i))))
 
-    (* Cut at Ext type (Int) *)
-    | CTm.Cut (CTy.Ext _, lhs, rhs) ->
+    (* Cut at Ext type (int, float) *)
+    | CTm.Cut (CTy.Ext t, lhs, rhs) ->
         bind_term ctx lhs h (fun i lhs_v ->
           bind_term ctx rhs (Sub.compose h i) (fun _j rhs_v ->
-            Target.CutInt (lhs_v, rhs_v)))
+            Target.CutInt (t, lhs_v, rhs_v)))
 
     (* Cut at Forall type - special handling *)
     | CTm.Cut (CTy.Forall (a, k_ty, body_ty), lhs, rhs) ->
@@ -932,8 +944,8 @@ module Collapse = struct
     | Target.CutInstantiate _ -> failwith "Unexpected CutInstantiate -- not monomorphic"
     | Target.CutNewForall _ -> failwith "Unexpected CutNewForall -- not monomorphic"
     | Target.LetInt (n, x, cont) -> FTm.Lit (n, x, collapse_command ctx parity cont)
-    | Target.LetNewInt (k, v, branch, cont) -> 
-        FTm.NewInt (k, v, collapse_command ctx parity branch, collapse_command ctx parity cont)
+    | Target.LetNewInt (t, k, v, branch, cont) -> 
+        FTm.NewInt (t, k, v, collapse_command ctx parity branch, collapse_command ctx parity cont)
     | Target.LetNewDest (cont_var, result_var, dest_ty, branch, body) ->
         (* For dest types: we try to inline the continuation.
            The body may end with CutDest(value, cont_var).
@@ -956,8 +968,8 @@ module Collapse = struct
               Target.LetComatch (dec, List.map inline_branch branches, a, inline_cut_dest cont)
           | Target.LetInt (n, x, cont) ->
               Target.LetInt (n, x, inline_cut_dest cont)
-          | Target.LetNewInt (k, v, br, cont) ->
-              Target.LetNewInt (k, v, inline_cut_dest br, inline_cut_dest cont)
+          | Target.LetNewInt (t, k, v, br, cont) ->
+              Target.LetNewInt (t, k, v, inline_cut_dest br, inline_cut_dest cont)
           | Target.LetNewDest (k, v, ty, br, cont) ->
               Target.LetNewDest (k, v, ty, inline_cut_dest br, inline_cut_dest cont)
           | Target.Binop (op, x, y, r, cont) ->
@@ -994,7 +1006,7 @@ module Collapse = struct
           FTm.NewDest (cont_var, result_var, focus_type inner_ty,
             collapse_command ctx parity branch,
             collapse_command ctx parity body')
-    | Target.CutInt (x, k) -> FTm.Axiom (Int, x, k)
+    | Target.CutInt (t, x, k) -> FTm.Axiom (t, x, k)
     | Target.CutDest (x, k, ty) ->
         (* Dest cut between two variables - pass dest x to dest consumer k 
            ty is the full dest type (Dest inner_ty), we extract inner_ty for AxiomDest *)

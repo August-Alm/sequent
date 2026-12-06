@@ -124,6 +124,7 @@ and checked_command =
     - remaining_ctx: vars continuing to cont with k prepended *)
   | CNewInt of
       { ctx: ctx
+      ; ty: ext_type                   (* what the continuation takes *)
       ; k: var
       ; param: var
       ; captured_ctx: ctx              (* vars captured by closure *)
@@ -165,10 +166,10 @@ and checked_command =
   (* f(x, ..) { v => body } *)
   | CExtern of
       { ctx: ctx
-      ; name: string
+      ; f: c_function
       ; args: var list
       ; v: var
-      ; body: checked_command          (* in (v, Prd Int)::ctx *)
+      ; body: checked_command          (* in (v, Prd result)::ctx *)
       }
   (* if(test) { then; else } *)
   | CIf of
@@ -413,7 +414,7 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let new_ctx = (v, Prd (Ext Int)) :: ctx in
       CLit { ctx; n; v; body = check_cmd defs new_ctx body }
 
-  | NewInt { k; v = param; captured_ctx; remaining_ctx; branch; cont } ->
+  | NewInt { ty; k; v = param; captured_ctx; remaining_ctx; branch; cont } ->
       (* MOVE SEMANTICS:
         - captured_ctx: vars stored in closure, used by branch
         - remaining_ctx: vars continuing to cont with k prepended
@@ -426,11 +427,12 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
       let remaining_typed_ctx = List.map (fun r ->
         (r, lookup_ctx_exn ctx r)
       ) remaining_ctx in
-      let k_ctx = (k, cns (Ext Int)) :: remaining_typed_ctx in
+      let k_ctx = (k, cns (Ext ty)) :: remaining_typed_ctx in
       (* Branch: param at TAIL (like args in CNew methods), captured at HEAD *)
-      let param_ctx = captured_typed_ctx @ [(param, Prd (Ext Int))] in
+      let param_ctx = captured_typed_ctx @ [(param, Prd (Ext ty))] in
       CNewInt
         { ctx
+        ; ty
         ; k
         ; param
         ; captured_ctx = captured_typed_ctx
@@ -462,16 +464,17 @@ let rec check_cmd (defs: definition Path.tbl) (ctx: ctx) (cmd: command)
         }
 
   | Binop (op, x, y, v, body) ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
+      let (_, _, result) = binop_words op in
+      let new_ctx = (v, Prd (Ext result)) :: ctx in
       CBinop { ctx; op; x; y; v; body = check_cmd defs new_ctx body }
 
   | Unop (op, x, v, body) ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
+      let new_ctx = (v, Prd (Ext (snd (unop_words op)))) :: ctx in
       CUnop { ctx; op; x; v; body = check_cmd defs new_ctx body }
 
-  | Extern (name, args, v, body) ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      CExtern { ctx; name; args; v; body = check_cmd defs new_ctx body }
+  | Extern (f, args, v, body) ->
+      let new_ctx = (v, Prd (Ext f.result)) :: ctx in
+      CExtern { ctx; f; args; v; body = check_cmd defs new_ctx body }
 
   | If (test, then_cmd, else_cmd) ->
       CIf

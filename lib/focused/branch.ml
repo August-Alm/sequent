@@ -33,7 +33,7 @@ let inside (f: command -> command) (cmd: command) : command =
   | New (k, dec, branches, cont) ->
       New (k, dec, List.map branch branches, f cont)
   | Lit (n, v, body) -> Lit (n, v, f body)
-  | NewInt (k, v, branch, cont) -> NewInt (k, v, f branch, f cont)
+  | NewInt (t, k, v, branch, cont) -> NewInt (t, k, v, f branch, f cont)
   | NewDest (k, d, ty, branch, cont) -> NewDest (k, d, ty, f branch, f cont)
   | Binop (op, x, y, r, body) -> Binop (op, x, y, r, f body)
   | Unop (op, x, r, body) -> Unop (op, x, r, f body)
@@ -50,8 +50,8 @@ let unused (v: var) (cmds: command list) : bool =
   List.for_all (fun cmd -> Reduce.count_uses v cmd = 0) cmds
 
 let commutes : binop -> bool = function
-    Add | Mul | Eq | And | Or -> true
-  | Sub | Div | Rem | Lt | Poke | Poke8 | Slot -> false
+    Add | Mul | Eq | And | Or | FAdd | FMul | FEq -> true
+  | Sub | Div | Rem | Lt | Poke | Poke8 | Slot | FSub | FDiv | FLt -> false
 
 (* From the inside out, so that the if of one rule is the result of another *)
 let rec fuse (cmd: command) : command =
@@ -63,9 +63,10 @@ let rec fuse (cmd: command) : command =
       when commutes op && Ident.equal v x && not (Ident.equal v y)
            && unused v [body] ->
       Binop (op, y, Literal n, r, body)
-  | Binop ((Eq | Lt) as op, x, y, v, If (Nonzero w, s1, s2))
+  | Binop ((Eq | Lt | FEq | FLt) as op, x, y, v, If (Nonzero w, s1, s2))
       when Ident.equal v w && unused v [s1; s2] ->
-      let relation = if op = Eq then Equal else Less in
+      let relation = match op with
+          Eq -> Equal | Lt -> Less | FEq -> FloatEqual | _ -> FloatLess in
       If (Compare (relation, x, y), s1, s2)
   | Unop (Not, x, v, If (Nonzero w, s1, s2))
       when Ident.equal v w && unused v [s1; s2] ->

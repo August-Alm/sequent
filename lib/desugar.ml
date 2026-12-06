@@ -267,6 +267,7 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
       (match x with
         "int" -> MT.Ext Int
       | "bool" -> MT.Ext Bool
+      | "float" -> MT.Ext Float
       | "unit" -> MT.unit_sgn
       | _ ->
           (* Check if it's a type alias *)
@@ -615,6 +616,10 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
   | "Unsafe.poke" -> binop Common.External.Poke
   | "Unsafe.poke8" -> binop Common.External.Poke8
   | "Unsafe.slot" -> binop Common.External.Slot
+  | "Unsafe.to_float" -> unop Common.External.ToFloat
+  | "Unsafe.to_int" -> unop Common.External.ToInt
+  | "Unsafe.float_of_bits" -> unop Common.External.OfBits
+  | "Unsafe.bits_of_float" -> unop Common.External.Bits
   | "Unsafe.take" ->
       call ~ty_params:1 1 (fun args ->
         Trm.Take (Option.map typ (List.nth_opt ty_args 0), List.hd args))
@@ -628,12 +633,14 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
       then failwith ("Unknown operator: " ^ name)
       else None
 
-(* The body of let extern f(x: int)..: int = "name": the C function of that
-  name on the parameters. As with the operators of Unsafe, nothing checks
-  that the function takes and returns that. A parameter () passes nothing. *)
+(* The body of let extern f(x: int)(y: float)..: int = "name": the C
+  function of that name on the parameters. As with the operators of Unsafe,
+  nothing checks that the function takes and returns that. A parameter ()
+  passes nothing. *)
 let extern_call (def: string) (symbol: string) (s: Trm.def_sig) : Trm.term =
   let fail msg = failwith ("extern " ^ def ^ ": " ^ msg) in
   let is_int = function MT.Ext Int -> true | _ -> false in
+  let is_float = function MT.Ext Float -> true | _ -> false in
   let is_unit = function
       MT.Sgn (p, []) -> Path.equal p Prim.unit_sym | _ -> false in
   let letter c = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c = '_' in
@@ -642,11 +649,15 @@ let extern_call (def: string) (symbol: string) (s: Trm.def_sig) : Trm.term =
      || not (String.for_all (fun c -> letter c || digit c) symbol) then
     fail ("\"" ^ symbol ^ "\" is not the name of a C function");
   let passed = List.filter (fun (_, ty) -> not (is_unit ty)) s.term_params in
-  if not (List.for_all (fun (_, ty) -> is_int ty) passed) then
-    fail "a parameter is an int, or ()";
-  if not (is_int s.return_type) then fail "the result is an int";
-  if List.length passed > 8 then fail "more than 8 ints";
-  Trm.Extern (symbol, List.map (fun (x, _) -> Trm.Var x) passed)
+  let (floats, ints) = List.partition (fun (_, ty) -> is_float ty) passed in
+  if not (List.for_all (fun (_, ty) -> is_int ty) ints) then
+    fail "a parameter is an int, a float, or ()";
+  let result = match s.return_type with
+      MT.Ext ((Int | Float) as t) -> t
+    | _ -> fail "the result is an int or a float" in
+  if List.length ints > 8 then fail "more than 8 ints";
+  if List.length floats > 8 then fail "more than 8 floats";
+  Trm.Extern ({ symbol; result }, List.map (fun (x, _) -> Trm.Var x) passed)
 
 let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   match trm with

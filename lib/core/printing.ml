@@ -195,8 +195,8 @@ and pp_command ?(cfg=default_config) ~(n: int) (cmd: command) : string =
   | Unop (op, t1, t2) ->
       unop_to_string op ^ "(" ^ pp_term ~cfg t1 ^ ", " ^ pp_term ~cfg t2 ^ ")"
   
-  | Extern (name, args, k) ->
-      "extern \"" ^ name ^ "\"(" ^
+  | Extern (f, args, k) ->
+      "extern \"" ^ f.symbol ^ "\"(" ^
       String.concat ", " (List.map (pp_term ~cfg) (args @ [k])) ^ ")"
   
   | If (cond, then_cmd, else_cmd) ->

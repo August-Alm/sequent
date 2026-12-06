@@ -95,12 +95,13 @@ type command =
   | AxiomDest of typ * var * var
 
   | Lit of int64 * var * command       (* lit n { v ⇒ s } *)
-  | NewInt of var * var * command * command  (* new k = { v ⇒ s1 }; s2 - Int consumer binding, k : Cns Int *)
+  (* new k = { v ⇒ s1 }; s2 - consumer of an int or a float, k : Cns τ *)
+  | NewInt of ext_type * var * var * command * command
   | NewDest of var * var * typ * command * command  (* new k = { v ⇒ s1 }; s2 - Dest consumer binding, k : Cns dest(T) *)
   | Binop of binop * var * operand * var * command  (* op(x, y) { v ⇒ s } *)
   | Unop of unop * var * var * command          (* op(x) { v ⇒ s } *)
-  (* f(x, ..) { v ⇒ s }: the C function of that name, on ints *)
-  | Extern of string * var list * var * command
+  (* f(x, ..) { v ⇒ s }: the C function, on ints and floats *)
+  | Extern of c_function * var list * var * command
   | If of test * command * command   (* if(test) { sThen; sElse }: sThen if the test holds *)
 
   (* Destination primitives *)
@@ -530,47 +531,49 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       check_command (extend ctx v v_typ) subs body
 
   (* op(x, y) { v => s } *)
-  | Binop (_, x, y, v, body) ->
-      let int_ty = Ext Int in
-      let* subs' = List.fold_left (fun acc x ->
+  | Binop (op, x, y, v, body) ->
+      let (left, right, result) = binop_words op in
+      let* subs' = List.fold_left (fun acc (x, ty) ->
         let* subs = acc in
         let* x_ct = lookup_var ctx x in
         let* x_ty = expect_prd x_ct in
-        match unify x_ty int_ty subs with
-          None -> Error (UnificationFailed (x_ty, int_ty))
+        match unify x_ty ty subs with
+          None -> Error (UnificationFailed (x_ty, ty))
         | Some subs' -> Ok subs'
-      ) (Ok subs) (x :: operand_vars y) in
-      check_command (extend ctx v (Prd int_ty)) subs' body
+      ) (Ok subs)
+        ((x, Ext left) :: List.map (fun y -> (y, Ext right)) (operand_vars y)) in
+      check_command (extend ctx v (Prd (Ext result))) subs' body
 
   (* op(x) { v => s } *)
-  | Unop (_, x, v, body) ->
+  | Unop (op, x, v, body) ->
       let* x_ct = lookup_var ctx x in
       let* x_ty = expect_prd x_ct in
-      let int_ty = Ext Int in
-      (match unify x_ty int_ty subs with
-        None -> Error (UnificationFailed (x_ty, int_ty))
+      let (operand, result) = unop_words op in
+      (match unify x_ty (Ext operand) subs with
+        None -> Error (UnificationFailed (x_ty, Ext operand))
       | Some subs' ->
-          check_command (extend ctx v (Prd int_ty)) subs' body)
+          check_command (extend ctx v (Prd (Ext result))) subs' body)
 
-  (* f(x, ..) { v => s } *)
-  | Extern (_, args, v, body) ->
+  (* f(x, ..) { v => s }: an argument is a float or else an int *)
+  | Extern (f, args, v, body) ->
       let int_ty = Ext Int in
       let* subs' = List.fold_left (fun acc x ->
         let* subs = acc in
         let* x_ct = lookup_var ctx x in
         let* x_ty = expect_prd x_ct in
-        match unify x_ty int_ty subs with
-          None -> Error (UnificationFailed (x_ty, int_ty))
-        | Some subs' -> Ok subs'
+        match x_ty, unify x_ty int_ty subs with
+          Ext Float, _ -> Ok subs
+        | _, None -> Error (UnificationFailed (x_ty, int_ty))
+        | _, Some subs' -> Ok subs'
       ) (Ok subs) args in
-      check_command (extend ctx v (Prd int_ty)) subs' body
+      check_command (extend ctx v (Prd (Ext f.result))) subs' body
 
-  (* new k = { v => s1 }; s2 - Int consumer binding, k : Cns Int *)
-  | NewInt (k, v, branch_body, cont) ->
-      let int_ty = Ext Int in
-      (* Check branch with v : Prd Int *)
+  (* new k = { v => s1 }; s2 - consumer binding, k : Cns ty *)
+  | NewInt (ty, k, v, branch_body, cont) ->
+      let int_ty = Ext ty in
+      (* Check branch with v : Prd ty *)
       let* _ = check_command (extend ctx v (Prd int_ty)) subs branch_body in
-      (* Check continuation with k : Cns Int *)
+      (* Check continuation with k : Cns ty *)
       check_command (extend ctx k (cns int_ty)) subs cont
 
   (* new k = { d => s1 }; s2 - Dest consumer binding, k : Cns dest(ty) *)
@@ -581,9 +584,9 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
       (* Check continuation with k : Cns dest(ty) *)
       check_command (extend ctx k (cns dest_ty)) subs cont
 
-  (* if(test) { then; else }: what the test reads are ints *)
+  (* if(test) { then; else }: what the test reads are ints, or floats *)
   | If (test, then_cmd, else_cmd) ->
-      let int_ty = Ext Int in
+      let int_ty = Ext (test_type test) in
       let* subs' = List.fold_left (fun acc v ->
         let* subs = acc in
         let* v_ct = lookup_var ctx v in

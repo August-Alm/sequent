@@ -21,8 +21,8 @@ type command =
   | Binop of Common.External.binop * term * term * term
   (* op(m, k) *)
   | Unop of Common.External.unop * term * term
-  (* The C function of that name called with ints; its int goes to k *)
-  | Extern of string * term list * term
+  (* The C function called with ints and floats; its result goes to k *)
+  | Extern of Common.External.c_function * term list * term
   (* The first command if the int is not 0, else the second *)
   | If of term * command * command
   (* Destination primitives *)
@@ -596,28 +596,31 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
         let* _ = check_call_args ctx path inst_params term_args
           (fun c tm -> infer_typ c subs tm) subs in
         Ok ()
-  | Binop (_, t1, t2, t3) ->
+  | Binop (op, t1, t2, t3) ->
       let* (t1_ct, subs') = infer_typ ctx subs t1 in
       let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
       let* (t3_ct, subs''') = infer_typ ctx subs'' t3 in
+      let (left, right, result) = Common.External.binop_words op in
       let mismatch =
         OperatorTypeMismatch { args = [t1_ct; t2_ct]; result = t3_ct } in
-      (match unify (strip_chirality t1_ct) (Ext Int) subs''' with
+      (match unify (strip_chirality t1_ct) (Ext left) subs''' with
         None -> Error mismatch
       | Some subs4 ->
-          (* Two int producers and a consumer of the int result *)
-          (match unify (strip_chirality t2_ct) (Ext Int) subs4,
+          (* Two producers and a consumer of the result *)
+          (match unify (strip_chirality t2_ct) (Ext right) subs4,
                  t1_ct, t2_ct, t3_ct with
-            Some _, Prd (Ext Int), Prd (Ext Int), Cns (Ext Int) -> Ok ()
+            Some _, Prd (Ext _), Prd (Ext _), Cns (Ext t) when t = result ->
+              Ok ()
           | _ -> Error mismatch))
-  | Unop (_, t1, t2) ->
+  | Unop (op, t1, t2) ->
       let* (t1_ct, subs') = infer_typ ctx subs t1 in
       let* (t2_ct, subs'') = infer_typ ctx subs' t2 in
-      (* An int producer and a consumer of the int result *)
-      (match unify (strip_chirality t1_ct) (Ext Int) subs'', t1_ct, t2_ct with
-        Some _, Prd (Ext Int), Cns (Ext Int) -> Ok ()
+      let (operand, result) = Common.External.unop_words op in
+      (* A producer and a consumer of the result *)
+      (match unify (strip_chirality t1_ct) (Ext operand) subs'', t1_ct, t2_ct with
+        Some _, Prd (Ext _), Cns (Ext t) when t = result -> Ok ()
       | _ -> Error (OperatorTypeMismatch { args = [t1_ct]; result = t2_ct }))
-  | Extern (_, args, k) ->
+  | Extern (f, args, k) ->
       let rec infer_all subs = function
           [] -> Ok ([], subs)
         | t :: rest ->
@@ -627,14 +630,15 @@ and check_command (ctx: context) (subs: subst) (cmd: command) : unit check_resul
       in
       let* (arg_cts, subs') = infer_all subs args in
       let* (k_ct, subs'') = infer_typ ctx subs' k in
-      (* Int producers and a consumer of the int result *)
-      let int_producer subs ct =
+      (* Producers of ints and floats, and a consumer of the result *)
+      let word_producer subs ct =
         Option.bind subs (fun subs ->
           match ct with
-            Prd ty -> unify ty (Ext Int) subs
+            Prd (Ext Float) -> Some subs
+          | Prd ty -> unify ty (Ext Int) subs
           | Cns _ -> None) in
-      (match List.fold_left int_producer (Some subs'') arg_cts, k_ct with
-        Some subs3, Cns ty when unify ty (Ext Int) subs3 <> None -> Ok ()
+      (match List.fold_left word_producer (Some subs'') arg_cts, k_ct with
+        Some subs3, Cns ty when unify ty (Ext f.result) subs3 <> None -> Ok ()
       | _ -> Error (OperatorTypeMismatch { args = arg_cts; result = k_ct }))
   | If (t, cmd1, cmd2) ->
       let* (t_ct, subs') = infer_typ ctx subs t in

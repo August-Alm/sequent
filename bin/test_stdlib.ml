@@ -498,4 +498,85 @@ let main: int =
   sum(a)(0)(k)(0) * 1000 + n * 1000 + c
     |};
 
+  (* Test 29: The Float module: the area of the unit circle in 400 slices,
+    and the C functions against each other *)
+  run_test ~libs
+    ~name: "Float: conversions and the C functions"
+    ~expected: 31417
+    {|
+open Stdlib
+
+let area(i: int)(n: int)(acc: float): float =
+  if(i == n) then acc
+  else
+    let x = (Float.of_int(i) + 0.5) / Float.of_int(n) * 2.0 - 1.0 in
+    area(i + 1)(n)(acc + Float.sqrt(1.0 - x * x) * 2.0 / Float.of_int(n))
+
+let main: int =
+  let pi = area(0)(400)(0.0) * 2.0 in
+  let one = Float.sin(pi / 2.0) + Float.cos(pi / 2.0) in
+  let e = Float.exp(Float.log(Float.pow(2.0)(0.5)) * 2.0) in
+  Float.to_int(pi * 10000.0) + Float.to_int(one * 1000.0 + 0.5) - 1000
+  + Float.to_int(e * 1000.0 + 0.5) - 2000
+    |};
+
+  (* Test 30: FloatArray: the squares of 0.5, 1.0, .., 10.0 *)
+  run_test ~libs
+    ~name: "FloatArray: make, set, get, length, free"
+    ~expected: 385000
+    {|
+open Stdlib
+
+let squares(a: float_array)(i: int)(n: int): float_array =
+  if(i == n) then a
+  else
+    let x = Float.of_int(i + 1) / 2.0 in
+    squares(FloatArray.set(a)(i)(x * x))(i + 1)(n)
+
+let sum(a: float_array)(i: int)(n: int)(acc: float): float =
+  if(i == n) then
+    let _ = FloatArray.free(a) in
+    acc
+  else
+    let x = FloatArray.get(&a)(i) in
+    sum(a)(i + 1)(n)(acc + x)
+
+let main: int =
+  let a = squares(FloatArray.make(20)(0.0))(0)(20) in
+  let n = FloatArray.length(&a) in
+  let first = FloatArray.get(&a)(0) in
+  Float.to_int(sum(a)(0)(n)(0.0) * 500.0) + Float.to_int(first * 4.0) * 26250
+    |};
+
+  (* Test 31: The library at float: lists, options, tuples and arrays *)
+  run_test ~libs
+    ~name: "Floats in List, Option, Tuple and Array"
+    ~expected: 4725
+    {|
+open Stdlib
+
+let scale(k: float): float -> float = fun x => x * k
+
+let sum(xs: list(float)): float =
+  match xs with
+    { List.nil => 0.0
+    ; List.cons(x)(rest) => x + sum(rest)
+    }
+
+let split(x: float): tuple(float)(float) =
+  Tuple.mk_tuple{float}{float}(x / 2.0)(x * 2.0)
+
+let main: int =
+  let xs = List.cons{float}(7.0)(List.cons{float}(1.5)(List.cons{float}(0.25)(List.nil{float}))) in
+  let ys = List.map{float}{float}(scale(2.0))(xs) in
+  let o = Option.get_or{float}(0.0)(Option.map{float}{float}(fun x => x + 0.5)(Option.some{float}(sum(ys)))) in
+  let (lo, hi) = split(o) in
+  let arr = Array.make{float}(4)(lo) in
+  let arr = Array.set{float}(arr)(2)(hi) in
+  let x = Array.get{float}(&arr)(2) in
+  let y = Array.get{float}(&arr)(3) in
+  let _ = Array.free{float}(arr) in
+  Float.to_int((x + y + o / 8.0) * 100.0)
+    |};
+
   print_summary ()

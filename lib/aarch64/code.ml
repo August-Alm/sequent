@@ -12,12 +12,15 @@ module Register: sig
     val range: t list
     val reserved: int
     val location: int -> t
+    val float_location: int -> t
+    val float_temp: t
     val temp: t
     val heap: t
     val free: t
     val return1: t
     val return2: t
     val to_string: t -> string
+    val float_string: t -> string
 end = struct
   type t = int
 
@@ -53,8 +56,23 @@ end = struct
     let r = if r >= 18 then r + 1 else r in
     if r > 30 then failwith "more values in use than registers" else mk r
 
+  (** The float register of the value at place n: D16 and up, which a C
+      function may overwrite. D0 to D7 are for its arguments and for
+      scratch, D31 for exchanges. *)
+  let float_location n =
+    if n > 13 then failwith "more values in use than registers"
+    else mk (16 + n)
+
+  let float_temp: t = mk 31
+
   let to_string r = "X" ^ string_of_int r
+
+  let float_string r = "D" ^ string_of_int r
 end
+
+(* Where a value of an external type is: an int in an integer register, a
+  float in a float register *)
+type place = X of Register.t | D of Register.t
 
 module Offset = struct
   let jump_length n = 4 * n
@@ -100,6 +118,25 @@ type instruction =
   | LDRB of Register.t * Register.t * int
   (* The low byte of a word to an address *)
   | STRB of Register.t * Register.t * int
+  (* On the float registers: Dd = Dn, and Dd = Dn op Dm *)
+  | FMOVR of Register.t * Register.t
+  | FADD of Register.t * Register.t * Register.t
+  | FSUB of Register.t * Register.t * Register.t
+  | FMUL of Register.t * Register.t * Register.t
+  | FDIV of Register.t * Register.t * Register.t
+  (* The flags of comparing Dn with Dm: with a NaN, neither equal nor less *)
+  | FCMP of Register.t * Register.t
+  (* 1 if the last float comparison found the first operand less, else 0 *)
+  | CSETMI of Register.t
+  (* A float register from and to an address in an integer register *)
+  | LDRD of Register.t * Register.t * int
+  | STRD of Register.t * Register.t * int
+  (* The bits of a float: Xd = Dn, and Dd = Xn *)
+  | FMOVXD of Register.t * Register.t
+  | FMOVDX of Register.t * Register.t
+  (* Dd = the int Xn as a float, and Xd = the float Dn without its fraction *)
+  | SCVTF of Register.t * Register.t
+  | FCVTZS of Register.t * Register.t
   | CMPR of Register.t * Register.t
   | CMPI of Register.t * int
   (* 1 if the last comparison found its operands equal, else 0 *)
@@ -110,11 +147,13 @@ type instruction =
   | BNE of string
   | BLT of string
   | BGE of string
+  (* Taken unless the last float comparison found the first operand less *)
+  | BPL of string
   | LAB of string
-  (* A call of a C function: its name, the registers of the arguments, the
-    register of the result, and the registers that are in use and have to
-    survive the call *)
-  | CALL of string * Register.t list * Register.t * Register.t list
+  (* A call of a C function: its name, where the arguments are, where the
+    result goes, and the registers that are in use and have to survive the
+    call *)
+  | CALL of string * place list * place * place list
 
 type code = instruction list
 
@@ -127,67 +166,79 @@ end
 
 module Code = struct
 
-  (** Emit a move-immediate for larger than 16-bit values.
-      Uses MOVZ for first chunk, MOVK for subsequent non-zero chunks.
+  (** A constant in 16-bit chunks: the first one that is not 0 clears the
+      rest of the register, the others are set one by one.
       Treats values as unsigned bit patterns for encoding. *)
   let emit_movi rd imm =
     let x = Register.to_string in
-    (* 64-bit: up to 4 chunks *)
     let chunk n = Int64.(to_int (logand (shift_right_logical imm (16 * n)) 0xFFFFL)) in
-    let c0, c1, c2, c3 = chunk 0, chunk 1, chunk 2, chunk 3 in
-    if c3 = 0 && c2 = 0 && c1 = 0 then
-      Printf.sprintf "MOV %s, %d" (x rd) c0
-    else if c3 = 0 && c2 = 0 then
-      Printf.sprintf "MOVZ %s, %d\nMOVK %s, %d, LSL #16" (x rd) c0 (x rd) c1
-    else if c3 = 0 then
-      Printf.sprintf "MOVZ %s, %d\nMOVK %s, %d, LSL #16\nMOVK %s, %d, LSL #32" 
-        (x rd) c0 (x rd) c1 (x rd) c2
-    else
-      Printf.sprintf "MOVZ %s, %d\nMOVK %s, %d, LSL #16\nMOVK %s, %d, LSL #32\nMOVK %s, %d, LSL #48"
-        (x rd) c0 (x rd) c1 (x rd) c2 (x rd) c3
+    let set = List.filter (fun n -> chunk n <> 0) [0; 1; 2; 3] in
+    match set with
+      [] | [0] -> Printf.sprintf "MOV %s, %d" (x rd) (chunk 0)
+    | first :: rest ->
+        String.concat "\n"
+          (Printf.sprintf "MOVZ %s, %d, LSL #%d" (x rd) (chunk first) (16 * first) ::
+           List.map (fun n ->
+             Printf.sprintf "MOVK %s, %d, LSL #%d" (x rd) (chunk n) (16 * n)) rest)
 
   (** A call of a C function. C keeps X19 to X29; whatever else is in use
-      is pushed around the call. Pairs keep the stack aligned: an odd
-      register is pushed twice and popped into the scratch register too.
-      The result register is not in use and not the scratch register.
-      The arguments go to X0, X1, ..: by plain moves, or over the stack if
-      a move would overwrite an argument that is still to be moved. *)
+      is pushed around the call, all float registers that are in use among
+      it. Pairs keep the stack aligned: an odd register is pushed twice and
+      popped into the scratch register too. The result register is not in
+      use and not a scratch register.
+      The ints go to X0, X1, ..: by plain moves, or over the stack if a
+      move would overwrite an argument that is still to be moved. The
+      floats go to D0, D1, .., which hold no values. *)
   let emit_call name args res live =
     let x = Register.to_string in
+    let d = Register.float_string in
+    let ints = List.filter_map (function X r -> Some r | D _ -> None) in
+    let floats = List.filter_map (function D r -> Some r | X _ -> None) in
     let overwritten r = Register.to_int r < 18 || Register.to_int r = 30 in
     let rec pairs = function
         a :: b :: rest -> (a, b) :: pairs rest
       | [a] -> [(a, a)]
       | [] -> []
     in
-    let saved = pairs (List.filter overwritten live) in
-    let push (a, b) = Printf.sprintf "STP %s, %s, [sp, -16]!" (x a) (x b) in
-    let pop (a, b) =
-      Printf.sprintf "LDP %s, %s, [sp], 16" (x a)
-        (x (if Register.equal a b then Register.temp else b)) in
-    let targets = List.mapi (fun i _ -> Register.mk i) args in
+    let saved = pairs (List.filter overwritten (ints live)) in
+    let saved_floats = pairs (floats live) in
+    let push name (a, b) =
+      Printf.sprintf "STP %s, %s, [sp, -16]!" (name a) (name b) in
+    let pop name temp (a, b) =
+      Printf.sprintf "LDP %s, %s, [sp], 16" (name a)
+        (name (if Register.equal a b then temp else b)) in
+    let targets = List.mapi (fun i _ -> Register.mk i) (ints args) in
     let clash =
       List.exists Fun.id
-        (List.mapi (fun i arg -> Register.to_int arg < i) args) in
+        (List.mapi (fun i arg -> Register.to_int arg < i) (ints args)) in
     let moves =
       if clash then
-        List.map (fun arg -> Printf.sprintf "STR %s, [sp, -16]!" (x arg)) args @
+        List.map (fun arg ->
+          Printf.sprintf "STR %s, [sp, -16]!" (x arg)) (ints args) @
         List.rev_map (fun t -> Printf.sprintf "LDR %s, [sp], 16" (x t)) targets
       else
         List.map2 (fun t arg -> Printf.sprintf "MOV %s, %s" (x t) (x arg))
-          targets args
+          targets (ints args)
     in
+    let float_moves = List.mapi (fun i arg ->
+      Printf.sprintf "FMOV %s, %s" (d (Register.mk i)) (d arg)) (floats args) in
     String.concat "\n"
-      (List.map push saved @
+      (List.map (push x) saved @
+       List.map (push d) saved_floats @
        moves @
+       float_moves @
        [ "BL C(" ^ name ^ ")"
-       ; Printf.sprintf "MOV %s, %s" (x res) (x Register.return1)
+       ; (match res with
+           X r -> Printf.sprintf "MOV %s, %s" (x r) (x Register.return1)
+         | D r -> Printf.sprintf "FMOV %s, %s" (d r) (d (Register.mk 0)))
        ] @
-       List.rev_map pop saved)
+       List.rev_map (pop d Register.float_temp) saved_floats @
+       List.rev_map (pop x Register.temp) saved)
 
   let emit =
     let x rd = Register.to_string rd in
     let w rd = "W" ^ string_of_int (Register.to_int rd) in
+    let d rd = Register.float_string rd in
     function
       ADD (rd, rn, rm) -> Printf.sprintf "ADD %s, %s, %s" (x rd) (x rn) (x rm)
     | ADDSL (rd, rn, rm, shift) ->
@@ -210,6 +261,19 @@ module Code = struct
     | STR (rt, rn, offset) -> Printf.sprintf "STR %s, [%s, %d]" (x rt) (x rn) offset
     | LDRB (rt, rn, offset) -> Printf.sprintf "LDRB %s, [%s, %d]" (w rt) (x rn) offset
     | STRB (rt, rn, offset) -> Printf.sprintf "STRB %s, [%s, %d]" (w rt) (x rn) offset
+    | FMOVR (rd, rn) -> Printf.sprintf "FMOV %s, %s" (d rd) (d rn)
+    | FADD (rd, rn, rm) -> Printf.sprintf "FADD %s, %s, %s" (d rd) (d rn) (d rm)
+    | FSUB (rd, rn, rm) -> Printf.sprintf "FSUB %s, %s, %s" (d rd) (d rn) (d rm)
+    | FMUL (rd, rn, rm) -> Printf.sprintf "FMUL %s, %s, %s" (d rd) (d rn) (d rm)
+    | FDIV (rd, rn, rm) -> Printf.sprintf "FDIV %s, %s, %s" (d rd) (d rn) (d rm)
+    | FCMP (rn, rm) -> Printf.sprintf "FCMP %s, %s" (d rn) (d rm)
+    | CSETMI rd -> Printf.sprintf "CSET %s, MI" (x rd)
+    | LDRD (rt, rn, offset) -> Printf.sprintf "LDR %s, [%s, %d]" (d rt) (x rn) offset
+    | STRD (rt, rn, offset) -> Printf.sprintf "STR %s, [%s, %d]" (d rt) (x rn) offset
+    | FMOVXD (rd, rn) -> Printf.sprintf "FMOV %s, %s" (x rd) (d rn)
+    | FMOVDX (rd, rn) -> Printf.sprintf "FMOV %s, %s" (d rd) (x rn)
+    | SCVTF (rd, rn) -> Printf.sprintf "SCVTF %s, %s" (d rd) (x rn)
+    | FCVTZS (rd, rn) -> Printf.sprintf "FCVTZS %s, %s" (x rd) (d rn)
     | CMPR (rn, rm) -> Printf.sprintf "CMP %s, %s" (x rn) (x rm)
     | CMPI (rn, imm) -> Printf.sprintf "CMP %s, %d" (x rn) imm
     | CSETEQ rd -> Printf.sprintf "CSET %s, EQ" (x rd)
@@ -218,6 +282,7 @@ module Code = struct
     | BNE label -> Printf.sprintf "BNE %s" label
     | BLT label -> Printf.sprintf "BLT %s" label
     | BGE label -> Printf.sprintf "BGE %s" label
+    | BPL label -> Printf.sprintf "BPL %s" label
     | LAB label -> Printf.sprintf "\n%s:" label
     | CALL (name, args, res, live) -> emit_call name args res live
 

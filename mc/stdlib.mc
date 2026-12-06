@@ -6,6 +6,7 @@ module Stdlib = struct
   include Pair
   include List
   include Vec
+  include Float
   include Array
   include Str
   include Io
@@ -18,5 +19,6 @@ module Stdlib = struct
   type vec(a: type)(n: Nat.nat) = Vec.vec(a)(n)
   type array(a: type) = Array.t(a)
   type int_array = IntArray.t
+  type float_array = FloatArray.t
   type string = Str.t
 end

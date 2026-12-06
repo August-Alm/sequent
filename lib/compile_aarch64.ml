@@ -69,12 +69,6 @@ let fresh_location1 (ctx: ctx) : Register.t =
 let fresh_location2 (ctx: ctx) : Register.t =
   Register.location (2 * List.length ctx + 1)
 
-(** The registers that hold something at a context: those of the heap, and
-    two for each variable *)
-let registers_in_use (ctx: ctx) : Register.t list =
-  Register.heap :: Register.free ::
-  List.init (2 * List.length ctx) Register.location
-
 (** Check if type is external (primitive) PRODUCER.
     Only external PRODUCERS use one register (just the value in location2).
     External CONSUMERS (Cns (Ext _)) use two registers like regular codata:
@@ -83,6 +77,27 @@ let registers_in_use (ctx: ctx) : Register.t list =
     This unifies CNewInt with CNew and CAxiom with CInvoke. *)
 let is_ext_type (ct: chiral_typ) : bool =
   match ct with Prd (Ext _) -> true | _ -> false
+
+(** A float is in the float register of its position, not in location2 *)
+let is_float_type (ct: chiral_typ) : bool =
+  match ct with Prd (Ext Float) -> true | _ -> false
+
+let symbol_float (ctx: ctx) (x: var) : Register.t =
+  Register.float_location (position_from_end ctx x)
+
+(** Where the value of a variable of an external type is *)
+let symbol_place (ctx: ctx) (x: var) : place =
+  match List.find_opt (fun (v, _) -> Ident.equal v x) ctx with
+    Some (_, ct) when is_float_type ct -> D (symbol_float ctx x)
+  | _ -> X (symbol_location2 ctx x)
+
+(** The registers that hold something at a context: those of the heap, two
+    for each variable, and the float register of each float *)
+let registers_in_use (ctx: ctx) : place list =
+  X Register.heap :: X Register.free ::
+  List.init (2 * List.length ctx) (fun n -> X (Register.location n)) @
+  List.filter_map (fun (x, ct) ->
+    if is_float_type ct then Some (D (symbol_float ctx x)) else None) ctx
 
 (* ========================================================================= *)
 (* Control Flow Helpers                                                      *)
@@ -204,7 +219,12 @@ let release_block (accu: Register.t) (this: Register.t) : code state =
     contract it first (create a copy via Substitute). *)
 let store_value (v: var) (ct: chiral_typ) (src_ctx: ctx) (into: Register.t) (k: int) 
     : code state =
-  if is_ext_type ct then
+  if is_float_type ct then
+    return (
+      STRD (symbol_float src_ctx v, into, Offset.field2 k) ::
+      MOVI (Register.temp, 0L) ::
+      STR (Register.temp, into, Offset.field1 k) :: [])
+  else if is_ext_type ct then
     return (
       STR (symbol_location2 src_ctx v, into, Offset.field2 k) ::
       MOVI (Register.temp, 0L) ::
@@ -220,7 +240,9 @@ let store_value (v: var) (ct: chiral_typ) (src_ctx: ctx) (into: Register.t) (k: 
 let load_binder
     (x: var) (ct: chiral_typ) (x_ctx: ctx) (from: Register.t) (k: int) : code =
   let is_ext = is_ext_type ct in
-  if is_ext then
+  if is_float_type ct then
+    LDRD (symbol_float x_ctx x, from, Offset.field2 k) :: []
+  else if is_ext then
     LDR (symbol_location2 x_ctx x, from, Offset.field2 k) :: []
   else
     LDR (symbol_location2 x_ctx x, from, Offset.field2 k) ::
@@ -474,22 +496,30 @@ let rec code_weakening_contraction
         return (update @ rest)
   | _ -> failwith "context and usage list length mismatch"
 
+(* The moves between the integer registers, and those between the float
+  registers *)
 let connections (src_ctx: ctx) (tgt_ctx: ctx) (usage: (var * var list) list)
-    : Register.t list list =
+    : Register.t list list * Register.t list list =
   let graph = Array.make 32 [] in
+  let floats = Array.make 32 [] in
   List.iter2 (fun (v, ct) (_, targets) ->
-    let src_r1 = symbol_location1 src_ctx v in
-    let src_r2 = symbol_location2 src_ctx v in
-    let tgt_regs1 = List.map (symbol_location1 tgt_ctx) targets in
-    let tgt_regs2 = List.map (symbol_location2 tgt_ctx) targets in
-    if is_ext_type ct then
-      graph.(Register.to_int src_r2) <- tgt_regs2
+    if is_float_type ct then
+      floats.(Register.to_int (symbol_float src_ctx v)) <-
+        List.map (symbol_float tgt_ctx) targets
     else begin
-      graph.(Register.to_int src_r1) <- tgt_regs1;
-      graph.(Register.to_int src_r2) <- tgt_regs2
+      let src_r1 = symbol_location1 src_ctx v in
+      let src_r2 = symbol_location2 src_ctx v in
+      let tgt_regs1 = List.map (symbol_location1 tgt_ctx) targets in
+      let tgt_regs2 = List.map (symbol_location2 tgt_ctx) targets in
+      if is_ext_type ct then
+        graph.(Register.to_int src_r2) <- tgt_regs2
+      else begin
+        graph.(Register.to_int src_r1) <- tgt_regs1;
+        graph.(Register.to_int src_r2) <- tgt_regs2
+      end
     end
   ) src_ctx usage;
-  Array.to_list graph
+  (Array.to_list graph, Array.to_list floats)
 
 (* ========================================================================= *)
 (* Label/Definition Indexing                                                 *)
@@ -565,8 +595,8 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     CSubstitute { src_ctx; mapping; tgt_ctx; body } ->
       let usage = transpose src_ctx mapping in
       let* weaken_contract = code_weakening_contraction src_ctx usage in
-      let graph = connections src_ctx tgt_ctx usage in
-      let exchange = code_exhange graph in
+      let (graph, floats) = connections src_ctx tgt_ctx usage in
+      let exchange = code_exhange graph @ code_float_exchange floats in
       let* rest = code_command lmap switch_defs body in
       return (weaken_contract @ exchange @ rest)
 
@@ -578,11 +608,15 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         args[i] should go to position (num_args - 1 - i) from end.
         We build a graph of register moves and use exchange algorithm. *)
       let graph = Array.make 32 [] in
+      let floats = Array.make 32 [] in
       List.iteri (fun i (arg, ct) ->
         let src_r2 = symbol_location2 ctx arg in
         let tgt_pos = num_args - 1 - i in
         let tgt_r2 = Register.location (2 * tgt_pos + 1) in
-        if is_ext_type ct then
+        if is_float_type ct then
+          floats.(Register.to_int (symbol_float ctx arg)) <-
+            [Register.float_location tgt_pos]
+        else if is_ext_type ct then
           graph.(Register.to_int src_r2) <- [tgt_r2]
         else begin
           let src_r1 = symbol_location1 ctx arg in
@@ -591,7 +625,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
           graph.(Register.to_int src_r2) <- [tgt_r2]
         end
       ) args;
-      let exchange = code_exhange (Array.to_list graph) in
+      let exchange =
+        code_exhange (Array.to_list graph) @
+        code_float_exchange (Array.to_list floats) in
       return (exchange @ [B ("lab" ^ string_of_int idx)])
 
   (* Let: construct data value 
@@ -801,11 +837,11 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Axiom: cut between producer and consumer
      
-    Exactly like CInvoke but for Cns (Ext Int) - a single-method codata.
+    Exactly like CInvoke but for Cns (Ext _) - a single-method codata.
     
     After CSubstitute with [k; v] ordering:
     - k at position 1 → r1 = X5 (this), r2 = X6 (code)  
-    - v at position 0 → r2 = X4 (arg)
+    - v at position 0 → r2 = X4 (arg), or D16 for a float
     
     Everything is already in place! Just save code pointer and branch. *)
   | CAxiom { ctx; k; _ } ->
@@ -830,26 +866,28 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         MOVI (symbol_location2 new_ctx v, n) ::
         rest)
 
-  (* NewInt: create integer consumer (continuation)
+  (* NewInt: create a consumer of an int or a float (continuation)
      
     - Block at fresh_location1(tail_ctx) where tail_ctx = [param]
     - Arg incoming at X4 (r1 slot, safe since method saves before loading)
+    - A float arg comes in the float register of that place, where the
+      method has its parameter
     
     k uses two registers just like CNew codata:
     - symbol_location1(k_ctx, k) = block pointer (captured environment)
     - symbol_location2(k_ctx, k) = code address *)
-  | CNewInt { ctx=_; k; param; captured_ctx; remaining_ctx; branch_body; cont_body } ->
+  | CNewInt { ctx=_; ty; k; param; captured_ctx; remaining_ctx; branch_body; cont_body } ->
       (* Body runs in k :: remaining_ctx (like CNew) *)
-      let new_ctx = (k, cns (Ext Int)) :: remaining_ctx in
+      let new_ctx = (k, cns (Ext ty)) :: remaining_ctx in
       let k_block_reg = symbol_location1 new_ctx k in  (* r1 = block pointer *)
       let k_code_reg = symbol_location2 new_ctx k in   (* r2 = code address *)
       (* Arg incoming at X4, matching CAxiom's convention *)
       let arg_incoming_reg = Register.location 1 in (* X4 *)
       (* Method context after load = captured_ctx @ [param] *)
-      let param_ctx = captured_ctx @ [(param, Prd (Ext Int))] in
+      let param_ctx = captured_ctx @ [(param, Prd (Ext ty))] in
       let arg_expected_reg = symbol_location2 param_ctx param in
       (* tail_ctx for load/release = [param] *)
-      let tail_ctx = [(param, Prd (Ext Int))] in
+      let tail_ctx = [(param, Prd (Ext ty))] in
       let* stores = store captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
@@ -868,7 +906,8 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         cont @
         LAB ("lab" ^ string_of_int base_lab) ::
         (* Move incoming arg directly to expected position (above load range) *)
-        MOVR (arg_expected_reg, arg_incoming_reg) ::
+        (if ty = Float then []
+         else MOVR (arg_expected_reg, arg_incoming_reg) :: []) @
         loads @
         method_body)
 
@@ -910,13 +949,15 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Binop: a builtin operator on two values; a bool is 1 or 0. A literal
     is part of the instruction if it fits; else it is loaded into the
-    register of the result first. *)
+    register of the result first. The operands of a float operator are
+    in float registers, and so is its result unless it compares. *)
   | CBinop { ctx; op; x; y; v; body } ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
+      let open Common.External in
+      let (_, _, result) = binop_words op in
+      let new_ctx = (v, Prd (Ext result)) :: ctx in
       let x_reg = symbol_location2 ctx x in
       let v_reg = symbol_location2 new_ctx v in
       let* rest = code_command lmap switch_defs body in
-      let open Common.External in
       let small = match y with
           Literal n when 0L <= n && n < 4096L -> Some (Int64.to_int n)
         | _ -> None in
@@ -945,12 +986,26 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         | Poke8, _ -> load @ [STRB (y_reg, x_reg, 0); MOVR (v_reg, y_reg)]
         | Slot, _ ->
             load @ [ADDSL (v_reg, x_reg, y_reg, 3); ADDI (v_reg, v_reg, 8)]
+        | (FAdd | FSub | FMul | FDiv | FEq | FLt), _ ->
+            let x_d = symbol_float ctx x in
+            let y_d = match y with
+                Variable y -> symbol_float ctx y
+              | Literal _ -> failwith "a float operator on a literal" in
+            let v_d = symbol_float new_ctx v in
+            (match op with
+              FAdd -> [FADD (v_d, x_d, y_d)]
+            | FSub -> [FSUB (v_d, x_d, y_d)]
+            | FMul -> [FMUL (v_d, x_d, y_d)]
+            | FDiv -> [FDIV (v_d, x_d, y_d)]
+            | FEq -> [FCMP (x_d, y_d); CSETEQ v_reg]
+            | _ -> [FCMP (x_d, y_d); CSETMI v_reg])
       in
       return (code @ rest)
 
   (* Unop: a builtin operator on one value *)
   | CUnop { ctx; op; x; v; body } ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
+      let new_ctx =
+        (v, Prd (Ext (snd (Common.External.unop_words op)))) :: ctx in
       let x_reg = symbol_location2 ctx x in
       let v_reg = symbol_location2 new_ctx v in
       let* rest = code_command lmap switch_defs body in
@@ -958,20 +1013,25 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
           Not -> [EORI (v_reg, x_reg, 1)]
         | Peek -> [LDR (v_reg, x_reg, 0)]
         | Peek8 -> [LDRB (v_reg, x_reg, 0)]
-        | Words -> [CALL (Runtime.alloc, [x_reg], v_reg, registers_in_use ctx)]
-        | Release -> [CALL (Runtime.free, [x_reg], v_reg, registers_in_use ctx)]
+        | Words -> [CALL (Runtime.alloc, [X x_reg], X v_reg, registers_in_use ctx)]
+        | Release -> [CALL (Runtime.free, [X x_reg], X v_reg, registers_in_use ctx)]
         (* Does not come back *)
-        | Abort -> [CALL (Runtime.abort, [x_reg], v_reg, [])]
+        | Abort -> [CALL (Runtime.abort, [X x_reg], X v_reg, [])]
+        | ToFloat -> [SCVTF (symbol_float new_ctx v, x_reg)]
+        | ToInt -> [FCVTZS (v_reg, symbol_float ctx x)]
+        | OfBits -> [FMOVDX (symbol_float new_ctx v, x_reg)]
+        | Bits -> [FMOVXD (v_reg, symbol_float ctx x)]
       in
       return (code @ rest)
 
-  (* Extern: the ints go to the C function as they are *)
-  | CExtern { ctx; name; args; v; body } ->
-      let new_ctx = (v, Prd (Ext Int)) :: ctx in
-      let arg_regs = List.map (symbol_location2 ctx) args in
-      let v_reg = symbol_location2 new_ctx v in
+  (* Extern: the ints and the floats go to the C function as they are *)
+  | CExtern { ctx; f; args; v; body } ->
+      let new_ctx = (v, Prd (Ext f.result)) :: ctx in
       let* rest = code_command lmap switch_defs body in
-      return (CALL (name, arg_regs, v_reg, registers_in_use ctx) :: rest)
+      return (
+        CALL (f.symbol, List.map (symbol_place ctx) args,
+          symbol_place new_ctx v, registers_in_use ctx) ::
+        rest)
 
   (* If: the flags of the test, and the else branch unless it holds *)
   | CIf { ctx; test; then_cmd; else_cmd } ->
@@ -987,10 +1047,17 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         | Literal n when 0L <= n && n < 4096L -> [CMPI (reg x, Int64.to_int n)]
         | Literal n -> [MOVI (Register.temp, n); CMPR (reg x, Register.temp)]
       in
+      let float_compare x = function
+          Variable y -> [FCMP (symbol_float ctx x, symbol_float ctx y)]
+        | Literal _ -> failwith "a float comparison with a literal"
+      in
       let decide = match test with
           Nonzero v -> [CMPI (reg v, 0); BEQ label]
         | Compare (Equal, x, y) -> compare x y @ [BNE label]
         | Compare (Less, x, y) -> compare x y @ [BGE label]
+        | Compare (FloatEqual, x, y) -> float_compare x y @ [BNE label]
+        (* Not less, which a NaN is too *)
+        | Compare (FloatLess, x, y) -> float_compare x y @ [BPL label]
       in
       return (
         decide @
@@ -1050,9 +1117,12 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let* root_lab = fresh_label in
       let* done_lab = fresh_label in
       let store_at base offset1 offset2 =
-        (if is_ext then []
-         else STR (symbol_location1 ctx v, base, offset1) :: []) @
-        STR (symbol_location2 ctx v, base, offset2) :: []
+        match ty with
+          Ext Float -> STRD (symbol_float ctx v, base, offset2) :: []
+        | _ ->
+            (if is_ext then []
+             else STR (symbol_location1 ctx v, base, offset1) :: []) @
+            STR (symbol_location2 ctx v, base, offset2) :: []
       in
       return (
         CMPI (d_loc2, 0) ::
@@ -1075,7 +1145,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         (match ty with
           Ext _ -> []
         | _ -> LDR (symbol_location1 new_ctx v, p_loc2, 0) :: []) @
-        LDR (symbol_location2 new_ctx v, p_loc2, 8) ::
+        (match ty with
+          Ext Float -> LDRD (symbol_float new_ctx v, p_loc2, 8)
+        | _ -> LDR (symbol_location2 new_ctx v, p_loc2, 8)) ::
         rest)
 
   (* Put: the two registers of v go to the two words at p. The words own
@@ -1087,7 +1159,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         (match ty with
           Ext _ -> []
         | _ -> STR (symbol_location1 ctx v, p_loc2, 0) :: []) @
-        STR (symbol_location2 ctx v, p_loc2, 8) ::
+        (match ty with
+          Ext Float -> STRD (symbol_float ctx v, p_loc2, 8)
+        | _ -> STR (symbol_location2 ctx v, p_loc2, 8)) ::
         rest)
 
   (* Unfold: create subdestinations for constructor arguments.
@@ -1187,11 +1261,11 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         common_code
       )
 
-  (* Return: final result *)
+  (* Return: final result, which the driver takes as an int *)
   | CRet { ctx; v; _ } ->
-      return (
-        MOVR (Register.return2, symbol_location2 ctx v) ::
-        B "cleanup" :: [])
+      (match symbol_place ctx v with
+        D _ -> failwith "main returns a float: its result is an int"
+      | X reg -> return (MOVR (Register.return2, reg) :: B "cleanup" :: []))
 
   (* End: terminal *)
   | CEnd _ ->
@@ -1379,6 +1453,8 @@ let compile_checked (defs: checked_definition Path.tbl) : code * int =
     This is the interface used by the pipeline. *)
 let compile (main: Axil.Terms.definition) (defs: Axil.Terms.definition Path.tbl) 
     : code * int =
+  if List.exists (fun (_, ct) -> is_float_type ct) main.term_params then
+    failwith "main takes a float: its parameters are ints";
   let all_defs = Path.add main.path main defs in
   let checked_defs = check_definitions all_defs in
   compile_checked checked_defs

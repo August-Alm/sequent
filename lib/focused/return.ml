@@ -16,7 +16,8 @@ open Terms
 
 let close_ret_var (ret_ty: Types.FocusedTypes.typ) (ret_k: Ident.t) (cmd: command) : command =
   let result_v = Ident.fresh () in
-  NewInt (ret_k, result_v, Ret (ret_ty, result_v), cmd)
+  let word = match ret_ty with Ext t -> t | _ -> Int in
+  NewInt (word, ret_k, result_v, Ret (ret_ty, result_v), cmd)
 
 (** Close main's return continuation by wrapping the body with NewInt.
    

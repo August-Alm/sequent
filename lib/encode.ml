@@ -39,8 +39,8 @@ let rec encode_type (sorts: data_sort Path.tbl) (t: MTy.typ) : CTy.typ =
   match t with
     MTy.Base Typ -> CTy.Base CB.Pos
   | MTy.Arrow (t1, t2) -> CTy.Arrow (encode_type sorts t1, encode_type sorts t2)
-  (* Core has one external type: a bool is the int 1 or 0 *)
-  | MTy.Ext (Int | Bool) -> CTy.Ext Int
+  (* In Core a bool is the int 1 or 0 *)
+  | MTy.Ext t -> CTy.Ext (Common.External.word_type t)
   | MTy.TVar v -> CTy.TVar v
   | MTy.TMeta v -> CTy.TMeta v
   | MTy.Sgn (p, args) ->
@@ -319,7 +319,14 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
   match try_encode_def_call ctx tm with
     Some encoded -> encoded | None ->
   match tm with
-    MTm.TypedLit v -> CTm.Lit (Common.External.word_of_value v)
+    (* A float is made of its bits: a literal is an int *)
+    MTm.TypedLit (FloatVal _ as v) ->
+      let alpha = Ident.fresh () in
+      CTm.MuPrd (CTy.Ext Float, alpha,
+        CTm.Unop (OfBits, CTm.Lit (Common.External.word_of_value v),
+          CTm.Var alpha))
+
+  | MTm.TypedLit v -> CTm.Lit (Common.External.word_of_value v)
 
   | MTm.TypedVar (x, _ty) -> CTm.Var x
 
@@ -343,22 +350,24 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let t1' = encode_term ctx t1 in
       let t2' = encode_term ctx t2 in
       let alpha = Ident.fresh () in
-      CTm.MuPrd (CTy.Ext Int, alpha,
+      let (_, _, result) = Common.External.binop_words op in
+      CTm.MuPrd (CTy.Ext result, alpha,
         CTm.Binop (op, t1', t2', CTm.Var alpha))
 
   | MTm.TypedUnop (op, t) ->
       (* op(m) → μα.op(m', α) *)
       let t' = encode_term ctx t in
       let alpha = Ident.fresh () in
-      CTm.MuPrd (CTy.Ext Int, alpha,
+      let (_, result) = Common.External.unop_words op in
+      CTm.MuPrd (CTy.Ext result, alpha,
         CTm.Unop (op, t', CTm.Var alpha))
 
-  | MTm.TypedExtern (name, args) ->
+  | MTm.TypedExtern (f, args) ->
       (* f(m, ..) → μα.f(m', .., α) *)
       let args' = List.map (encode_term ctx) args in
       let alpha = Ident.fresh () in
-      CTm.MuPrd (CTy.Ext Int, alpha,
-        CTm.Extern (name, args', CTm.Var alpha))
+      CTm.MuPrd (CTy.Ext f.result, alpha,
+        CTm.Extern (f, args', CTm.Var alpha))
 
   | MTm.TypedLam (x, _a, body, fun_ty) ->
       (* λx:a. body → thunk(Comatch(fun_sym, [apply{dom,cod}(k, x) => ⟨body' | k⟩]))

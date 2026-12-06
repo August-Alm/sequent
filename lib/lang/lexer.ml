@@ -10,6 +10,9 @@ let ident_char = [%sedlex.regexp? letter | digit | '_' | '\'']
 let ident_start = [%sedlex.regexp? letter | '_']
 let identifier = [%sedlex.regexp? ident_start, Star ident_char]
 let integer = [%sedlex.regexp? Plus digit]
+(* 1.5, 2.0e-3: with digits on both sides of the dot *)
+let decimal = [%sedlex.regexp?
+  Plus digit, '.', Plus digit, Opt (('e' | 'E'), Opt ('+' | '-'), Plus digit)]
 
 (* Keywords *)
 let keywords = [
@@ -91,6 +94,7 @@ let rec token lexbuf =
   | "," -> COMMA
   | "let!" -> LETBANG
   | "return!" -> RETURNBANG
+  | decimal -> FLOAT (float_of_string (Sedlexing.Utf8.lexeme lexbuf))
   | integer ->
       let s = Sedlexing.Utf8.lexeme lexbuf in
       INT (Int64.of_string s)

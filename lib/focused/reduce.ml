@@ -61,10 +61,10 @@ let subst_var (old_v: var) (new_v: var) (cmd: command) : command =
         AxiomDest (ty, sv v, sv k)
     | Lit (n, v, body) ->
         Lit (n, v, if Ident.equal v old_v then body else go body)
-    | NewInt (k, v, branch, cont) ->
+    | NewInt (t, k, v, branch, cont) ->
         let branch' = if Ident.equal v old_v then branch else go branch in
         let cont' = if Ident.equal k old_v then cont else go cont in
-        NewInt (k, v, branch', cont')
+        NewInt (t, k, v, branch', cont')
     | NewDest (k, d, ty, branch, cont) ->
         let branch' = if Ident.equal d old_v then branch else go branch in
         let cont' = if Ident.equal k old_v then cont else go cont in
@@ -130,7 +130,7 @@ let rec count_uses (v: var) (cmd: command) : int =
       cv x + cv k
   | Lit (_, _, body) ->
       count_uses v body
-  | NewInt (_, _, branch, cont) ->
+  | NewInt (_, _, _, branch, cont) ->
       count_uses v branch + count_uses v cont
   | NewDest (_, _, _, branch, cont) ->
       count_uses v branch + count_uses v cont
@@ -192,8 +192,8 @@ let rec replace_all_switches_with_args (v: var) (xtor: sym) (ctor_args: var list
       AxiomDest (ty, x, k)
   | Lit (n, x, body) ->
       Lit (n, x, go body)
-  | NewInt (k, x, branch, cont) ->
-      NewInt (k, x, go branch, go cont)
+  | NewInt (t, k, x, branch, cont) ->
+      NewInt (t, k, x, go branch, go cont)
   | NewDest (k, d, ty, branch, cont) ->
       NewDest (k, d, ty, go branch, go cont)
   | Binop (op, x, y, r, body) ->
@@ -242,8 +242,8 @@ let rec replace_all_invokes (k: var) (xtor: sym) (replacement_fn: var list -> co
       AxiomDest (ty, x, k')
   | Lit (n, x, body) ->
       Lit (n, x, go body)
-  | NewInt (k', x, branch, cont) ->
-      NewInt (k', x, go branch, go cont)
+  | NewInt (t, k', x, branch, cont) ->
+      NewInt (t, k', x, go branch, go cont)
   | NewDest (k', d, ty, branch, cont) ->
       NewDest (k', d, ty, go branch, go cont)
   | Binop (op, x, y, r, body) ->
@@ -307,18 +307,18 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
       (match find_and_replace_axiom k replacement_fn body with
         Found body' -> Found (Lit (n, v, body'))
       | other -> other)
-  | NewInt (k', v, branch, cont) ->
+  | NewInt (t, k', v, branch, cont) ->
       (* k might be used in branch (if k is captured) or in cont *)
       let in_branch = count_uses k branch in
       let in_cont = count_uses k cont in
       if in_branch > 0 && in_cont > 0 then MultipleUses
       else if in_branch > 0 then
         (match find_and_replace_axiom k replacement_fn branch with
-          Found branch' -> Found (NewInt (k', v, branch', cont))
+          Found branch' -> Found (NewInt (t, k', v, branch', cont))
         | other -> other)
       else
         (match find_and_replace_axiom k replacement_fn cont with
-          Found cont' -> Found (NewInt (k', v, branch, cont'))
+          Found cont' -> Found (NewInt (t, k', v, branch, cont'))
         | other -> other)
   | NewDest (k', d, ty, branch, cont) ->
       (* k might be used in branch (if k is captured) or in cont *)
@@ -447,19 +447,19 @@ let rec find_and_replace_invoke (k: var) (cmd: command)
        | Found (x, a, rebuild) ->
            Found (x, a, fun r -> Lit (n, v, rebuild r))
        | other -> other)
-  | NewInt (k', v, branch, cont) ->
+  | NewInt (t, k', v, branch, cont) ->
       let in_branch = count_uses k branch in
       let in_cont = count_uses k cont in
       if in_branch > 0 && in_cont > 0 then MultipleUses
       else if in_branch > 0 then
         (match find_and_replace_invoke k branch with
           Found (x, a, rebuild) ->
-            Found (x, a, fun r -> NewInt (k', v, rebuild r, cont))
+            Found (x, a, fun r -> NewInt (t, k', v, rebuild r, cont))
         | other -> other)
       else
         (match find_and_replace_invoke k cont with
           Found (x, a, rebuild) ->
-            Found (x, a, fun r -> NewInt (k', v, branch, rebuild r))
+            Found (x, a, fun r -> NewInt (t, k', v, branch, rebuild r))
         | other -> other)
   | NewDest (k', d, ty, branch, cont) ->
       let in_branch = count_uses k branch in
@@ -564,13 +564,13 @@ and find_invoke_in_branches (k: var) (branches: branch list)
 (** Reduce a single command, attempting to inline single-use continuations *)
 let rec reduce_cmd (cmd: command) : command =
   match cmd with
-    NewInt (k, v, branch, cont) ->
+    NewInt (t, k, v, branch, cont) ->
       let branch' = reduce_cmd branch in
       let cont' = reduce_cmd cont in
       (* Try to inline: find Axiom(ty, r, k) and replace with branch'[v := r] *)
       (match find_and_replace_axiom k (fun r -> subst_var v r branch') cont' with
         Found result when count_uses k result = 0 -> result
-      | _ -> NewInt (k, v, branch', cont'))
+      | _ -> NewInt (t, k, v, branch', cont'))
 
   | NewDest (k, d, ty, branch, cont) ->
       let branch' = reduce_cmd branch in

@@ -144,7 +144,7 @@ and cmd_name = function
       Common.External.operand_to_string Ident.name b ^ " → " ^ Ident.name v
   | Unop (op, a, v, _) ->
       Common.External.unop_to_string op ^ " " ^ Ident.name a ^ " → " ^ Ident.name v
-  | Extern (name, _, v, _) -> "extern " ^ name ^ " → " ^ Ident.name v
+  | Extern (f, _, v, _) -> "extern " ^ f.symbol ^ " → " ^ Ident.name v
   | If (test, _, _) -> "if " ^ Common.External.test_to_string Ident.name test
   | Jump (label, _) -> "jump " ^ pp_sym label
   | Substitute (subst, _) -> 
@@ -335,7 +335,7 @@ let step ((cmd, e): config) : config option =
   | Unfold _ -> failwith "Unfold: destination primitives not supported in interpreter"
   | Take _ -> failwith "Take: needs a memory"
   | Put _ -> failwith "Put: needs a memory"
-  | Extern (name, _, _, _) -> failwith ("extern " ^ name ^ ": needs C")
+  | Extern (f, _, _, _) -> failwith ("extern " ^ f.symbol ^ ": needs C")
 
   (* =========== Terminals =========== *)
   | End -> None

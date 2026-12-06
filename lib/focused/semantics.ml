@@ -94,7 +94,7 @@ and cmd_name = function
     Let (v, _, x, _, _) -> "let " ^ Ident.name v ^ " = " ^ pp_sym x ^ "(...)"
   | Switch (v, _, _) -> "switch " ^ Ident.name v
   | New (v, _, _, _) -> "new " ^ Ident.name v
-  | NewInt (k, _, _, _) -> "new " ^ Ident.name k ^ " {int...}"
+  | NewInt (_, k, _, _, _) -> "new " ^ Ident.name k ^ " {int...}"
   | NewDest (k, _, _, _, _) -> "new " ^ Ident.name k ^ " {dest...}"
   | Invoke (v, _, x, _) -> Ident.name v ^ "." ^ pp_sym x
   | Axiom (_, v, k) -> "⟨" ^ Ident.name v ^ " | " ^ Ident.name k ^ "⟩"
@@ -105,7 +105,7 @@ and cmd_name = function
       Common.External.operand_to_string Ident.name b ^ " → " ^ Ident.name v
   | Unop (op, a, v, _) ->
       Common.External.unop_to_string op ^ " " ^ Ident.name a ^ " → " ^ Ident.name v
-  | Extern (name, _, v, _) -> "extern " ^ name ^ " → " ^ Ident.name v
+  | Extern (f, _, v, _) -> "extern " ^ f.symbol ^ " → " ^ Ident.name v
   | If (test, _, _) -> "if " ^ Common.External.test_to_string Ident.name test
   | Jump (label, _) -> "jump " ^ pp_sym label
   | Alloc (v, d, _, _) -> "alloc(" ^ Ident.name v ^ ", " ^ Ident.name d ^ ")"
@@ -231,7 +231,7 @@ let step ((cmd, e): config) : config option =
       Some (body, e')
 
   (* (newint) ⟨new k = { v ⇒ s1 }; s2 ∥ E⟩ → ⟨s2 ∥ E, k → intcns(E, v, s1)⟩ *)
-  | NewInt (k, v, branch_body, cont) ->
+  | NewInt (_, k, v, branch_body, cont) ->
       (* Create an Int consumer closure: when k receives an int n, bind v=n and run branch_body *)
       let e' = extend e k (CodataVal (e, [(Path.of_primitive 0 "int", [], [v], branch_body)])) in
       Some (cont, e')

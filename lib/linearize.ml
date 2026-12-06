@@ -37,31 +37,39 @@ module Prim = Common.Types.Prim
    no block to fill. The value of such a lack is therefore boxed,
      lack(int)(b)  becomes  lack(boxed)(b),
    the destination is the one of the field of the box, and the value is
-   unboxed where it leaves the lack. *)
+   unboxed where it leaves the lack. A float has its own box. *)
 
-let boxed_typ : FTy.typ = FTy.Sgn (Prim.boxed_sym, [])
+(* The box of a value of that type, and its constructor *)
+let box_syms : Common.External.ext_type -> _ = function
+    Float -> (Prim.boxed_float_sym, Prim.boxed_float_ctor_sym)
+  | Int | Bool -> (Prim.boxed_sym, Prim.boxed_ctor_sym)
 
-let boxed_dec : FTy.dec =
-  { name = Prim.boxed_sym
+let boxed_typ (t: Common.External.ext_type) : FTy.typ =
+  FTy.Sgn (fst (box_syms t), [])
+
+let boxed_dec (t: Common.External.ext_type) : FTy.dec =
+  { name = fst (box_syms t)
   ; data_sort = Common.Types.Data
   ; usage = Common.Uses.Unr
   ; param_kinds = []
   ; type_args = []
   ; xtors =
-      [{ name = Prim.boxed_ctor_sym
+      [{ name = snd (box_syms t)
        ; quantified = []
        ; existentials = []
-       ; argument_types =
-           [FB.Prd (FTy.Ext Common.External.Int)]
-       ; main = boxed_typ
+       ; argument_types = [FB.Prd (FTy.Ext t)]
+       ; main = boxed_typ t
        ; original_index = 0
        }]
   }
 
-(* Is the first argument of this (instantiated) declaration a boxed value? *)
-let boxes_value (dec: FTy.dec) : bool =
-  Common.Identifiers.Path.equal dec.name Prim.lack_sym &&
-  (match dec.type_args with FTy.Ext _ :: _ -> true | _ -> false)
+(* The type of the boxed value, if the first argument of this (instantiated)
+   declaration is one *)
+let boxes_value (dec: FTy.dec) : Common.External.ext_type option =
+  match dec.type_args with
+    FTy.Ext t :: _
+      when Common.Identifiers.Path.equal dec.name Prim.lack_sym -> Some t
+  | _ -> None
 
 (* ========================================================================= *)
 (* Type/Dec Conversion                                                       *)
@@ -75,9 +83,9 @@ let rec convert_typ (t: FTy.typ) : ATy.typ =
   | FTy.Ext e -> ATy.Ext e
   | FTy.TVar v -> ATy.TVar v
   | FTy.TMeta m -> ATy.TMeta m
-  | FTy.Sgn (p, FTy.Ext _ :: args)
+  | FTy.Sgn (p, FTy.Ext t :: args)
       when Common.Identifiers.Path.equal p Prim.lack_sym ->
-      ATy.Sgn (p, List.map convert_typ (boxed_typ :: args))
+      ATy.Sgn (p, List.map convert_typ (boxed_typ t :: args))
   | FTy.Sgn (p, args) -> ATy.Sgn (p, List.map convert_typ args)
   | FTy.PromotedCtor (d, c, args) -> 
       ATy.PromotedCtor (d, c, List.map convert_typ args)
@@ -103,27 +111,32 @@ let convert_xtor (x: FTy.xtor) : ATy.xtor =
 
 let convert_dec (d: FTy.dec) : ATy.dec =
   let boxed = boxes_value d in
-  let box_first convert boxed_one = function
-      _ :: rest when boxed -> boxed_one :: List.map convert rest
-    | all -> List.map convert all
+  let box_first convert boxed_one all =
+    match boxed, all with
+      Some t, _ :: rest -> boxed_one t :: List.map convert rest
+    | _ -> List.map convert all
   in
   let convert_xtor (x: FTy.xtor) =
     { (convert_xtor x) with
       argument_types = box_first convert_chiral
-        (AB.Prd (convert_typ boxed_typ)) x.argument_types }
+        (fun t -> AB.Prd (convert_typ (boxed_typ t))) x.argument_types }
   in
   { ATy.name = d.FTy.name
   ; data_sort = d.data_sort
   ; usage = d.usage
   ; param_kinds = List.map convert_typ d.param_kinds
-  ; type_args = box_first convert_typ (convert_typ boxed_typ) d.type_args
+  ; type_args =
+      box_first convert_typ (fun t -> convert_typ (boxed_typ t)) d.type_args
   ; xtors = List.map convert_xtor d.xtors
   }
 
 let convert_decs (decs: FTy.dec Common.Identifiers.Path.tbl)
     : ATy.dec Common.Identifiers.Path.tbl =
-  Common.Identifiers.Path.add Prim.boxed_sym (convert_dec boxed_dec)
+  List.fold_left (fun decs t ->
+    Common.Identifiers.Path.add (fst (box_syms t))
+      (convert_dec (boxed_dec t)) decs)
     (Common.Identifiers.Path.map_tbl convert_dec decs)
+    [Common.External.Int; Common.External.Float]
 
 (* ========================================================================= *)
 (* Variable Sets with Multiplicity                                           *)
@@ -189,7 +202,7 @@ let rec free_vars_cmd (cmd: FTm.command) : int VarMap.t =
   | FTm.Lit (_n, v, body) ->
       let body_fv = free_vars_cmd body in
       VarMap.remove v body_fv
-  | FTm.NewInt (k, v, branch, cont) ->
+  | FTm.NewInt (_ty, k, v, branch, cont) ->
       let branch_fv = free_vars_cmd branch in
       let branch_fv' = VarMap.remove v branch_fv in
       let cont_fv = free_vars_cmd cont in
@@ -642,13 +655,13 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       wrap_with_reordering ctx subst
         (ATm.Extern (name, actual_args, r, body'))
 
-  (* NewInt(k, v, branch, cont) - integer continuation
+  (* NewInt(ty, k, v, branch, cont) - continuation for an int or a float
     Similar to New, we need contraction for vars used in both branch and cont
     with move semantics.
     - branch captures vars free in branch body (stored in closure)
     - cont continues with remaining vars + k
     - If a var is free in both, we duplicate via contraction *)
-  | FTm.NewInt (k, v, branch, cont) ->
+  | FTm.NewInt (ty, k, v, branch, cont) ->
       (* Compute FVs of branch (excluding v which is bound) *)
       let branch_fvs_ftm = VarMap.remove v (free_vars_cmd branch) in
       let branch_fvs_renamed = VarMap.fold (fun x count acc ->
@@ -687,7 +700,8 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       (* Cont runs in k :: remaining_ctx *)
       let cont' = linearize_cmd st (k :: remaining_ctx) cont_rename_map cont in
       wrap_with_reordering ctx subst (ATm.NewInt 
-        { k
+        { ty
+        ; k
         ; v
         ; captured_ctx
         ; remaining_ctx
@@ -829,12 +843,13 @@ and linearize_method (st: state) (captured_ctx: Common.Identifiers.Ident.t list)
 (* Definition Translation                                                    *)
 (* ========================================================================= *)
 
-(* boxed: the variables in scope that hold a boxed value *)
-let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
+(* boxed: the variables in scope that hold a boxed value, with its type *)
+let rec box_holes (boxed: Common.External.ext_type VarMap.t)
+    (cmd: FTm.command) : FTm.command =
   (* The variables the statement itself reads as plain values *)
   let plain_uses = match cmd with
       FTm.Let (_, dec, _, args, _) | FTm.Invoke (_, dec, _, args) ->
-        if boxes_value dec then List.tl args else args
+        if boxes_value dec <> None then List.tl args else args
     | FTm.Jump (_, args) | FTm.Extern (_, args, _, _) -> args
     | FTm.Binop (_, x, y, _, _) -> x :: Common.External.operand_vars y
     | FTm.Put (p, v, _, _) -> [p; v]
@@ -843,26 +858,27 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
     | FTm.Fill (_, v, _, _) | FTm.Ret (_, v) | FTm.Take (v, _, _, _) -> [v]
     | _ -> []
   in
-  match List.find_opt (fun v -> VarSet.mem v boxed) plain_uses with
+  match List.find_opt (fun v -> VarMap.mem v boxed) plain_uses with
     Some v ->
       let n = Common.Identifiers.Ident.fresh () in
-      FTm.Switch (v, boxed_dec, [(Prim.boxed_ctor_sym, [], [n],
-        box_holes (VarSet.remove v boxed) (Focused.Reduce.subst_var v n cmd))])
+      let t = VarMap.find v boxed in
+      FTm.Switch (v, boxed_dec t, [(snd (box_syms t), [], [n],
+        box_holes (VarMap.remove v boxed) (Focused.Reduce.subst_var v n cmd))])
   | None ->
       let go = box_holes boxed in
       let branch dec (xtor, ty_vars, term_vars, body) =
-        let boxed = match term_vars with
-            v :: _ when boxes_value dec -> VarSet.add v boxed
+        let boxed = match term_vars, boxes_value dec with
+            v :: _, Some t -> VarMap.add v t boxed
           | _ -> boxed
         in
         (xtor, ty_vars, term_vars, box_holes boxed body)
       in
       match cmd with
-        FTm.Alloc (v, d, FTy.Ext _, body) ->
+        FTm.Alloc (v, d, FTy.Ext t, body) ->
           let root = Common.Identifiers.Ident.fresh () in
-          FTm.Alloc (v, root, boxed_typ,
-            FTm.Unfold ([d], root, boxed_dec, Prim.boxed_ctor_sym,
-              box_holes (VarSet.add v boxed) body))
+          FTm.Alloc (v, root, boxed_typ t,
+            FTm.Unfold ([d], root, boxed_dec t, snd (box_syms t),
+              box_holes (VarMap.add v t boxed) body))
       | FTm.Alloc (v, d, ty, body) -> FTm.Alloc (v, d, ty, go body)
       | FTm.Let (v, dec, xtor, args, body) ->
           FTm.Let (v, dec, xtor, args, go body)
@@ -871,8 +887,8 @@ let rec box_holes (boxed: VarSet.t) (cmd: FTm.command) : FTm.command =
       | FTm.New (v, dec, branches, body) ->
           FTm.New (v, dec, List.map (branch dec) branches, go body)
       | FTm.Lit (n, v, body) -> FTm.Lit (n, v, go body)
-      | FTm.NewInt (k, v, branch, cont) ->
-          FTm.NewInt (k, v, go branch, go cont)
+      | FTm.NewInt (t, k, v, branch, cont) ->
+          FTm.NewInt (t, k, v, go branch, go cont)
       | FTm.NewDest (k, d, ty, branch, cont) ->
           FTm.NewDest (k, d, ty, go branch, go cont)
       | FTm.Binop (op, x, y, r, body) -> FTm.Binop (op, x, y, r, go body)
@@ -896,7 +912,7 @@ let linearize_def (fdef: FTm.definition) : ATm.definition =
   let st = mk_state var_types in
   let ctx_vars = List.map fst fdef.term_params in
   let body' =
-    linearize_cmd st ctx_vars VarMap.empty (box_holes VarSet.empty fdef.body) in
+    linearize_cmd st ctx_vars VarMap.empty (box_holes VarMap.empty fdef.body) in
   { ATm.path = fdef.path
   ; term_params = List.map (fun (v, ct) -> (v, convert_chiral ct)) fdef.term_params
   ; body = body'

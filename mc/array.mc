@@ -113,3 +113,33 @@ end = struct
     let _ = Unsafe.release(arr) in
     ()
 end
+
+--- Arrays of floats: an IntArray of their bits.
+--- The program aborts with the codes of Array.
+module FloatArray: sig
+  type lin t
+
+  --- n elements, all init
+  let make(n: int)(init: float): t
+  let length(arr: t): Tuple.tuple(int)(t)
+  --- For 0 <= i < length
+  let get(arr: t)(i: int): Tuple.tuple(float)(t)
+  let set(arr: t)(i: int)(v: float): t
+  let free(arr: t): unit
+end = struct
+  type t = IntArray.t
+
+  let make(n: int)(init: float): t =
+    IntArray.make(n)(Unsafe.bits_of_float(init))
+
+  let length(arr: t): Tuple.tuple(int)(t) = IntArray.length(arr)
+
+  let get(arr: t)(i: int): Tuple.tuple(float)(t) =
+    let (bits, arr) = IntArray.get(arr)(i) in
+    Tuple.mk_tuple{float}{t}(Unsafe.float_of_bits(bits))(arr)
+
+  let set(arr: t)(i: int)(v: float): t =
+    IntArray.set(arr)(i)(Unsafe.bits_of_float(v))
+
+  let free(arr: t): unit = IntArray.free(arr)
+end

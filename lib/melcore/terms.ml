@@ -69,8 +69,8 @@ type term =
   | Put of term * term
   (* Unsafe.abort{a}(t): the program ends with status t; of any type a *)
   | Abort of (typ option) * term
-  (* The C function of that name called with ints, for an int *)
-  | Extern of string * term list
+  (* The C function called with ints and floats *)
+  | Extern of c_function * term list
 
 and branch =
   (* xtor(ti's) => t; type and term arguments, and return *)
@@ -105,7 +105,7 @@ type typed_term =
   | TypedTake of typed_term * typ  (* p, type of the value *)
   | TypedPut of typed_term * typed_term * typ  (* p, t, unit *)
   | TypedAbort of typed_term * typ  (* status, type of the term *)
-  | TypedExtern of string * typed_term list
+  | TypedExtern of c_function * typed_term list
 
 and typed_clause =
   sym * var list * var list * typed_term
@@ -136,7 +136,7 @@ let get_type (tm: typed_term) : typ =
   | TypedTake (_, ty) -> ty
   | TypedPut (_, _, ty) -> ty
   | TypedAbort (_, ty) -> ty
-  | TypedExtern _ -> Ext Int
+  | TypedExtern (f, _) -> Ext f.result
 
 (** Apply f to every type annotation of a typed term *)
 let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
@@ -1089,26 +1089,43 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
     Lit v -> Ok (TypedLit v, Ext (type_of v), sbs)
 
   | Binop (op, t, u) ->
-      let (left, right, result) = binop_type op in
-      let* (t', _, sbs) = check ctx sbs t (Ext left) in
-      let* (u', _, sbs) = check ctx sbs u (Ext right) in
-      Ok (TypedBinop (op, t', u'), Ext result, sbs)
+      (match float_operator op with
+        None ->
+          let (left, right, result) = binop_type op in
+          let* (t', _, sbs) = check ctx sbs t (Ext left) in
+          let* (u', _, sbs) = check ctx sbs u (Ext right) in
+          Ok (TypedBinop (op, t', u'), Ext result, sbs)
+      (* The operator on floats if one of the operands is a float *)
+      | Some float_op ->
+          let* (t', t_ty, sbs) = infer ctx sbs t in
+          let* (u', u_ty, sbs) = infer ctx sbs u in
+          let is_float ty =
+            match apply_subst sbs ty with Ext Float -> true | _ -> false in
+          let op = if is_float t_ty || is_float u_ty then float_op else op in
+          let (left, right, result) = binop_type op in
+          let* sbs = unify_or_error (Ext left) t_ty sbs in
+          let* sbs = unify_or_error (Ext right) u_ty sbs in
+          Ok (TypedBinop (op, t', u'), Ext result, sbs))
 
   | Unop (op, t) ->
       let (operand, result) = unop_type op in
       let* (t', _, sbs) = check ctx sbs t (Ext operand) in
       Ok (TypedUnop (op, t'), Ext result, sbs)
 
-  | Extern (name, args) ->
-      let rec ints sbs = function
+  (* An argument is a float or else an int *)
+  | Extern (f, args) ->
+      let rec words sbs = function
           [] -> Ok ([], sbs)
         | t :: rest ->
-            let* (t', _, sbs) = check ctx sbs t (Ext Int) in
-            let* (rest', sbs) = ints sbs rest in
+            let* (t', ty, sbs) = infer ctx sbs t in
+            let* sbs = match apply_subst sbs ty with
+                Ext Float -> Ok sbs
+              | _ -> unify_or_error (Ext Int) ty sbs in
+            let* (rest', sbs) = words sbs rest in
             Ok (t' :: rest', sbs)
       in
-      let* (args', sbs) = ints sbs args in
-      Ok (TypedExtern (name, args'), Ext Int, sbs)
+      let* (args', sbs) = words sbs args in
+      Ok (TypedExtern (f, args'), Ext f.result, sbs)
 
   | If (cond, then_branch, else_branch) ->
       let* (cond', _, sbs) = check ctx sbs cond (Ext Bool) in

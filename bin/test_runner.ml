@@ -26,7 +26,7 @@ let undefined_labels (code: ACode.code) : string list =
     List.filter_map (function ACode.LAB l -> Some l | _ -> None) code in
   List.filter_map (function
       ACode.B l | ACode.BEQ l | ACode.BNE l | ACode.BLT l | ACode.BGE l
-    | ACode.ADR (_, l)
+    | ACode.BPL l | ACode.ADR (_, l)
         when l <> "cleanup" && not (List.mem l defined) -> Some l
     | _ -> None) code
 

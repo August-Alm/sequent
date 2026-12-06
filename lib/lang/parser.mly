@@ -17,6 +17,7 @@
 %token <string> IDENT
 %token <string> QIDENT
 %token <int64> INT
+%token <float> FLOAT
 %token <string> STRING
 %token EOF
 
@@ -172,6 +173,7 @@ expr_app:
 
 expr_atom:
   | n = INT { AST_Lit (IntVal n) }
+  | x = FLOAT { AST_Lit (FloatVal x) }
   | s = STRING { AST_String s }
   | KW_TRUE { AST_Lit (BoolVal true) }
   | KW_FALSE { AST_Lit (BoolVal false) }

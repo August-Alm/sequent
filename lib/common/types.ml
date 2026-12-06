@@ -31,6 +31,8 @@ module Prim = struct
   let boxed_ctor_sym = Path.access boxed_sym "mk"
   let lolli_sym = Path.of_primitive 7 "lolli"
   let call_sym = Path.access lolli_sym "call"
+  let boxed_float_sym = Path.of_primitive 8 "boxed_float"
+  let boxed_float_ctor_sym = Path.access boxed_float_sym "mk"
 
   (* The destructor of a function type: apply for ->, call for -o *)
   let arrow_dtor (sym: Path.t) : Path.t option =
