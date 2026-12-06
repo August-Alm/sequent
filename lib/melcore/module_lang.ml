@@ -291,6 +291,18 @@ end
 module Mod_typing = Modules.Typing.Mod_typing(Mod)(Env)(Typing)
 module Link = Modules.Link.Mod_link(Mod)
 
+(* A cast only looks through sealing: where every type is what its
+  implementation says, the type of the term is the type it is cast to *)
+let rec check_casts (path: Path.t) (tm: typed_term) : unit =
+  (match tm with
+    TypedCast (t, ty) when not (equiv Ident.emptytbl (get_type t) ty) ->
+      Typing.error ("In " ^ Path.name path ^ ": Unsafe.cast{" ^
+        Printing.typ_to_string ty ^ "} of a value of type " ^
+        Printing.typ_to_string (get_type t) ^
+        ", which is another type also where nothing is sealed")
+  | _ -> ());
+  List.iter (check_casts path) (subterms tm)
+
 (* A program is the structure that its file is *)
 type program = term_def Mod.structure
 
@@ -313,5 +325,8 @@ let check (program: program) : dec list * typed_definitions =
   Promote.register decs (Path.of_list (List.map (fun (path, def) ->
     (path, map_def Fun.id Fun.id normal def)) source.values));
   (* As a table built by adding the definitions in source order *)
-  (decs, Path.of_list (List.rev_map (fun (path, def) ->
-    (path, map_typed_def Fun.id Fun.id normal def)) flat.values))
+  let defs = List.rev_map (fun (path, def) ->
+    (path, map_typed_def Fun.id Fun.id normal def)) flat.values in
+  List.iter (fun (path, (def: typed_term_def)) ->
+    check_casts path def.body) defs;
+  (decs, Path.of_list defs)

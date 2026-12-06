@@ -334,10 +334,10 @@ let main: int =
   }
     |};
 
-  (* Test 21: A string is printed, and read through views while it is
-    borrowed: a part, and a copy of the part *)
+  (* Test 21: A string is read through views while it is borrowed, and Io
+    shows them: all of it, a part, and a copy of the part *)
   run_test ~libs
-    ~name: "Str: print, borrow, part and copy"
+    ~name: "Str: borrow, part and copy, shown by Io"
     ~expected: 3510
     ~output: "Hello\nellell"
     {|
@@ -353,12 +353,11 @@ let main: int =
   let s = Str.set(s)(1)(101) in
   let s = Str.set(s)(4)(111) in
   let s = Str.set(s)(5)(10) in
-  let s = Str.print(s) in
   match Str.borrow(s)(fun(v: Str.view) =>
+      let _ = Io.show(v) in
       let w = Str.part(v)(1)(3) in
-      let _ = Str.show(w) in
-      let c = Str.print(Str.copy(w)) in
-      let _ = Str.free(c) in
+      let _ = Io.show(w) in
+      let _ = Io.print(Str.copy(w)) in
       total(v)(0)(0) + Str.size(w) * 1000) with
   { mk_tuple(n)(s) => let _ = Str.free(s) in n
   }
@@ -577,6 +576,376 @@ let main: int =
   let y = Array.get{float}(&arr)(3) in
   let _ = Array.free{float}(arr) in
   Float.to_int((x + y + o / 8.0) * 100.0)
+    |};
+
+  (* Test 32: Files: a new one that is written and closed, then written at
+    its end, and one that is emptied when it is created again. A string
+    that is sent comes back. *)
+  run_test ~libs
+    ~name: "Io: create, send, write, append, close"
+    ~expected: 3530
+    ~output: "ellellagain\nHello\n"
+    ~files: [("out.txt", "Hello\nsecond line\nagain\nagain\nagain\n");
+             ("other.txt", "")]
+    {|
+open Stdlib
+
+let total(v: Str.view)(i: int)(acc: int): int =
+  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc + Str.at(v)(i))
+
+let lines(f: file)(line: string)(i: int): tuple(file)(string) =
+  if(i == 0) then Tuple.mk_tuple{file}{string}(f)(line)
+  else
+    let f = Io.send(f)(&line) in
+    lines(f)(line)(i - 1)
+
+let main: int =
+  let s = "Hello\n" in
+  let (n, s) = Str.borrow(s)(fun(v: Str.view) =>
+      let w = Str.part(v)(1)(3) in
+      let _ = Io.show(w) in
+      let _ = Io.print(Str.copy(w)) in
+      total(v)(0)(0) + Str.size(w) * 1000) in
+  let f = Io.create("out.txt") in
+  let f = Io.send(f)(&s) in
+  let f = Io.write(f)("") in
+  let f = Io.write(f)("second line\n") in
+  let _ = Io.close(f) in
+  let f = Io.append("out.txt") in
+  let (f, line) = lines(f)("again\n")(3) in
+  let k = Str.length(&line) in
+  let _ = Io.print(line) in
+  let _ = Io.close(f) in
+  let g = Io.create("other.txt") in
+  let g = Io.write(g)("gone\n") in
+  let _ = Io.close(g) in
+  let g = Io.create("other.txt") in
+  let _ = Io.close(g) in
+  let _ = Io.print(s) in
+  n + 14 + k
+    |};
+
+  (* Test 33: A file that cannot be opened ends the program: one without a
+    name cannot *)
+  run_fail_test ~libs
+    ~name: "Io: a file that cannot be opened"
+    ~expected: "aborted with code 4"
+    {|
+open Stdlib
+
+let main: int =
+  let f = Io.create("") in
+  let _ = Io.close(f) in
+  1
+    |};
+
+  (* Test 34: close ends a file *)
+  run_reject_test ~libs
+    ~name: "Reject: a file written after it is closed"
+    ~expected: "linear variable f must be used exactly once, but is used more than once"
+    {|
+open Stdlib
+
+let main: int =
+  let f = Io.create("out.txt") in
+  let _ = Io.close(f) in
+  let f = Io.write(f)("late\n") in
+  let _ = Io.close(f) in
+  1
+    |};
+
+  (* Test 35: and only close ends it *)
+  run_reject_test ~libs
+    ~name: "Reject: a file that is not closed"
+    ~expected: "linear variable f must be used exactly once, but is never used"
+    {|
+open Stdlib
+
+let main: int =
+  let f = Io.create("out.txt") in
+  let f = Io.write(f)("never closed\n") in
+  1
+    |};
+
+  (* Test 36: A file is read whole, and nothing is left to read then. A
+    name without a file gives no file. *)
+  run_test ~libs
+    ~name: "Io: existing and read"
+    ~expected: 1131208
+    ~output: "first\nsecond\n"
+    ~files: [("note.txt", "first\nsecond\n")]
+    {|
+open Stdlib
+
+let total(v: Str.view)(i: int)(acc: int): int =
+  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc + Str.at(v)(i))
+
+let main: int =
+  let f = Io.create("note.txt") in
+  let f = Io.write(f)("first\nsecond\n") in
+  let _ = Io.close(f) in
+  let missing = match Io.existing("none.txt") with
+    { Option.none => 1000000
+    ; Option.some(g) => let _ = Io.close(g) in 0
+    } in
+  match Io.existing("note.txt") with
+  { Option.none => 0
+  ; Option.some(f) =>
+      let s = Io.read(&f) in
+      let rest = Io.read(&f) in
+      let _ = Io.close(f) in
+      let k = Str.length(&rest) in
+      let _ = Str.free(rest) in
+      let n = Str.length(&s) in
+      let (sum, s) = Str.borrow(s)(fun(v: Str.view) => total(v)(0)(0)) in
+      let _ = Io.print(s) in
+      missing + k * 100000 + n * 10000 + sum
+  }
+    |};
+
+  (* Test 37: The file that may be there is linear as a file is *)
+  run_reject_test ~libs
+    ~name: "Reject: a file that may be there is dropped"
+    ~expected: "linear variable _ must be used exactly once, but is never used"
+    {|
+open Stdlib
+
+let main: int =
+  let _ = Io.existing("note.txt") in
+  1
+    |};
+
+  (* Test 38: FloatArray: a new array of the doubles, a fold that shows its
+    order, and the list in the order of the array *)
+  run_test ~libs
+    ~name: "FloatArray: map, fold, to_list"
+    ~expected: 853225
+    {|
+open Stdlib
+
+let main: int =
+  let b = FloatArray.set(FloatArray.make(3)(1.5))(1)(2.5) in
+  let b = FloatArray.set(b)(2)(4.0) in
+  let doubled = FloatArray.map(fun(x: float) => x * 2.0)(&b) in
+  let s = FloatArray.fold{float}(fun(x: float)(acc: float) => acc * 10.0 + x)(0.0)(&doubled) in
+  let xs = FloatArray.to_list(&b) in
+  let t = List.fold{float}{float}(fun(x: float)(acc: float) => x + acc * 2.0)(0.0)(xs) in
+  let _ = FloatArray.free(b) in
+  let _ = FloatArray.free(doubled) in
+  Float.to_int(s) * 1000 + Float.to_int(t * 10.0)
+    |};
+
+  (* Test 39: Array with elements that have blocks of their own: lists are
+    mapped to their lengths and to longer lists. The new array is as long
+    as the one it is made from. *)
+  run_test ~libs
+    ~name: "Array: map, fold, to_list on lists"
+    ~expected: 332143319
+    {|
+open Stdlib
+
+let main: int =
+  let one = List.cons{int}(1)(List.nil{int}) in
+  let arr = Array.make{list(int)}(3)(one) in
+  let arr = Array.set{list(int)}(arr)(1)(List.cons{int}(5)(List.cons{int}(6)(List.nil{int}))) in
+  let arr = Array.set{list(int)}(arr)(2)(List.cons{int}(7)(List.cons{int}(8)(List.cons{int}(9)(List.nil{int})))) in
+  let lengths = Array.map{list(int)}{int}(fun(xs: list(int)) => List.length{int}(xs))(&arr) in
+  let longer = Array.map{list(int)}{list(int)}(fun(xs: list(int)) => List.cons{int}(9)(xs))(&arr) in
+  let a = Array.fold{int}{int}(fun(x: int)(acc: int) => acc * 10 + x)(0)(&lengths) in
+  let b = Array.fold{list(int)}{int}(fun(xs: list(int))(acc: int) => acc * 10 + List.length{int}(xs))(0)(&longer) in
+  let all = Array.to_list{list(int)}(&arr) in
+  let c = List.fold{list(int)}{int}(fun(xs: list(int))(acc: int) => List.sum(xs) + acc * 2)(0)(all) in
+  let n = Array.length{int}(&lengths) in
+  let _ = Array.free{list(int)}(arr) in
+  let _ = Array.free{int}(lengths) in
+  let _ = Array.free{list(int)}(longer) in
+  n * 100000000 + a * 100000 + b * 100 + c
+    |};
+
+  (* Test 40: Set: thirty elements in no order, twice: the table grows
+    three times and has each element once. Then 21 are removed, and some
+    that are not there. An empty set has nothing and loses nothing. *)
+  run_test ~libs
+    ~name: "Set: add, remove, mem, size, fold, to_list"
+    ~expected: 300923105
+    {|
+open Stdlib
+
+module Int = struct
+  type t = int
+  let less(x: int)(y: int): bool = x < y
+end
+
+module IntSet = Set(Int)
+
+let filled(s: IntSet.t)(i: int): IntSet.t =
+  if(i == 30) then s else filled(IntSet.add(s)(i * 7 % 31))(i + 1)
+
+let thinned(s: IntSet.t)(x: int): IntSet.t =
+  if(20 < x) then s else thinned(IntSet.remove(s)(x))(x + 2)
+
+--- How many elements are not after the one before them
+let unordered(xs: list(int))(last: int): int =
+  match xs with
+  { List.nil => 0
+  ; List.cons(x)(rest) => (if(last < x) then 0 else 1) + unordered(rest)(x)
+  }
+
+let flag(b: bool): int = if(b) then 1 else 0
+
+let main: int =
+  let none = IntSet.make() in
+  let nothing = IntSet.mem(&none)(3) in
+  let none = IntSet.remove(none)(3) in
+  let _ = IntSet.free(none) in
+  let s = filled(IntSet.make())(0) in
+  let s = filled(s)(0) in
+  let full = IntSet.size(&s) in
+  let s = thinned(s)(0) in
+  let s = thinned(s)(1 - 2) in
+  let n = IntSet.size(&s) in
+  let sum = IntSet.fold{int}(fun(x: int)(acc: int) => x + acc)(0)(&s) in
+  let xs = IntSet.to_list(&s) in
+  let a = IntSet.mem(&s)(24) in
+  let b = IntSet.mem(&s)(23) in
+  let c = IntSet.mem(&s)(20) in
+  let d = IntSet.mem(&s)(30) in
+  let _ = IntSet.free(s) in
+  full * 10000000 + n * 100000 + sum * 100
+  + unordered(xs)(0 - 1) * 50 + flag(nothing) * 20
+  + flag(a) * 8 + flag(b) * 4 + flag(c) * 2 + flag(d)
+    |};
+
+  (* Test 41: Sets of two types in one program: points, which have blocks
+    of their own, and floats. The fold shows the order. *)
+  run_test ~libs
+    ~name: "Set: of points and of floats"
+    ~expected: 23211232255
+    {|
+open Stdlib
+
+data point: type where
+  { pt: int -> int -> point
+  }
+
+module Point = struct
+  type t = point
+  let less(p: point)(q: point): bool =
+    match p with
+    { pt(a)(b) =>
+        match q with
+        { pt(c)(d) => if(a == c) then b < d else a < c
+        }
+    }
+end
+
+module Number = struct
+  type t = float
+  let less(x: float)(y: float): bool = x < y
+end
+
+module Points = Set(Point)
+module Numbers = Set(Number)
+
+let weigh(p: point)(acc: int): int =
+  match p with
+  { pt(a)(b) => acc * 100 + a * 10 + b
+  }
+
+let main: int =
+  let s = Points.make() in
+  let s = Points.add(s)(pt(2)(1)) in
+  let s = Points.add(s)(pt(1)(2)) in
+  let s = Points.add(s)(pt(2)(3)) in
+  let s = Points.add(s)(pt(1)(2)) in
+  let s = Points.add(s)(pt(1)(1)) in
+  let s = Points.remove(s)(pt(1)(1)) in
+  let w = Points.fold{int}(weigh)(0)(&s) in
+  let n = Points.size(&s) in
+  let _ = Points.free(s) in
+  let t = Numbers.add(Numbers.add(Numbers.add(Numbers.make())(2.5))(0.5))(2.5) in
+  let m = Numbers.size(&t) in
+  let total = Numbers.fold{float}(fun(x: float)(acc: float) => x + acc * 10.0)(0.0)(&t) in
+  let _ = Numbers.free(t) in
+  w * 100000 + n * 10000 + m * 1000 + Float.to_int(total * 10.0)
+    |};
+
+  (* Test 42: Dict: lists as the values of ints, where a key gets a new
+    value and keys are removed, and an int as the value of a float *)
+  run_test ~libs
+    ~name: "Dict: add, remove, find, size, fold, to_list"
+    ~expected: 6237654485
+    {|
+open Stdlib
+
+module Int = struct
+  type t = int
+  let less(x: int)(y: int): bool = x < y
+end
+
+module Number = struct
+  type t = float
+  let less(x: float)(y: float): bool = x < y
+end
+
+module IntDict = Dict(Int)
+module Prices = Dict(Number)
+
+let ones(n: int): list(int) =
+  if(n == 0) then List.nil{int} else List.cons{int}(1)(ones(n - 1))
+
+let length_or(o: option(list(int)))(d: int): int =
+  match o with
+  { Option.none => d
+  ; Option.some(xs) => List.length{int}(xs)
+  }
+
+let main: int =
+  let d = IntDict.make{list(int)}() in
+  let d = IntDict.add{list(int)}(d)(5)(ones(1)) in
+  let d = IntDict.add{list(int)}(d)(1)(ones(2)) in
+  let d = IntDict.add{list(int)}(d)(9)(ones(3)) in
+  let d = IntDict.add{list(int)}(d)(5)(ones(4)) in
+  let d = IntDict.add{list(int)}(d)(7)(ones(6)) in
+  let d = IntDict.remove{list(int)}(d)(1) in
+  let d = IntDict.remove{list(int)}(d)(4) in
+  let five = IntDict.find{list(int)}(&d)(5) in
+  let two = IntDict.find{list(int)}(&d)(2) in
+  let n = IntDict.size{list(int)}(&d) in
+  let w = IntDict.fold{list(int)}{int}(fun(k: int)(v: list(int))(acc: int) =>
+      acc * 100 + k * 10 + List.length{int}(v))(0)(&d) in
+  let pairs = IntDict.to_list{list(int)}(&d) in
+  let first = match pairs with
+    { List.nil => 0
+    ; List.cons(p)(rest) => Tuple.first{int}{list(int)}(p)
+    } in
+  let _ = IntDict.free{list(int)}(d) in
+  let p = Prices.add{int}(Prices.add{int}(Prices.make{int}())(2.5)(25))(0.5)(5) in
+  let found = Prices.find{int}(&p)(0.5) in
+  let cheap = Option.get_or{int}(0)(found) in
+  let _ = Prices.free{int}(p) in
+  first * 1000000000 + n * 100000000 + w * 1000
+  + length_or(five)(8) * 100 + length_or(two)(8) * 10 + cheap
+    |};
+
+  (* Test 43: The elements of a set are copied: a linear type has none *)
+  run_reject_test ~libs
+    ~name: "Reject: a set of strings"
+    ~expected: "the type t does not match its specification"
+    {|
+open Stdlib
+
+module Text = struct
+  type t = Str.t
+  let less(x: Str.t)(y: Str.t): bool =
+    let _ = Str.free(x) in
+    let _ = Str.free(y) in
+    false
+end
+
+module Texts = Set(Text)
+
+let main: int = 1
     |};
 
   print_summary ()

@@ -309,6 +309,11 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
       (match ann with Some a -> braces (pp_typ ~cfg a) | None -> "") ^
       parens (pp_term ~cfg ~lvl t)
 
+  | Cast (ann, t) ->
+      "Unsafe.cast" ^
+      (match ann with Some a -> braces (pp_typ ~cfg a) | None -> "") ^
+      parens (pp_term ~cfg ~lvl t)
+
   | Extern (f, args) ->
       "extern \"" ^ f.symbol ^ "\"" ^
       String.concat "" (List.map (fun a -> parens (pp_term ~cfg ~lvl a)) args)
@@ -317,7 +322,7 @@ and pp_term_app ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
   match tm with
     Lit _ | Var _ | Sym _ | Binop _ | Unop _ | App _ | Ins _ 
   | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _
-  | Take _ | Put _ | Abort _ | Extern _ ->
+  | Take _ | Put _ | Abort _ | Cast _ | Extern _ ->
       pp_term ~cfg ~lvl tm
   | _ -> parens (pp_term ~cfg ~lvl tm)
 
@@ -455,6 +460,9 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
   | TypedAbort (t, ty) ->
       "Unsafe.abort" ^ braces (pp_typ ~cfg ty) ^ parens (pp_typed_term ~cfg ~lvl t)
 
+  | TypedCast (t, ty) ->
+      "Unsafe.cast" ^ braces (pp_typ ~cfg ty) ^ parens (pp_typed_term ~cfg ~lvl t)
+
   | TypedExtern (f, args) ->
       "extern \"" ^ f.symbol ^ "\"" ^
       String.concat ""
@@ -465,7 +473,7 @@ and pp_typed_term_app ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
     TypedLit _ | TypedVar _ | TypedSym _ | TypedBinop _ | TypedUnop _ | TypedApp _ 
   | TypedIns _ | TypedCtor _ | TypedDtor _
   | TypedAlloc _ | TypedFill _ | TypedCompose _ | TypedFinalize _
-  | TypedTake _ | TypedPut _ | TypedAbort _ | TypedExtern _ ->
+  | TypedTake _ | TypedPut _ | TypedAbort _ | TypedCast _ | TypedExtern _ ->
       pp_typed_term ~cfg ~lvl tm
   | _ -> parens (pp_typed_term ~cfg ~lvl tm)
 

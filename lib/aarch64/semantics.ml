@@ -6,6 +6,10 @@
 open Code
 open Stdint
 
+(** An open file: what it holds, and from where it is read. One that is
+    written is written at its end, and is not read. *)
+type stream = { file: Buffer.t; mutable position: int option }
+
 (** What the runtime of the driver has handed out. Its addresses are far
     above the blocks, and an access there has to be inside a live allocation. *)
 type runtime =
@@ -13,6 +17,8 @@ type runtime =
   ; mutable live: (int * int) list   (* Address and words of each live one *)
   ; contents: (int, int) Hashtbl.t   (* The bytes that were written, by address *)
   ; output: Buffer.t                 (* What was written to the outputs *)
+  ; files: (string, Buffer.t) Hashtbl.t  (* What each file holds, by name *)
+  ; mutable streams: (int * stream) list  (* The open files, by address *)
   }
 
 let runtime_base = 1 lsl 40
@@ -140,13 +146,30 @@ let write (st: state) (mem: int64 array ref) (addr: int) (value: int64) : unit =
     ) [0; 1; 2; 3; 4; 5; 6; 7]
   end else store mem addr value
 
+(** The bytes from an address of the runtime up to a 0 byte *)
+let c_string (rt: runtime) (addr: int) : string =
+  let bytes = Buffer.create 16 in
+  let rec go addr =
+    match read_byte rt addr with
+      0 -> Buffer.contents bytes
+    | byte -> Buffer.add_char bytes (Char.chr byte); go (addr + 1)
+  in
+  go addr
+
 (** What a C function does with its int and its float arguments: those of
-    the driver, write to one of the two outputs, and some of the math
-    library. A float result is given as its bits. *)
+    the driver, write to one of the two outputs, files (they are kept in
+    memory, one without a name cannot be opened, and only one that the
+    program wrote can be read), and some of the math library. A float
+    result is given as its bits. *)
 let call_runtime (rt: runtime) (name: string) (ints: int64 list)
     (floats: float list) : int64 =
   let math =
     [("sqrt", sqrt); ("exp", exp); ("log", log); ("sin", sin); ("cos", cos)] in
+  let stream address =
+    match List.assoc_opt address rt.streams with
+      Some file -> file
+    | None -> failwith (name ^ " of a file that is not open")
+  in
   match List.map Int64.to_int ints, floats with
     [words], [] when name = Runtime.alloc ->
       if words < 0 then failwith "negative size of an allocation";
@@ -170,10 +193,88 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
         Buffer.add_char rt.output (Char.chr (read_byte rt (addr + i)))
       done;
       Int64.of_int bytes
+  | [path; mode], [] when name = "fopen" ->
+      let path = c_string rt path in
+      let held = Hashtbl.find_opt rt.files path in
+      let fresh () = Buffer.create 16 in
+      let opened = match c_string rt mode, held with
+          "w", _ -> Some { file = fresh (); position = None }
+        | "a", _ ->
+            Some { file = Option.value held ~default:(fresh ())
+                 ; position = None }
+        | "r", Some file -> Some { file; position = Some 0 }
+        | "r", None -> None
+        | mode, _ -> failwith ("fopen with mode " ^ mode)
+      in
+      (match opened with
+        Some opened when path <> "" ->
+          Hashtbl.replace rt.files path opened.file;
+          (* An address that is no allocation: only the calls here take it *)
+          let address = rt.next in
+          rt.next <- address + 8;
+          rt.streams <- (address, opened) :: rt.streams;
+          Int64.of_int address
+      | _ -> 0L)
+  | [addr; size; count; address], [] when name = "fwrite" ->
+      let opened = stream address in
+      if size < 0 || count < 0 then
+        failwith "fwrite of a negative number of bytes";
+      if opened.position <> None then 0L
+      else begin
+        for i = 0 to size * count - 1 do
+          Buffer.add_char opened.file (Char.chr (read_byte rt (addr + i)))
+        done;
+        Int64.of_int count
+      end
+  | [addr; size; count; address], [] when name = "fread" ->
+      let opened = stream address in
+      if size < 0 || count < 0 then
+        failwith "fread of a negative number of bytes";
+      (match opened.position with
+        Some from when size > 0 ->
+          let count = min count ((Buffer.length opened.file - from) / size) in
+          for i = 0 to size * count - 1 do
+            write_byte rt (addr + i)
+              (Char.code (Buffer.nth opened.file (from + i)))
+          done;
+          opened.position <- Some (from + size * count);
+          Int64.of_int count
+      | _ -> 0L)
+  | [address], [] when name = "ftell" ->
+      let opened = stream address in
+      Int64.of_int
+        (Option.value opened.position ~default:(Buffer.length opened.file))
+  (* From the start, from where it is read, or from the end *)
+  | [address; offset; from], [] when name = "fseek" ->
+      let opened = stream address in
+      let length = Buffer.length opened.file in
+      let here = Option.value opened.position ~default:length in
+      let target = offset +
+        (match from with
+          0 -> 0 | 1 -> here | 2 -> length
+        | _ -> failwith "fseek from an unknown place") in
+      if target < 0 || target > length then -1L
+      else if opened.position = None && target <> length then
+        failwith "fseek in a file that is written"
+      else begin
+        if opened.position <> None then opened.position <- Some target;
+        0L
+      end
+  | [address], [] when name = "fclose" ->
+      ignore (stream address);
+      rt.streams <- List.remove_assoc address rt.streams;
+      0L
+  (* All bytes are read before one is written: the two may overlap *)
+  | [target; source; bytes], [] when name = "memmove" ->
+      if bytes < 0 then failwith "memmove of a negative number of bytes";
+      List.iteri (fun i byte -> write_byte rt (target + i) byte)
+        (List.init bytes (fun i -> read_byte rt (source + i)));
+      Int64.of_int target
   | [], [x] when List.mem_assoc name math -> bits ((List.assoc name math) x)
   | [], [x; y] when name = "pow" -> bits (x ** y)
   | _ when List.mem name
-      ([Runtime.alloc; Runtime.free; Runtime.abort; "write"; "pow"]
+      ([Runtime.alloc; Runtime.free; Runtime.abort; "write"; "pow";
+        "fopen"; "fwrite"; "fread"; "ftell"; "fseek"; "fclose"; "memmove"]
        @ List.map fst math) ->
       failwith (Printf.sprintf "%s called with %d ints and %d floats" name
         (List.length ints) (List.length floats))
@@ -553,7 +654,8 @@ let initial (code: code) : state =
   ; memory = Array.make (64 + 10 * block_size) 0L
   ; runtime =
       { next = runtime_base; live = []; contents = Hashtbl.create 16
-      ; output = Buffer.create 16 }
+      ; output = Buffer.create 16
+      ; files = Hashtbl.create 4; streams = [] }
   ; o_flag = false; s_flag = false; z_flag = false
   }
 
@@ -602,14 +704,20 @@ let trace ?(max_steps=1000) (st: state) : unit =
   in
   loop st 0
 
-(** Run and return the value in register X1 (return2), and what was written
-    to the outputs. Whatever the runtime handed out has to be given back by
-    then. *)
-let run_and_get_result ?(max_steps=10000) (code: code) : int * string =
+(** Run and return the value in register X1 (return2), what was written to
+    the outputs, and what each file holds, by name. Whatever the runtime
+    handed out has to be given back by then, and every file closed. *)
+let run_and_get_result ?(max_steps=10000) (code: code)
+    : int * string * (string * string) list =
   let st = initial code in
   let final_regs = run ~max_steps st in
   if st.runtime.live <> [] then
     failwith (Printf.sprintf "%d allocations were not released"
       (List.length st.runtime.live));
+  if st.runtime.streams <> [] then
+    failwith (Printf.sprintf "%d files were not closed"
+      (List.length st.runtime.streams));
   (Int64.to_int final_regs.(Register.to_int Register.return2),
-   Buffer.contents st.runtime.output)
+   Buffer.contents st.runtime.output,
+   List.sort compare (Hashtbl.fold (fun name file files ->
+     (name, Buffer.contents file) :: files) st.runtime.files []))

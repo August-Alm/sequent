@@ -3,9 +3,8 @@
 --- borrow lends it to a function, which reads it through views. A view is
 --- not linear, and it is gone when the function is done: all that comes
 --- back is an int, in which no view can hide.
---- The program aborts with code 1 at a byte that is out of bounds, with
---- code 2 at a negative number of bytes, and with code 3 if the output
---- does not take what is printed.
+--- The program aborts with code 1 at a byte that is out of bounds, and
+--- with code 2 at a negative number of bytes.
 module Str: sig
   type lin t
   --- Some of the bytes of a string, while it is borrowed
@@ -19,8 +18,6 @@ module Str: sig
   --- The low byte of v
   let set(s: t)(i: int)(v: int): t
   let free(s: t): unit
-  --- To the standard output
-  let print(s: t): t
   --- What f makes of a view of all bytes
   let borrow(s: t)(f: view -> int): Tuple.tuple(int)(t)
 
@@ -31,8 +28,6 @@ module Str: sig
   let part(v: view)(i: int)(n: int): view
   --- A new string of the bytes
   let copy(v: view): t
-  --- To the standard output
-  let show(v: view): unit
 end = struct
   --- The address of a word with the number of bytes, which follow it. The
   --- byte after the last one is 0, as C wants it.
@@ -41,8 +36,6 @@ end = struct
   --- The address of four words: the address of the first byte, the number
   --- of bytes, the next view of the same borrow, and its first view
   type view = int
-
-  let extern write(fd: int)(p: int)(n: int): int = "write"
 
   let poke_from(s: int)(i: int)(v: int): int =
     if(i == Unsafe.peek(s)) then s
@@ -79,17 +72,6 @@ end = struct
   let free(s: t): unit =
     let _ = Unsafe.release(s) in
     ()
-
-  --- The output may take a part only: then the rest is written again
-  let write_all(p: int)(n: int): unit =
-    if(n == 0) then ()
-    else
-      let k = write(1)(p)(n) in
-      if(0 < k) then write_all(p + k)(n - k) else Unsafe.abort(3)
-
-  let print(s: t): t =
-    let _ = write_all(s + 8)(Unsafe.peek(s)) in
-    s
 
   --- The view of all bytes, with which a borrow begins
   let first_view(s: int): int =
@@ -145,6 +127,4 @@ end = struct
 
   let copy(v: view): t =
     copy_from(room(Unsafe.peek(v + 8)))(Unsafe.peek(v))(0)
-
-  let show(v: view): unit = write_all(Unsafe.peek(v))(Unsafe.peek(v + 8))
 end

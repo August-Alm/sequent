@@ -628,6 +628,9 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
   | "Unsafe.abort" ->
       call ~ty_params:1 1 (fun args ->
         Trm.Abort (Option.map typ (List.nth_opt ty_args 0), List.hd args))
+  | "Unsafe.cast" ->
+      call ~ty_params:1 1 (fun args ->
+        Trm.Cast (Option.map typ (List.nth_opt ty_args 0), List.hd args))
   | _ ->
       if String.starts_with ~prefix:"Unsafe." name
       then failwith ("Unknown operator: " ^ name)

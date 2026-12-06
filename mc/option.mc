@@ -1,9 +1,12 @@
---- Optional values
+--- Optional values. With return and bind, do Option { .. } is a
+--- computation that ends with none at the first step that gives none.
 module Option = struct
   data option: type -> type where
     { none: {a} option(a)
     ; some: {a} a -> option(a)
     }
+
+  let return{a}(x: a): option(a) = some{a}(x)
 
   let get_or{a}(d: a)(o: option(a)): a =
     match o with

@@ -69,6 +69,9 @@ type term =
   | Put of term * term
   (* Unsafe.abort{a}(t): the program ends with status t; of any type a *)
   | Abort of (typ option) * term
+  (* Unsafe.cast{a}(t): t as a value of type a, which is the type of t where
+    nothing is sealed *)
+  | Cast of (typ option) * term
   (* The C function called with ints and floats *)
   | Extern of c_function * term list
 
@@ -105,6 +108,7 @@ type typed_term =
   | TypedTake of typed_term * typ  (* p, type of the value *)
   | TypedPut of typed_term * typed_term * typ  (* p, t, unit *)
   | TypedAbort of typed_term * typ  (* status, type of the term *)
+  | TypedCast of typed_term * typ  (* t, type of the term *)
   | TypedExtern of c_function * typed_term list
 
 and typed_clause =
@@ -136,6 +140,7 @@ let get_type (tm: typed_term) : typ =
   | TypedTake (_, ty) -> ty
   | TypedPut (_, _, ty) -> ty
   | TypedAbort (_, ty) -> ty
+  | TypedCast (_, ty) -> ty
   | TypedExtern (f, _) -> Ext f.result
 
 (** Apply f to every type annotation of a typed term *)
@@ -176,6 +181,7 @@ let rec map_types (f: typ -> typ) (tm: typed_term) : typed_term =
   | TypedTake (p, ty) -> TypedTake (go p, go_typ ty)
   | TypedPut (p, t, ty) -> TypedPut (go p, go t, go_typ ty)
   | TypedAbort (t, ty) -> TypedAbort (go t, go_typ ty)
+  | TypedCast (t, ty) -> TypedCast (go t, go_typ ty)
   | TypedExtern (name, args) -> TypedExtern (name, List.map go args)
 
 (** Apply f to the terms directly inside a typed term *)
@@ -204,6 +210,7 @@ let map_subterms (f: typed_term -> typed_term) (tm: typed_term) : typed_term =
   | TypedTake (p, ty) -> TypedTake (f p, ty)
   | TypedPut (p, t, ty) -> TypedPut (f p, f t, ty)
   | TypedAbort (t, ty) -> TypedAbort (f t, ty)
+  | TypedCast (t, ty) -> TypedCast (f t, ty)
   | TypedExtern (name, args) -> TypedExtern (name, List.map f args)
 
 (** The terms directly inside a typed term *)
@@ -271,6 +278,7 @@ let rec subst_term_in_typed_term (x: Ident.t) (replacement: typed_term) (tm: typ
   | TypedTake (p, ty) -> TypedTake (go p, ty)
   | TypedPut (p, t, ty) -> TypedPut (go p, go t, ty)
   | TypedAbort (t, ty) -> TypedAbort (go t, ty)
+  | TypedCast (t, ty) -> TypedCast (go t, ty)
   | TypedExtern (name, args) -> TypedExtern (name, List.map go args)
 
 (** What can stand in for a variable: using it again evaluates nothing *)
@@ -372,6 +380,7 @@ let rec normalize (tm: typed_term) : typed_term =
   | TypedTake (p, ty) -> TypedTake (normalize p, ty)
   | TypedPut (p, t, ty) -> TypedPut (normalize p, normalize t, ty)
   | TypedAbort (t, ty) -> TypedAbort (normalize t, ty)
+  | TypedCast (t, ty) -> TypedCast (normalize t, ty)
   | TypedExtern (name, args) -> TypedExtern (name, List.map normalize args)
 
 and normalize_clause (xtor_name, ty_vars, tm_vars, body) =
@@ -428,6 +437,7 @@ and normalize_types_only (tm: typed_term) : typed_term =
   | TypedPut (p, t, ty) ->
       TypedPut (normalize_types_only p, normalize_types_only t, ty)
   | TypedAbort (t, ty) -> TypedAbort (normalize_types_only t, ty)
+  | TypedCast (t, ty) -> TypedCast (normalize_types_only t, ty)
   | TypedExtern (name, args) ->
       TypedExtern (name, List.map normalize_types_only args)
 
@@ -507,6 +517,7 @@ let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   | Take (ann, p) -> Take (Option.map ty ann, go p)
   | Put (p, t) -> Put (go p, go t)
   | Abort (ann, t) -> Abort (Option.map ty ann, go t)
+  | Cast (ann, t) -> Cast (Option.map ty ann, go t)
   | Extern (name, args) -> Extern (name, List.map go args)
 
 let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
@@ -545,6 +556,7 @@ let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
   | TypedTake (p, a) -> TypedTake (go p, ty a)
   | TypedPut (p, t, a) -> TypedPut (go p, go t, ty a)
   | TypedAbort (t, a) -> TypedAbort (go t, ty a)
+  | TypedCast (t, a) -> TypedCast (go t, ty a)
   | TypedExtern (name, args) -> TypedExtern (name, List.map go args)
 
 let map_params (ty: typ -> typ) (params: (var * typ) list) : (var * typ) list =
@@ -852,7 +864,7 @@ let rec count_uses (ctx: tc_context) (sbs: subst) (x: var) (tm: typed_term)
         function type it gets says whether it holds a linear value *)
       Use.add (go head) arg_uses
   | TypedIns (t, _, _, _) | TypedFinalize (t, _) | TypedUnop (_, t)
-  | TypedTake (t, _) | TypedAbort (t, _) -> go t
+  | TypedTake (t, _) | TypedAbort (t, _) | TypedCast (t, _) -> go t
   | TypedAll (_, t, ty) -> captured ty (go t)
   | TypedLam (y, _, body, ty) -> captured ty (under [y] body)
   | TypedLet (y, rhs, body, _) -> Use.add (go rhs) (under [y] body)
@@ -1372,6 +1384,15 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
         | None -> Ok (fresh_meta ()) in
       let* (t', _, sbs) = check ctx sbs t (Ext Int) in
       Ok (TypedAbort (t', a), a, sbs)
+
+  (* Unsafe.cast{a}(t) : a   where t is of any type: that it is the type a
+    without sealing is known only when the modules are linked *)
+  | Cast (ann, t) ->
+      let* a = match ann with
+          Some a -> let* () = check_type_args [a] in Ok a
+        | None -> Ok (fresh_meta ()) in
+      let* (t', _, sbs) = infer ctx sbs t in
+      Ok (TypedCast (t', a), a, sbs)
 
   (* let (dj) = d @ ctor{ai} in body : c 
     where d:[1] dest(c), ctor{ai}(bj): c, and dj:[1] dest(bj) *)

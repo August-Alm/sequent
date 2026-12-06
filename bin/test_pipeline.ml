@@ -3535,4 +3535,62 @@ let cell(x: float)(y: float): float =
 let main: int = Unsafe.to_int((boxed(12.0) + cell(24.25)(3.0)) * 100.0)
     |};
 
+  (* Test 146: A cast looks through the seal of a module: a sealed int as
+    an int and back, and a sealed type with a parameter *)
+  run_test
+    ~name: "Unsafe.cast: through the seals of modules"
+    ~expected: 4207
+    {|
+module Counter: sig
+  type lin t
+  let make(n: int): t
+  let stop(c: t): int
+end = struct
+  type t = int
+  let make(n: int): t = n
+  let stop(c: t): int = c
+end
+
+module Wrapped: sig
+  type box: type -> type
+  let wrap{a}(x: a): box(a)
+end = struct
+  type box(a: type) = a
+  let wrap{a}(x: a): box(a) = x
+end
+
+let peek(c: Counter.t): int =
+  let n = Unsafe.cast{int}(c) in
+  let again: Counter.t = Unsafe.cast(n + 1) in
+  Counter.stop(again) * 100
+
+let main: int =
+  let b = Wrapped.wrap{int}(7) in
+  peek(Counter.make(41)) + Unsafe.cast{int}(b)
+    |};
+
+  (* Test 147: A cast does not turn a value into one of another type *)
+  run_reject_test
+    ~name: "Reject: a cast of a list to an int"
+    ~expected: "Unsafe.cast{int} of a value of type list(int), which is another type"
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let main: int = Unsafe.cast{int}(cons{int}(1)(nil{int}))
+    |};
+
+  (* Test 148: Two type variables are two types, whatever they stand for
+    where the function is used *)
+  run_reject_test
+    ~name: "Reject: a cast between two type variables"
+    ~expected: "In coerce: Unsafe.cast{b} of a value of type a"
+    {|
+let coerce{a}{b}(x: a): b = Unsafe.cast{b}(x)
+
+let main: int = coerce{bool}{int}(true)
+    |};
+
   print_summary ()

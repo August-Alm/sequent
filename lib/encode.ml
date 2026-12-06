@@ -725,6 +725,10 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
       let v = Ident.fresh () in
       encode_term_inner ctx (MTm.TypedLet (v, tm, MTm.TypedVar (v, ty), ty))
 
+  (* Unsafe.cast{a}(t) : a
+     The types are one type by now: the term itself *)
+  | MTm.TypedCast (t_tm, _) -> encode_term_inner ctx t_tm
+
   (* Unsafe.abort{a}(t) : a
      Encoded as: μk. ⟨μj. abort(t', j) | μ̃r. end⟩
      Nothing goes to k: the code after an abort is not there. *)

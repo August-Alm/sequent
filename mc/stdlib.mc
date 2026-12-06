@@ -10,6 +10,8 @@ module Stdlib = struct
   include Array
   include Str
   include Io
+  include Set
+  include Dict
   
   type nat = Nat.nat
   type option(a: type) = Option.option(a)
@@ -21,4 +23,5 @@ module Stdlib = struct
   type int_array = IntArray.t
   type float_array = FloatArray.t
   type string = Str.t
+  type file = Io.file
 end

@@ -50,3 +50,5 @@ destinations.txt
 
 # Compiler-generated files (examples/foo.mc is source, examples/foo/ is output)
 examples/*/
+
+advent_of_code/
