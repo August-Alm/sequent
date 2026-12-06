@@ -871,10 +871,11 @@ let main: int =
     |};
 
   (* Test 42: Dict: lists as the values of ints, where a key gets a new
-    value and keys are removed, and an int as the value of a float *)
+    value and keys are removed, the first one and one after it, and an int
+    as the value of a float *)
   run_test ~libs
     ~name: "Dict: add, remove, find, size, fold, to_list"
-    ~expected: 6237654485
+    ~expected: 5209354385
     {|
 open Stdlib
 
@@ -909,7 +910,8 @@ let main: int =
   let d = IntDict.add{list(int)}(d)(7)(ones(6)) in
   let d = IntDict.remove{list(int)}(d)(1) in
   let d = IntDict.remove{list(int)}(d)(4) in
-  let five = IntDict.find{list(int)}(&d)(5) in
+  let d = IntDict.remove{list(int)}(d)(7) in
+  let nine = IntDict.find{list(int)}(&d)(9) in
   let two = IntDict.find{list(int)}(&d)(2) in
   let n = IntDict.size{list(int)}(&d) in
   let w = IntDict.fold{list(int)}{int}(fun(k: int)(v: list(int))(acc: int) =>
@@ -925,7 +927,7 @@ let main: int =
   let cheap = Option.get_or{int}(0)(found) in
   let _ = Prices.free{int}(p) in
   first * 1000000000 + n * 100000000 + w * 1000
-  + length_or(five)(8) * 100 + length_or(two)(8) * 10 + cheap
+  + length_or(nine)(8) * 100 + length_or(two)(8) * 10 + cheap
     |};
 
   (* Test 43: The elements of a set are copied: a linear type has none *)
