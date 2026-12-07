@@ -3593,4 +3593,108 @@ let coerce{a}{b}(x: a): b = Unsafe.cast{b}(x)
 let main: int = coerce{bool}{int}(true)
     |};
 
+  (* Test 149: A linear value lives across a check that may abort. Where
+    the program ends nothing is dropped: a linear value could not be *)
+  run_test
+    ~name: "Abort: a linear value across a check that passes"
+    ~expected: 7
+    {|
+data lin box: type where { box: int -> box }
+
+let grow(n: int): box =
+  if(n == 0) then box(0)
+  else
+    let box(v) = grow(n - 1) in
+    box(v + 1)
+
+let later(n: int): int = if(n == 0) then 0 else later(n - 1) + 1
+
+let main: int =
+  let b = grow(5) in
+  let i = later(2) in
+  let c = if(i < 3) then i else Unsafe.abort(1) in
+  let box(v) = b in
+  c + v
+    |};
+
+  (* Test 150: and the check fails *)
+  run_fail_test
+    ~name: "Abort: a linear value across a check that fails"
+    ~expected: "aborted with code 1"
+    {|
+data lin box: type where { box: int -> box }
+
+let grow(n: int): box =
+  if(n == 0) then box(0)
+  else
+    let box(v) = grow(n - 1) in
+    box(v + 1)
+
+let later(n: int): int = if(n == 0) then 0 else later(n - 1) + 1
+
+let main: int =
+  let b = grow(5) in
+  let i = later(4) in
+  let c = if(i < 3) then i else Unsafe.abort(1) in
+  let box(v) = b in
+  c + v
+    |};
+
+  (* Test 151: A loop in a monad of functions. count gives a function after
+    a test only, so it takes the state itself: with a closure for each
+    round the machine would run out of steps *)
+  run_test
+    ~name: "Arity: a loop in a state monad of functions"
+    ~expected: 333000500500
+    {|
+data both: type where { both: int -> int -> both }
+
+module State = struct
+  let return(x: int): int -> both = fun(s: int) => both(x)(s)
+
+  let bind(m: int -> both)(f: int -> int -> both): int -> both =
+    fun(s: int) =>
+      let both(x)(s) = m(s) in
+      f(x)(s)
+
+  --- Gives the state and adds n to it
+  let tick(n: int): int -> both = fun(s: int) => both(s)(s + n)
+end
+
+let count(i: int)(acc: int): int -> both =
+  if(i == 0) then State.return(acc)
+  else
+    do State {
+      let! x = State.tick(i) in
+      count(i - 1)(acc + x)
+    }
+
+let main: int =
+  let both(x)(s) = count(1000)(0)(0) in
+  x % 1000000 * 1000000 + s
+    |};
+
+  (* Test 152: A function after a match: kept, passed on, and called at
+    once *)
+  run_test
+    ~name: "Arity: a function after a match"
+    ~expected: 103
+    {|
+data shape: type where { square: shape; double: shape }
+
+let op(s: shape): int -> int =
+  match s with
+  { square => fun(x: int) => if(x < 0) then op(s)(0) else x * x
+  ; double => fun(x: int) => x + x
+  }
+
+let twice(f: int -> int)(x: int): int = f(f(x))
+
+let later(n: int): int = if(n == 0) then 0 else later(n - 1) + 1
+
+let main: int =
+  let f = op(square) in
+  twice(f)(later(3)) + twice(op(double))(later(5)) + op(double)(later(1))
+    |};
+
   print_summary ()

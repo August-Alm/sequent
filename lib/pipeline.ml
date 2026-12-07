@@ -116,11 +116,14 @@ module MelcoreStage = struct
   let inline (defs: MTerms.typed_definitions) : MTerms.typed_definitions =
     prune (Melcore.Inline.definitions defs)
     
+  (* Normal forms, and then functions with all their parameters: see
+    Melcore.Arity. The entry point keeps the parameters it is run with. *)
   let normalize (defs: MTerms.typed_definitions)
       : MTerms.typed_definitions =
     Path.to_list defs
     |> List.map (fun (p, def) -> (p, MTerms.normalize_def def))
     |> Path.of_list
+    |> Melcore.Arity.definitions ~fixed:is_main
   
   let encode (decs: MTypes.dec list) (defs: MTerms.typed_definitions)
       : (CTypes.context * CTerms.definition Path.tbl, string) result =

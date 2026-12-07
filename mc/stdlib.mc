@@ -33,4 +33,5 @@ module Stdlib = struct
   type string = Str.t
   type file = Io.file
   type lifetime = Life.lifetime
+  type bo(l: Life.lifetime)(a: type) = Bo.bo(l)(a)
 end

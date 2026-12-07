@@ -258,6 +258,14 @@ and free_vars_branch ((_, ty_vars, term_vars, body): FTm.branch) : int VarMap.t 
   let fv = List.fold_left (fun acc v -> VarMap.remove v acc) body_fv ty_vars in
   List.fold_left (fun acc v -> VarMap.remove v acc) fv term_vars
 
+(* Straight code up to the end of the program, as after Unsafe.abort *)
+let rec ends_program (cmd: FTm.command) : bool =
+  match cmd with
+    FTm.End -> true
+  | FTm.Lit (_, _, body) | FTm.Binop (_, _, _, _, body)
+  | FTm.Unop (_, _, _, body) | FTm.Extern (_, _, _, body) -> ends_program body
+  | _ -> false
+
 (* ========================================================================= *)
 (* Linearization State                                                       *)
 (* ========================================================================= *)
@@ -455,6 +463,12 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
   let fv = VarMap.fold (fun v count acc ->
     VarMap.add (apply_rename rename_map v) count acc
   ) fv_ftm VarMap.empty in
+  (* Where the program ends nothing is dropped: a linear value could not be *)
+  let fv =
+    if ends_program cmd then
+      List.fold_left (fun acc v ->
+        if VarMap.mem v acc then acc else VarMap.add v 1 acc) fv ctx
+    else fv in
   match cmd with
   (* let v = m(args); s
     Consumes: args (captured_ctx)

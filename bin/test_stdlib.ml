@@ -334,37 +334,7 @@ let main: int =
   }
     |};
 
-  (* Test 21: A string is read through views while it is borrowed, and Io
-    shows them: all of it, a part, and a copy of the part *)
-  run_test ~libs
-    ~name: "Str: borrow, part and copy, shown by Io"
-    ~expected: 3510
-    ~output: "Hello\nellell"
-    {|
-open Stdlib
-open Tuple
-
-let total(v: Str.view)(i: int)(acc: int): int =
-  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc + Str.at(v)(i))
-
-let main: int =
-  let s = Str.make(6)(108) in
-  let s = Str.set(s)(0)(72) in
-  let s = Str.set(s)(1)(101) in
-  let s = Str.set(s)(4)(111) in
-  let s = Str.set(s)(5)(10) in
-  match Str.borrow(s)(fun(v: Str.view) =>
-      let _ = Io.show(v) in
-      let w = Str.part(v)(1)(3) in
-      let _ = Io.show(w) in
-      let _ = Io.print(Str.copy(w)) in
-      total(v)(0)(0) + Str.size(w) * 1000)
-  with
-  { mk_tuple(n)(s) => let _ = Str.free(s) in n
-  }
-    |};
-
-  (* Test 22: A byte is 0 to 255: of a larger value the low byte is kept *)
+  (* Test 21: A byte is 0 to 255: of a larger value the low byte is kept *)
   run_test ~libs
     ~name: "Str: bytes above 127, the low byte, the last byte"
     ~expected: 9255200
@@ -388,7 +358,7 @@ let main: int =
   }
     |};
 
-  (* Test 23: The bytes of a string are checked as the elements of an array *)
+  (* Test 22: The bytes of a string are checked as the elements of an array *)
   run_fail_test ~libs
     ~name: "Str: byte out of bounds"
     ~expected: "aborted with code 1"
@@ -402,22 +372,7 @@ let main: int =
   }
     |};
 
-  (* Test 24: Only an int leaves a borrow: a function that reads the view
-    would read it after the string is gone *)
-  run_reject_test ~libs
-    ~name: "Reject: a function that reads a view leaves the borrow"
-    ~expected: "view -> int ≠ Stdlib.Str.view -> int -> int"
-    {|
-open Stdlib
-open Tuple
-
-let main: int =
-  match Str.borrow(Str.make(3)(65))(fun(v: Str.view) => fun(i: int) => Str.at(v)(i)) with
-  { mk_tuple(g)(s) => let _ = Str.free(s) in g(0)
-  }
-    |};
-
-  (* Test 25: The escapes of a string literal, and a character that takes
+  (* Test 23: The escapes of a string literal, and a character that takes
     two bytes. Io.print ends the string that it prints. *)
   run_test ~libs
     ~name: "String literal: escapes, printed by Io"
@@ -425,27 +380,31 @@ let main: int =
     ~output: "tab\tquote\" backslash\\ \xc3\xa4 end\n"
     {|
 open Stdlib
-open Tuple
 
-let total(v: Str.view)(i: int)(acc: int): int =
-  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc * 2 + Str.at(v)(i))
+let total(s: string)(i: int)(n: int)(acc: int): tuple(int)(string) =
+  if(i == n) then Tuple.mk_tuple{int}{string}(acc)(s)
+  else
+    let c = Str.get(&s)(i) in
+    total(s)(i + 1)(n)(acc * 2 + c)
 
 let main: int =
   let _ = Io.print("tab\tquote\" backslash\\ ä end\n") in
   let _ = Io.print("") in
-  match Str.borrow("a\0\n\r\\")(fun(v: Str.view) => total(v)(0)(0) + 1000000 * Str.size(v)) with
-  { mk_tuple(n)(s) => let _ = Str.free(s) in n
-  }
+  let s = "a\0\n\r\\" in
+  let n = Str.length(&s) in
+  let sum = total(&s)(0)(n)(0) in
+  let _ = Str.free(s) in
+  sum + 1000000 * n
     |};
 
-  (* Test 26: The example of the readme, as it is in its file *)
+  (* Test 24: The example of the readme, as it is in its file *)
   run_test ~libs
     ~name: "The example examples/hello.mc"
     ~expected: 14
     ~output: "Hello, world!\n"
     (In_channel.with_open_bin "examples/hello.mc" In_channel.input_all);
 
-  (* Test 27: let (x, y) takes the pairs of the library apart, also where
+  (* Test 25: let (x, y) takes the pairs of the library apart, also where
     Tuple is not open *)
   run_test ~libs
     ~name: "let (x, y): the pairs of the library"
@@ -469,7 +428,7 @@ let main: int =
   sum(a)(0)(k)(0)
     |};
 
-  (* Test 28: With &, an array and a string stay under their names while
+  (* Test 26: With &, an array and a string stay under their names while
     they are read *)
   run_test ~libs
     ~name: "&: an array and a string that their calls give back"
@@ -498,7 +457,7 @@ let main: int =
   sum(a)(0)(k)(0) * 1000 + n * 1000 + c
     |};
 
-  (* Test 29: The Float module: the area of the unit circle in 400 slices,
+  (* Test 27: The Float module: the area of the unit circle in 400 slices,
     and the C functions against each other *)
   run_test ~libs
     ~name: "Float: conversions and the C functions"
@@ -520,7 +479,7 @@ let main: int =
   + Float.to_int(e * 1000.0 + 0.5) - 2000
     |};
 
-  (* Test 30: FloatArray: the squares of 0.5, 1.0, .., 10.0 *)
+  (* Test 28: FloatArray: the squares of 0.5, 1.0, .., 10.0 *)
   run_test ~libs
     ~name: "FloatArray: make, set, get, length, free"
     ~expected: 385000
@@ -548,7 +507,7 @@ let main: int =
   Float.to_int(sum(a)(0)(n)(0.0) * 500.0) + Float.to_int(first * 4.0) * 26250
     |};
 
-  (* Test 31: The library at float: lists, options, tuples and arrays *)
+  (* Test 29: The library at float: lists, options, tuples and arrays *)
   run_test ~libs
     ~name: "Floats in List, Option, Tuple and Array"
     ~expected: 4725
@@ -579,20 +538,23 @@ let main: int =
   Float.to_int((x + y + o / 8.0) * 100.0)
     |};
 
-  (* Test 32: Files: a new one that is written and closed, then written at
+  (* Test 30: Files: a new one that is written and closed, then written at
     its end, and one that is emptied when it is created again. A string
     that is sent comes back. *)
   run_test ~libs
     ~name: "Io: create, send, write, append, close"
-    ~expected: 3530
-    ~output: "ellellagain\nHello\n"
+    ~expected: 530
+    ~output: "again\nHello\n"
     ~files: [("out.txt", "Hello\nsecond line\nagain\nagain\nagain\n");
              ("other.txt", "")]
     {|
 open Stdlib
 
-let total(v: Str.view)(i: int)(acc: int): int =
-  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc + Str.at(v)(i))
+let total(s: string)(i: int)(n: int)(acc: int): tuple(int)(string) =
+  if(i == n) then Tuple.mk_tuple{int}{string}(acc)(s)
+  else
+    let c = Str.get(&s)(i) in
+    total(s)(i + 1)(n)(acc + c)
 
 let lines(f: file)(line: string)(i: int): tuple(file)(string) =
   if(i == 0) then Tuple.mk_tuple{file}{string}(f)(line)
@@ -602,11 +564,7 @@ let lines(f: file)(line: string)(i: int): tuple(file)(string) =
 
 let main: int =
   let s = "Hello\n" in
-  let (n, s) = Str.borrow(s)(fun(v: Str.view) =>
-      let w = Str.part(v)(1)(3) in
-      let _ = Io.show(w) in
-      let _ = Io.print(Str.copy(w)) in
-      total(v)(0)(0) + Str.size(w) * 1000) in
+  let n = total(&s)(0)(6)(0) in
   let f = Io.create("out.txt") in
   let f = Io.send(f)(&s) in
   let f = Io.write(f)("") in
@@ -626,7 +584,7 @@ let main: int =
   n + 14 + k
     |};
 
-  (* Test 33: A file that cannot be opened ends the program: one without a
+  (* Test 31: A file that cannot be opened ends the program: one without a
     name cannot *)
   run_fail_test ~libs
     ~name: "Io: a file that cannot be opened"
@@ -640,7 +598,7 @@ let main: int =
   1
     |};
 
-  (* Test 34: close ends a file *)
+  (* Test 32: close ends a file *)
   run_reject_test ~libs
     ~name: "Reject: a file written after it is closed"
     ~expected: "linear variable f must be used exactly once, but is used more than once"
@@ -655,7 +613,7 @@ let main: int =
   1
     |};
 
-  (* Test 35: and only close ends it *)
+  (* Test 33: and only close ends it *)
   run_reject_test ~libs
     ~name: "Reject: a file that is not closed"
     ~expected: "linear variable f must be used exactly once, but is never used"
@@ -668,7 +626,7 @@ let main: int =
   1
     |};
 
-  (* Test 36: A file is read whole, and nothing is left to read then. A
+  (* Test 34: A file is read whole, and nothing is left to read then. A
     name without a file gives no file. *)
   run_test ~libs
     ~name: "Io: existing and read"
@@ -678,8 +636,11 @@ let main: int =
     {|
 open Stdlib
 
-let total(v: Str.view)(i: int)(acc: int): int =
-  if(i == Str.size(v)) then acc else total(v)(i + 1)(acc + Str.at(v)(i))
+let total(s: string)(i: int)(n: int)(acc: int): tuple(int)(string) =
+  if(i == n) then Tuple.mk_tuple{int}{string}(acc)(s)
+  else
+    let c = Str.get(&s)(i) in
+    total(s)(i + 1)(n)(acc + c)
 
 let main: int =
   let f = Io.create("note.txt") in
@@ -698,13 +659,13 @@ let main: int =
       let k = Str.length(&rest) in
       let _ = Str.free(rest) in
       let n = Str.length(&s) in
-      let (sum, s) = Str.borrow(s)(fun(v: Str.view) => total(v)(0)(0)) in
+      let sum = total(&s)(0)(n)(0) in
       let _ = Io.print(s) in
       missing + k * 100000 + n * 10000 + sum
   }
     |};
 
-  (* Test 37: The file that may be there is linear as a file is *)
+  (* Test 35: The file that may be there is linear as a file is *)
   run_reject_test ~libs
     ~name: "Reject: a file that may be there is dropped"
     ~expected: "linear variable _ must be used exactly once, but is never used"
@@ -716,7 +677,7 @@ let main: int =
   1
     |};
 
-  (* Test 38: FloatArray: a new array of the doubles, a fold that shows its
+  (* Test 36: FloatArray: a new array of the doubles, a fold that shows its
     order, and the list in the order of the array *)
   run_test ~libs
     ~name: "FloatArray: map, fold, to_list"
@@ -736,7 +697,7 @@ let main: int =
   Float.to_int(s) * 1000 + Float.to_int(t * 10.0)
     |};
 
-  (* Test 39: Array with elements that have blocks of their own: lists are
+  (* Test 37: Array with elements that have blocks of their own: lists are
     mapped to their lengths and to longer lists. The new array is as long
     as the one it is made from. *)
   run_test ~libs
@@ -763,7 +724,7 @@ let main: int =
   n * 100000000 + a * 100000 + b * 100 + c
     |};
 
-  (* Test 40: Set: thirty elements in no order, twice: the table grows
+  (* Test 38: Set: thirty elements in no order, twice: the table grows
     three times and has each element once. Then 21 are removed, and some
     that are not there. An empty set has nothing and loses nothing. *)
   run_test ~libs
@@ -812,7 +773,7 @@ let main: int =
   + flag(a) * 8 + flag(b) * 4 + flag(c) * 2 + flag(d)
     |};
 
-  (* Test 41: Sets of two types in one program: points, which have blocks
+  (* Test 39: Sets of two types in one program: points, which have blocks
     of their own, and floats. The fold shows the order. *)
   run_test ~libs
     ~name: "Set: of points and of floats"
@@ -859,7 +820,7 @@ let main: int =
   w * 100000 + n * 10000 + m * 1000 + Float.to_int(total * 10.0)
     |};
 
-  (* Test 42: Dict: lists as the values of ints, where a key gets a new
+  (* Test 40: Dict: lists as the values of ints, where a key gets a new
     value and keys are removed, the first one and one after it, and an int
     as the value of a float *)
   run_test ~libs
@@ -909,7 +870,7 @@ let main: int =
   + length_or(nine)(8) * 100 + length_or(two)(8) * 10 + cheap
     |};
 
-  (* Test 43: The elements of a set are copied: a linear type has none *)
+  (* Test 41: The elements of a set are copied: a linear type has none *)
   run_reject_test ~libs
     ~name: "Reject: a set of strings"
     ~expected: "the type t does not match its specification"
@@ -929,7 +890,7 @@ module Texts = Set(Text)
 let main: int = 1
     |};
 
-  (* Test 44: Float.parse: each string that is its float sets one bit *)
+  (* Test 42: Float.parse: each string that is its float sets one bit *)
   run_test ~libs
     ~name: "Float.parse: digits, a sign, and . or , as the marker"
     ~expected: 2047
@@ -958,7 +919,7 @@ let main: int =
   + is("007,250")(7.25)(1024)
     |};
 
-  (* Test 45: Float.parse: each string that is no float sets one bit: / and
+  (* Test 43: Float.parse: each string that is no float sets one bit: / and
     : are the bytes before 0 and after 9. One bit is the sign of -0.0 *)
   run_test ~libs
     ~name: "Float.parse: none for what is not a float"
@@ -1000,7 +961,7 @@ let main: int =
   + no("1:2")(16384)
     |};
 
-  (* Test 46: Int.parse: each string that is its int sets one bit. The
+  (* Test 44: Int.parse: each string that is its int sets one bit. The
     largest and the smallest int, and two next to where the room ends *)
   run_test ~libs
     ~name: "Int.parse: digits and a sign"
@@ -1030,7 +991,7 @@ let main: int =
   + is("9223372036854775799")((tenth - 1) * 10 + 9)(512)
     |};
 
-  (* Test 47: Str.cmp: each pair that compares as it should sets one bit.
+  (* Test 45: Str.cmp: each pair that compares as it should sets one bit.
     A beginning of a string, 0 bytes inside, a byte above 127, and a first
     byte against a later one. The machine's memcmp gives a C int, and it
     stops at a byte outside of a string: the 20 against none. *)
@@ -1074,7 +1035,7 @@ let main: int =
   + is(Str.make(20)(0))("")(1)(8192)
     |};
 
-  (* Test 48: Two strings are lent for one lifetime and read with its key.
+  (* Test 46: Two strings are lent for one lifetime and read with its key.
     That the lifetime is over gives both back *)
   run_test ~libs
     ~name: "Lending: two strings in one lifetime"
@@ -1103,7 +1064,7 @@ let main: int =
   a * 1000 + b
     |};
 
-  (* Test 49: A writer is lent on to read for a shorter lifetime, comes
+  (* Test 47: A writer is lent on to read for a shorter lifetime, comes
     back when that is over, and writes again *)
   run_test ~libs
     ~name: "Lending: write, relend, read, write"
@@ -1131,7 +1092,7 @@ let main: int =
   c0 * 1000000 + c2 * 1000 + c
     |};
 
-  (* Test 50: One digit for each comparison, plus 1: a byte that differs
+  (* Test 48: One digit for each comparison, plus 1: a byte that differs
     where the shorter string is the greater, the same string, a beginning
     of a string, and 20 bytes against none both ways, where a longer
     comparison leaves the string. The copy lives on, and its last byte
@@ -1174,7 +1135,7 @@ let main: int =
   k * 10000000000 + digits * 1000 + d
     |};
 
-  (* Test 51: As test 49, for an array of ints *)
+  (* Test 49: As test 47, for an array of ints *)
   run_test ~libs
     ~name: "Lending: an array of ints"
     ~expected: 3120007120
@@ -1202,7 +1163,7 @@ let main: int =
   k * 1000000000 + c0 * 1000000 + c2 * 1000 + c
     |};
 
-  (* Test 52: A writer of an array of floats turns into a share *)
+  (* Test 50: A writer of an array of floats turns into a share *)
   run_test ~libs
     ~name: "Lending: an array of floats"
     ~expected: 2225375
@@ -1225,7 +1186,7 @@ let main: int =
   + Float.to_int((x0 + x1) * 100.0)
     |};
 
-  (* Test 53: The steps of a do block pass the key on unseen *)
+  (* Test 51: The steps of a do block pass the key on unseen *)
   run_test ~libs
     ~name: "Lending: a do block of Bo"
     ~expected: 97098
@@ -1251,7 +1212,7 @@ let main: int =
   r
     |};
 
-  (* Test 54: The first read ties the share to its lifetime *)
+  (* Test 52: The first read ties the share to its lifetime *)
   run_reject_test ~libs
     ~name: "Reject: a read with the key of another lifetime"
     ~expected: "Stdlib.LentStr.share(l) ≠ Stdlib.LentStr.share(l)"
@@ -1270,7 +1231,7 @@ let main: int =
   a + b
     |};
 
-  (* Test 55: The key is gone when the lifetime is over *)
+  (* Test 53: The key is gone when the lifetime is over *)
   run_reject_test ~libs
     ~name: "Reject: a read after the lifetime is over"
     ~expected: "linear variable n must be used exactly once, but is used more than once"
@@ -1287,7 +1248,7 @@ let main: int =
   c
     |};
 
-  (* Test 56: What is lent has to come back *)
+  (* Test 54: What is lent has to come back *)
   run_reject_test ~libs
     ~name: "Reject: a lent string that is never reclaimed"
     ~expected: "linear variable x must be used exactly once, but is never used"
@@ -1303,7 +1264,7 @@ let main: int =
   a
     |};
 
-  (* Test 57: A writer that is lent on is gone until it comes back *)
+  (* Test 55: A writer that is lent on is gone until it comes back *)
   run_reject_test ~libs
     ~name: "Reject: a write while the writer is lent on"
     ~expected: "linear variable m must be used exactly once, but is used more than once"
@@ -1327,7 +1288,7 @@ let main: int =
   c0
     |};
 
-  (* Test 58: The share of a writer needs the keys of both lifetimes *)
+  (* Test 56: The share of a writer needs the keys of both lifetimes *)
   run_reject_test ~libs
     ~name: "Reject: a read after the shorter lifetime is over"
     ~expected: "Stdlib.LentStr.share(l) ≠ Stdlib.LentStr.share('Stdlib.Life.lifetime.meet(l)(l))"
@@ -1348,7 +1309,7 @@ let main: int =
   c0
     |};
 
-  (* Test 59: A share is to read *)
+  (* Test 57: A share is to read *)
   run_reject_test ~libs
     ~name: "Reject: a write through a share"
     ~expected: "Stdlib.LentStr.mut(l) ≠ Stdlib.LentStr.share("
@@ -1364,7 +1325,7 @@ let main: int =
   0
     |};
 
-  (* Test 60: The library checks an index when the program runs *)
+  (* Test 58: The library checks an index when the program runs *)
   run_fail_test ~libs
     ~name: "Lending: index out of bounds"
     ~expected: "aborted with code 1"
@@ -1378,6 +1339,116 @@ let main: int =
   let a = Bytes.at(&n)(v)(3) in
   let _ = Str.free(Borrow.reclaim(x)(Life.finish(n))) in
   a
+    |};
+
+  (* Test 59: A loop in Bo. sum gives a computation after a test only, so
+    it takes the key itself: with a closure for each byte the machine
+    would run out of steps *)
+  run_test ~libs
+    ~name: "Lending: a loop in Bo over 800 bytes"
+    ~expected: 77600
+    {|
+open Stdlib
+
+let at{l: lifetime}(v: LentStr.share(l))(i: int): bo(l)(int) =
+  Bo.lift(fun(n: Life.now(l)) =o Bytes.at(n)(v)(i))
+
+let sum{l: lifetime}(v: LentStr.share(l))(i: int)(k: int)(acc: int)
+    : bo(l)(int) =
+  if(i == k) then Bo.return(acc)
+  else
+    do Bo {
+      let! c = at(v)(i) in
+      sum(v)(i + 1)(k)(acc + c)
+    }
+
+let main: int =
+  let s = Str.make(800)(97) in
+  let Life.begun(n) = Life.start() in
+  let (v, x) = LentStr.lend(s) in
+  let total = Bo.run(&n)(sum(v)(0)(800)(0)) in
+  let _ = Str.free(Borrow.reclaim(x)(Life.finish(n))) in
+  total
+    |};
+
+  (* Test 60: A definition that does something before it gives its
+    function does it where it is called, not where the function is: in a
+    let, in the call that gives the function, in a test and in a match *)
+  run_test ~libs
+    ~name: "Arity: work before the function stays at the call"
+    ~expected: 6567
+    ~output: "made\nmade\ntested\nmatched\nbetween\n"
+    {|
+open Stdlib
+
+let noisy(x: int): int -> int =
+  let _ = Io.print("made\n") in
+  fun(y: int) => if(y < 0) then noisy(x)(0) else x + y
+
+--- Its function comes from a call
+let again(x: int): int -> int =
+  if(x < 0) then again(0) else noisy(x)
+
+let loud(x: int): int =
+  let _ = Io.print("tested\n") in
+  x
+
+--- Its test does something
+let choosy(x: int): int -> int =
+  if(loud(x) < 0) then fun(y: int) => choosy(0)(y) else fun(y: int) => x * y
+
+let seen(x: int): option(int) =
+  let _ = Io.print("matched\n") in
+  Option.some(x)
+
+--- and so does what it matches on
+let fussy(x: int): int -> int =
+  match seen(x) with
+  { Option.none => fun(y: int) => fussy(0)(y)
+  ; Option.some(z) => fun(y: int) => z - y
+  }
+
+let main: int =
+  let f = noisy(1) in
+  let g = again(2) in
+  let h = choosy(3) in
+  let i = fussy(9) in
+  let _ = Io.print("between\n") in
+  f(2) + f(3) + g(4) * 10 + h(5) * 100 + i(4) * 1000
+    |};
+
+  (* Test 61: The arguments of a call that gives too few are evaluated
+    once and in their order, before the function of the others is there.
+    That is a function of the missing ones only: slow is called with two *)
+  run_test ~libs
+    ~name: "Arity: the arguments of a call with too few"
+    ~expected: 8742
+    ~output: "first\nsecond\nmade\nbetween\n"
+    {|
+open Stdlib
+
+let add3(a: int)(b: int)(c: int): int =
+  if(c < 0) then add3(a)(b)(0) else a + b * 10 + c * 100
+
+let first(x: int): int =
+  let _ = Io.print("first\n") in
+  x
+
+let second(x: int): int =
+  let _ = Io.print("second\n") in
+  x
+
+--- Takes two arguments, and then gives a function
+let slow(a: int)(b: int): int -> int =
+  let _ = Io.print("made\n") in
+  fun(c: int) => if(c < 0) then slow(a)(b)(0) else a + b + c
+
+let main: int =
+  let f = add3(first(1))(second(2)) in
+  let g = slow(1) in
+  let h = g(2) in
+  let _ = Io.print("between\n") in
+  f(3) + f(4) + h(5) * 1000
     |};
 
   print_summary ()

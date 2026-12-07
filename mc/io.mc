@@ -3,15 +3,13 @@
 --- The program aborts with code 3 if a file or an output does not take
 --- what is written or does not give what is read, and with code 4 if a
 --- file that is to be written cannot be opened.
---- This module is unsafe: it reads a string and a view the way Str lays
---- them out, which nothing here says.
+--- This module is unsafe: it reads a string the way Str lays it out,
+--- which nothing here says.
 module Io: sig
   type lin file
 
   --- To the standard output; the string is gone then
   let print(s: Str.t): unit
-  --- To the standard output
-  let show(v: Str.view): unit
 
   --- A new file of that name, or the emptied one that was there
   let create(name: Str.t): file
@@ -51,12 +49,6 @@ end = struct
     let a = Unsafe.cast{int}(s) in
     let _ = write_all(a + 8)(Unsafe.peek(a)) in
     Str.free(Unsafe.cast{Str.t}(a))
-
-  --- A view is the address of two words: the address of its first byte,
-  --- and the number of bytes
-  let show(v: Str.view): unit =
-    let d = Unsafe.cast{int}(v) in
-    write_all(Unsafe.peek(d))(Unsafe.peek(d + 8))
 
   --- Opened as fopen of C does with the mode of that letter: 0 if it
   --- cannot be

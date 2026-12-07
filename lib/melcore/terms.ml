@@ -288,10 +288,16 @@ let is_value (tm: typed_term) : bool =
   | TypedCtor (_, _, _, [], _) -> true
   | _ -> false
 
+(** What evaluates nothing and can be written twice at no cost *)
+let is_atom (tm: typed_term) : bool =
+  match tm with TypedVar _ | TypedLit _ -> true | _ -> false
+
 (** Normalize a typed term:
     - Beta-reduce term applications to weak head normal form (WHNF)
     - Strongly reduce type instantiations (recurse under all binders)
     - Inline let-bound values (variables, lambdas, foralls, literals)
+    - Move the application to a variable or literal into the branches of
+      an if or a match, where it may meet a lambda
     
     WHNF means we reduce until the head is not a redex, but don't reduce
     under term-level binders (lambdas). Type instantiations are reduced
@@ -333,6 +339,15 @@ let rec normalize (tm: typed_term) : typed_term =
           let sbs = Ident.add tv ty_arg Ident.emptytbl in
           let inst_body = subst_type_in_typed_term sbs body in
           normalize (TypedApp (inst_body, arg, result_ty))
+      (* (if c then t else u) x → if c then t x else u x *)
+      | TypedIf (c, t, u, _) when is_atom arg ->
+          TypedIf (c, normalize (TypedApp (t, arg, result_ty)),
+            normalize (TypedApp (u, arg, result_ty)), result_ty)
+      | TypedMatch (scrut, clauses, _) when is_atom arg ->
+          TypedMatch (scrut, List.map (fun (xtor, ty_vars, tm_vars, body) ->
+            (xtor, ty_vars, tm_vars,
+             normalize (TypedApp (body, arg, result_ty)))
+          ) clauses, result_ty)
       | _ ->
           (* Can't reduce head, return with normalized function and argument *)
           TypedApp (f', normalize arg, result_ty))
