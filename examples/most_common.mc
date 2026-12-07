@@ -25,7 +25,7 @@ let counted(cs: counts)(x: int): counts =
   Counts.add(cs)(x)(Option.get_or(0)(seen) + 1)
 
 --- Counts the numbers from byte i on: digits, with other bytes between
---- them. x is what the digits just before i make, if there are any.
+--- them; x is what the digits just before i make, if there are any.
 let numbers
     (text: string)(n: int)(i: int)(x: int)(any: bool)
     (cs: counts): tuple(string)(counts) =
@@ -41,7 +41,8 @@ let numbers
 
 --- Takes the most common number out: 1 if there is none
 let most_common(cs: counts): tuple(int)(counts) =
-  let best = Counts.fold(fun(x: int)(times: int)(best: tuple(int)(int)) =>
+  let best = Counts.fold(
+    fun(x: int)(times: int)(best: tuple(int)(int)) =>
       if(second(best) < times) then mk_tuple(x)(times) else best
     )(mk_tuple(1)(0))(&cs) in
   let x = first(best) in
