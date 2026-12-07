@@ -1,7 +1,5 @@
-code pair: type -> type -> type where
-  { fst: {a}{b} pair(a)(b) -> a
-  ; snd: {a}{b} pair(a)(b) -> b
-  }
+open Stdlib
+open Pair
 
 let fib(n: int): pair(int)(int) =
   if(n == 0) then
