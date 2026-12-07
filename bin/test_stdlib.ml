@@ -1074,4 +1074,310 @@ let main: int =
   + is(Str.make(20)(0))("")(1)(8192)
     |};
 
+  (* Test 48: Two strings are lent for one lifetime and read with its key.
+    That the lifetime is over gives both back *)
+  run_test ~libs
+    ~name: "Lending: two strings in one lifetime"
+    ~expected: 294295
+    {|
+open Stdlib
+
+let sum{l: lifetime}(n: Life.now(l))(v: LentStr.share(l))(i: int)(k: int)
+    (acc: int): tuple(int)(Life.now(l)) =
+  if(i == k) then Tuple.mk_tuple{int}{Life.now(l)}(acc)(n)
+  else
+    let c = Bytes.at(&n)(v)(i) in
+    sum(n)(v)(i + 1)(k)(acc + c)
+
+let main: int =
+  let s = "abc" in
+  let t = "abd" in
+  let Life.begun(n) = Life.start() in
+  let (v, lent_s) = LentStr.lend(s) in
+  let (w, lent_t) = LentStr.lend(t) in
+  let a = sum(&n)(v)(0)(3)(0) in
+  let b = sum(&n)(w)(0)(3)(0) in
+  let e = Life.finish(n) in
+  let _ = Str.free(Borrow.reclaim(lent_s)(e)) in
+  let _ = Str.free(Borrow.reclaim(lent_t)(e)) in
+  a * 1000 + b
+    |};
+
+  (* Test 49: A writer is lent on to read for a shorter lifetime, comes
+    back when that is over, and writes again *)
+  run_test ~libs
+    ~name: "Lending: write, relend, read, write"
+    ~expected: 120099120
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(na) = Life.start() in
+  let (m, lent) = LentStr.lend_mut(s) in
+  let (m, na) = Bytes.set(na)(m)(0)(120) in
+  let Life.begun(nb) = Life.start() in
+  let (v, back) = LentStr.relend(m) in
+  let n = Life.both(nb)(na) in
+  let c0 = Bytes.at(&n)(v)(0) in
+  let c2 = Bytes.at(&n)(v)(2) in
+  let (nb, na) = Life.apart(n) in
+  let m = Borrow.reclaim(back)(Life.finish(nb)) in
+  let (m, na) = Bytes.set(na)(m)(2)(c0) in
+  let _ = LentStr.drop(m) in
+  let s = Borrow.reclaim(lent)(Life.finish(na)) in
+  let c = Str.get(&s)(2) in
+  let _ = Str.free(s) in
+  c0 * 1000000 + c2 * 1000 + c
+    |};
+
+  (* Test 50: One digit for each comparison, plus 1: a byte that differs
+    where the shorter string is the greater, the same string, a beginning
+    of a string, and 20 bytes against none both ways, where a longer
+    comparison leaves the string. The copy lives on, and its last byte
+    is read *)
+  run_test ~libs
+    ~name: "Lending: Bytes.cmp, size and copy"
+    ~expected: 40210220100
+    {|
+open Stdlib
+
+let main: int =
+  let a = "abcd" in
+  let b = "abd" in
+  let zeros = Str.make(20)(0) in
+  let none = "" in
+  let Life.begun(n) = Life.start() in
+  let (v, lent_a) = LentStr.lend(a) in
+  let (w, lent_b) = LentStr.lend(b) in
+  let (z, lent_zeros) = LentStr.lend(zeros) in
+  let (o, lent_none) = LentStr.lend(none) in
+  let less = Bytes.cmp(&n)(v)(w) in
+  let more = Bytes.cmp(&n)(w)(v) in
+  let same = Bytes.cmp(&n)(v)(v) in
+  let digits = (less + 1) * 100 + (more + 1) * 10 + same + 1 in
+  let shorter = Bytes.cmp(&n)(o)(v) in
+  let longer = Bytes.cmp(&n)(v)(o) in
+  let digits = digits * 100 + (shorter + 1) * 10 + longer + 1 in
+  let past = Bytes.cmp(&n)(z)(o) in
+  let before = Bytes.cmp(&n)(o)(z) in
+  let digits = digits * 100 + (past + 1) * 10 + before + 1 in
+  let k = Bytes.size(&n)(v) in
+  let twin = Bytes.copy(&n)(v) in
+  let e = Life.finish(n) in
+  let _ = Str.free(Borrow.reclaim(lent_a)(e)) in
+  let _ = Str.free(Borrow.reclaim(lent_b)(e)) in
+  let _ = Str.free(Borrow.reclaim(lent_zeros)(e)) in
+  let _ = Str.free(Borrow.reclaim(lent_none)(e)) in
+  let d = Str.get(&twin)(3) in
+  let _ = Str.free(twin) in
+  k * 10000000000 + digits * 1000 + d
+    |};
+
+  (* Test 51: As test 49, for an array of ints *)
+  run_test ~libs
+    ~name: "Lending: an array of ints"
+    ~expected: 3120007120
+    {|
+open Stdlib
+
+let main: int =
+  let a = IntArray.make(3)(7) in
+  let Life.begun(na) = Life.start() in
+  let (m, lent) = LentIntArray.lend_mut(a) in
+  let (m, na) = Ints.set(na)(m)(0)(120) in
+  let Life.begun(nb) = Life.start() in
+  let (v, back) = LentIntArray.relend(m) in
+  let n = Life.both(nb)(na) in
+  let c0 = Ints.get(&n)(v)(0) in
+  let c2 = Ints.get(&n)(v)(2) in
+  let k = Ints.length(&n)(v) in
+  let (nb, na) = Life.apart(n) in
+  let m = Borrow.reclaim(back)(Life.finish(nb)) in
+  let (m, na) = Ints.set(na)(m)(2)(c0) in
+  let _ = LentIntArray.drop(m) in
+  let a = Borrow.reclaim(lent)(Life.finish(na)) in
+  let c = IntArray.get(&a)(2) in
+  let _ = IntArray.free(a) in
+  k * 1000000000 + c0 * 1000000 + c2 * 1000 + c
+    |};
+
+  (* Test 52: A writer of an array of floats turns into a share *)
+  run_test ~libs
+    ~name: "Lending: an array of floats"
+    ~expected: 2225375
+    {|
+open Stdlib
+
+let main: int =
+  let a = FloatArray.make(2)(1.5) in
+  let Life.begun(n) = Life.start() in
+  let (m, lent) = LentFloatArray.lend_mut(a) in
+  let (m, n) = Floats.set(n)(m)(1)(2.25) in
+  let v = LentFloatArray.share(m) in
+  let x0 = Floats.get(&n)(v)(0) in
+  let x1 = Floats.get(&n)(v)(1) in
+  let k = Floats.length(&n)(v) in
+  let a = Borrow.reclaim(lent)(Life.finish(n)) in
+  let back = FloatArray.get(&a)(1) in
+  let _ = FloatArray.free(a) in
+  k * 1000000 + Float.to_int(back * 100.0) * 1000
+  + Float.to_int((x0 + x1) * 100.0)
+    |};
+
+  (* Test 53: The steps of a do block pass the key on unseen *)
+  run_test ~libs
+    ~name: "Lending: a do block of Bo"
+    ~expected: 97098
+    {|
+open Stdlib
+
+let at{l: lifetime}(v: LentStr.share(l))(i: int): Bo.bo(l)(int) =
+  Bo.lift(fun(n: Life.now(l)) =o Bytes.at(n)(v)(i))
+
+let first_two{l: lifetime}(v: LentStr.share(l)): Bo.bo(l)(int) =
+  do Bo {
+    let! a = at(v)(0) in
+    let! b = at(v)(1) in
+    return! a * 1000 + b
+  }
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(n) = Life.start() in
+  let (v, x) = LentStr.lend(s) in
+  let r = Bo.run(&n)(first_two(v)) in
+  let _ = Str.free(Borrow.reclaim(x)(Life.finish(n))) in
+  r
+    |};
+
+  (* Test 54: The first read ties the share to its lifetime *)
+  run_reject_test ~libs
+    ~name: "Reject: a read with the key of another lifetime"
+    ~expected: "Stdlib.LentStr.share(l) ≠ Stdlib.LentStr.share(l)"
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(n1) = Life.start() in
+  let Life.begun(n2) = Life.start() in
+  let (v, x) = LentStr.lend(s) in
+  let a = Bytes.at(&n1)(v)(0) in
+  let b = Bytes.at(&n2)(v)(0) in
+  let _ = Life.finish(n2) in
+  let _ = Str.free(Borrow.reclaim(x)(Life.finish(n1))) in
+  a + b
+    |};
+
+  (* Test 55: The key is gone when the lifetime is over *)
+  run_reject_test ~libs
+    ~name: "Reject: a read after the lifetime is over"
+    ~expected: "linear variable n must be used exactly once, but is used more than once"
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(n) = Life.start() in
+  let (v, x) = LentStr.lend(s) in
+  let _ = Str.free(Borrow.reclaim(x)(Life.finish(n))) in
+  let (c, n) = Bytes.at(n)(v)(0) in
+  let _ = Life.finish(n) in
+  c
+    |};
+
+  (* Test 56: What is lent has to come back *)
+  run_reject_test ~libs
+    ~name: "Reject: a lent string that is never reclaimed"
+    ~expected: "linear variable x must be used exactly once, but is never used"
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(n) = Life.start() in
+  let (v, x) = LentStr.lend(s) in
+  let a = Bytes.at(&n)(v)(0) in
+  let e = Life.finish(n) in
+  a
+    |};
+
+  (* Test 57: A writer that is lent on is gone until it comes back *)
+  run_reject_test ~libs
+    ~name: "Reject: a write while the writer is lent on"
+    ~expected: "linear variable m must be used exactly once, but is used more than once"
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(na) = Life.start() in
+  let (m, lent) = LentStr.lend_mut(s) in
+  let Life.begun(nb) = Life.start() in
+  let (v, back) = LentStr.relend(m) in
+  let (m, na) = Bytes.set(na)(m)(0)(120) in
+  let n = Life.both(nb)(na) in
+  let c0 = Bytes.at(&n)(v)(0) in
+  let (nb, na) = Life.apart(n) in
+  let m2 = Borrow.reclaim(back)(Life.finish(nb)) in
+  let _ = LentStr.drop(m) in
+  let _ = LentStr.drop(m2) in
+  let _ = Str.free(Borrow.reclaim(lent)(Life.finish(na))) in
+  c0
+    |};
+
+  (* Test 58: The share of a writer needs the keys of both lifetimes *)
+  run_reject_test ~libs
+    ~name: "Reject: a read after the shorter lifetime is over"
+    ~expected: "Stdlib.LentStr.share(l) ≠ Stdlib.LentStr.share('Stdlib.Life.lifetime.meet(l)(l))"
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(na) = Life.start() in
+  let (m, lent) = LentStr.lend_mut(s) in
+  let Life.begun(nb) = Life.start() in
+  let (v, back) = LentStr.relend(m) in
+  let m = Borrow.reclaim(back)(Life.finish(nb)) in
+  let (m, na) = Bytes.set(na)(m)(0)(120) in
+  let c0 = Bytes.at(&na)(v)(0) in
+  let _ = LentStr.drop(m) in
+  let _ = Str.free(Borrow.reclaim(lent)(Life.finish(na))) in
+  c0
+    |};
+
+  (* Test 59: A share is to read *)
+  run_reject_test ~libs
+    ~name: "Reject: a write through a share"
+    ~expected: "Stdlib.LentStr.mut(l) ≠ Stdlib.LentStr.share("
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(n) = Life.start() in
+  let (v, x) = LentStr.lend(s) in
+  let (v, n) = Bytes.set(n)(v)(0)(120) in
+  let _ = Str.free(Borrow.reclaim(x)(Life.finish(n))) in
+  0
+    |};
+
+  (* Test 60: The library checks an index when the program runs *)
+  run_fail_test ~libs
+    ~name: "Lending: index out of bounds"
+    ~expected: "aborted with code 1"
+    {|
+open Stdlib
+
+let main: int =
+  let s = "abc" in
+  let Life.begun(n) = Life.start() in
+  let (v, x) = LentStr.lend(s) in
+  let a = Bytes.at(&n)(v)(3) in
+  let _ = Str.free(Borrow.reclaim(x)(Life.finish(n))) in
+  a
+    |};
+
   print_summary ()

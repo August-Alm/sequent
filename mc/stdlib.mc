@@ -13,7 +13,14 @@ module Stdlib = struct
   include Io
   include Set
   include Dict
-  
+  include Borrow
+
+  module LentStr = Lend(OwnedStr)
+  module LentIntArray = Lend(OwnedIntArray)
+  module LentFloatArray = Lend(OwnedFloatArray)
+
+  include Lent
+
   type nat = Nat.nat
   type option(a: type) = Option.option(a)
   type tuple(a: type)(b: type) = Tuple.tuple(a)(b)
@@ -25,4 +32,5 @@ module Stdlib = struct
   type float_array = FloatArray.t
   type string = Str.t
   type file = Io.file
+  type lifetime = Life.lifetime
 end
