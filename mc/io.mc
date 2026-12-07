@@ -1,12 +1,22 @@
---- Input and output: the standard output, and files.
+--- Input and output: the standard output, files, and the arguments that
+--- the program is run with.
 --- A file is linear: every operation gives it back, and close ends it.
 --- The program aborts with code 3 if a file or an output does not take
---- what is written or does not give what is read, and with code 4 if a
---- file that is to be written cannot be opened.
+--- what is written or does not give what is read, with code 4 if a file
+--- that is to be written cannot be opened, with code 1 at an argument
+--- that is not there, and with code 5 at one that is no int.
 --- This module is unsafe: it reads a string the way Str lays it out,
---- which nothing here says.
+--- which nothing here says. Needs Option, Tuple, Str and Int.
 module Io: sig
   type lin file
+
+  --- The number of arguments, with the name of the program, which is
+  --- argument 0
+  let argc(): int
+  --- For 0 <= i < argc(): the argument, as a new string
+  let argv_str(i: int): Str.t
+  --- The argument as an int: all of it has to be one, as for Int.parse
+  let argv_int(i: int): int
 
   --- To the standard output; the string is gone then
   let print(s: Str.t): unit
@@ -35,6 +45,29 @@ end = struct
   let extern ftell(f: int): int = "ftell"
   let extern fseek(f: int)(offset: int)(from: int): int = "fseek"
   let extern fclose(f: int): int = "fclose"
+  let extern arguments(): int = "seq_argc"
+  --- The number of bytes of argument i, or -1 if there is none
+  let extern argument_size(i: int): int = "seq_argv_size"
+  let extern argument_copy(i: int)(to: int): int = "seq_argv_copy"
+
+  let argc(): int = arguments()
+
+  let argv_str(i: int): Str.t =
+    let n = argument_size(i) in
+    if(n < 0) then Unsafe.abort(1)
+    else
+      let a = Unsafe.cast{int}(Str.make(n)(0)) in
+      let _ = argument_copy(i)(a + 8) in
+      Unsafe.cast{Str.t}(a)
+
+  let argv_int(i: int): int =
+    let s = argv_str(i) in
+    let x = Int.parse(&s) in
+    let _ = Str.free(s) in
+    match x with
+    { Option.none => Unsafe.abort(5)
+    ; Option.some(n) => n
+    }
 
   --- The output may take a part only: then the rest is written again
   let write_all(p: int)(n: int): unit =

@@ -17,6 +17,7 @@ let fib(n: int): pair(int)(int) =
     else
       new pair(int)(int) { fst => d; snd => c + d }
 
---- The n:th Fibonacci.
-let main(n: int): int =
-  fst{int}{int}(fib(n))
+--- The n:th Fibonacci, for the n that the program is run with. Needs the
+--- library: compile mc/stdlib.mc with this file.
+let main(): int =
+  fst{int}{int}(fib(Stdlib.Io.argv_int(1)))

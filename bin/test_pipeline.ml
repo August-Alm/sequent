@@ -107,7 +107,7 @@ let apply(h: (int -> int) -> int): int = h(double)
 
 let add3(x: int)(y: int)(z: int): int = x + y + z
 
-let main: int =
+let main(): int =
   let f = add3(1) in
   apply(fun(g: int -> int) => g(2)) + f(2)(3) + double(2) + 1
     |};
@@ -120,7 +120,7 @@ let main: int =
 let countdown(n: int): int =
   if(n == 0) then 0 else countdown(n - 1)
 
-let main: int = countdown(5)
+let main(): int = countdown(5)
     |};
 
   (* Test 11: Recursive sum *)
@@ -132,7 +132,7 @@ let main: int = countdown(5)
 let sum(n: int): int =
   if(n == 0) then 0 else n + sum(n - 1)
 
-let main: int = sum(5)
+let main(): int = sum(5)
     |};
 
   (* Test 12: The primitive type bool *)
@@ -143,7 +143,7 @@ let main: int = sum(5)
 let bool_to_int(b: bool): int =
   if(b) then 1 else 0
 
-let main: int = bool_to_int(true)
+let main(): int = bool_to_int(true)
     |};
 
   (* Test 13: Bool negation *)

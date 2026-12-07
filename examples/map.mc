@@ -23,7 +23,10 @@ let foldl{a}{b}(f: b -> a -> a)(init: a)(ys: list(b)): a =
   ; cons{b}(y)(ys) => foldl{a}{b}(f)(f(y)(init))(ys)
   }
 
-let main(n: int): int =
+--- For the n that the program is run with. Needs the library: compile
+--- mc/stdlib.mc with this file.
+let main(): int =
+  let n = Stdlib.Io.argv_int(1) in
   let xs = cons{int}(n)(cons{int}(n)(nil{int})) in
   let f = fun(x: int) => x + 1 in
   let ys = map{int}{int}(f)(xs) in

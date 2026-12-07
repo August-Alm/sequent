@@ -243,7 +243,7 @@ dune build
 ### Run Compiler
 
 ```bash
-$ dune exec bin/compile.exe -- --link examples/fibonacci.mc examples/fibonacci/fibonacci
+$ dune exec bin/compile.exe -- --link mc/stdlib.mc examples/fibonacci.mc examples/fibonacci/fibonacci
 $ cd examples/fibonacci
 $ sudo chmod +x fibonacci
 $ ./fibonacci 1000
@@ -317,7 +317,7 @@ This compiler is based on:
 - [x] Strings (bytes, in the library; literals)
 - [x] Array support
 - [x] Output to stdout, and calls of C functions on ints
-- [ ] Input, files, and printing of numbers
+- [x] Input, files, and printing of numbers
 - [x] Sweeter syntax and inference
 - [ ] Nicer error messages
 - [x] Module system

@@ -19,6 +19,7 @@ type runtime =
   ; output: Buffer.t                 (* What was written to the outputs *)
   ; files: (string, Buffer.t) Hashtbl.t  (* What each file holds, by name *)
   ; mutable streams: (int * stream) list  (* The open files, by address *)
+  ; arguments: string array          (* Those of the program, its name first *)
   }
 
 let runtime_base = 1 lsl 40
@@ -185,6 +186,16 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
       0L
   | [code], [] when name = Runtime.abort ->
       failwith (Printf.sprintf "aborted with code %d" code)
+  | [], [] when name = "seq_argc" ->
+      Int64.of_int (Array.length rt.arguments)
+  | [i], [] when name = "seq_argv_size" ->
+      if i < 0 || i >= Array.length rt.arguments then -1L
+      else Int64.of_int (String.length rt.arguments.(i))
+  | [i; addr], [] when name = "seq_argv_copy" ->
+      if i >= 0 && i < Array.length rt.arguments then
+        String.iteri (fun at byte ->
+          write_byte rt (addr + at) (Char.code byte)) rt.arguments.(i);
+      0L
   | [fd; addr; bytes], [] when name = "write" ->
       if fd <> 1 && fd <> 2 then
         failwith (Printf.sprintf "write to file descriptor %d" fd);
@@ -285,7 +296,7 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
   | _ when List.mem name
       ([Runtime.alloc; Runtime.free; Runtime.abort; "write"; "pow";
         "fopen"; "fwrite"; "fread"; "ftell"; "fseek"; "fclose"; "memmove";
-        "memcmp"]
+        "memcmp"; "seq_argc"; "seq_argv_size"; "seq_argv_copy"]
        @ List.map fst math) ->
       failwith (Printf.sprintf "%s called with %d ints and %d floats" name
         (List.length ints) (List.length floats))
@@ -647,8 +658,9 @@ let step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
   
   | LAB _ -> failwith "jumped between instructions (label)"
 
-(** Create initial state from code *)
-let initial (code: code) : state =
+(** Create initial state from code. The program is run with the arguments,
+    its name first. *)
+let initial ?(arguments=["program"]) (code: code) : state =
   let regs = Array.make 31 0L in
   (* x0 = heap pointer, x1 = free list pointer 
     Each block needs 144 bytes (18 words × 8 bytes each):
@@ -666,7 +678,8 @@ let initial (code: code) : state =
   ; runtime =
       { next = runtime_base; live = []; contents = Hashtbl.create 16
       ; output = Buffer.create 16
-      ; files = Hashtbl.create 4; streams = [] }
+      ; files = Hashtbl.create 4; streams = []
+      ; arguments = Array.of_list arguments }
   ; o_flag = false; s_flag = false; z_flag = false
   }
 
@@ -718,9 +731,9 @@ let trace ?(max_steps=1000) (st: state) : unit =
 (** Run and return the value in register X1 (return2), what was written to
     the outputs, and what each file holds, by name. Whatever the runtime
     handed out has to be given back by then, and every file closed. *)
-let run_and_get_result ?(max_steps=10000) (code: code)
+let run_and_get_result ?(max_steps=10000) ?arguments (code: code)
     : int * string * (string * string) list =
-  let st = initial code in
+  let st = initial ?arguments code in
   let final_regs = run ~max_steps st in
   if st.runtime.live <> [] then
     failwith (Printf.sprintf "%d allocations were not released"

@@ -56,9 +56,9 @@ let print_header (name: string) (libs: string list) (before: string list)
 
 (** A program through all stages: the value that the abstract machine
     computes, what the program wrote, and its files by name, or what went
-    wrong on the way *)
-let run_stages ?(trace=false) ?(print_asm=false) (libs: string list)
-    (before: string list) (source: string)
+    wrong on the way. It is run with the arguments, its name first. *)
+let run_stages ?(trace=false) ?(print_asm=false) ?arguments
+    (libs: string list) (before: string list) (source: string)
     : (int * string * (string * string) list, string) result =
     (* Stage 1: Parse and desugar *)
     let* program = to_melcore libs before source in
@@ -187,7 +187,8 @@ let run_stages ?(trace=false) ?(print_asm=false) (libs: string list)
     end;
 
     (* Stage 12: Evaluate using Aarch64 semantics *)
-    let* result = Pipe.EmitStage.eval ~trace ~max_steps:50000 asm_code in
+    let* result =
+      Pipe.EmitStage.eval ~trace ~max_steps:50000 ?arguments asm_code in
     print_endline "12. Aarch64 eval: OK";
 
     Ok result
@@ -196,9 +197,10 @@ let run_stages ?(trace=false) ?(print_asm=false) (libs: string list)
     files, it must have left exactly those, each with its name and what it
     holds *)
 let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ?output
-    ?files ~name ~expected (source: string) =
+    ?files ?arguments ~name ~expected (source: string) =
   print_header name libs before source;
-  let result = run_stages ~trace ~print_asm libs before source in
+  let result =
+    run_stages ~trace ~print_asm ?arguments libs before source in
 
   print_newline ();
   (match result with
@@ -264,9 +266,10 @@ let run_reject_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
 
 (** The source must pass every stage, and the abstract machine must then
     stop with a message that contains [expected]. *)
-let run_fail_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
+let run_fail_test ?(libs=[]) ?(before=[]) ?arguments ~name ~expected
+    (source: string) =
   print_header name libs before source;
-  let result = run_stages libs before source in
+  let result = run_stages ?arguments libs before source in
   print_newline ();
   (match result with
     Error msg when contains msg "Assembly evaluation error"

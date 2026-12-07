@@ -1451,4 +1451,48 @@ let main: int =
   f(3) + f(4) + h(5) * 1000
     |};
 
+  (* Test 62: The arguments that a program is run with: how many, with its
+    name, which is the first, one as a string and one as an int *)
+  run_test ~libs
+    ~name: "Io: the arguments of the program"
+    ~arguments: ["prog"; "42"; "hello"]
+    ~expected: 304205
+    ~output: "helloprog"
+    {|
+open Stdlib
+
+let main: int =
+  let s = Io.argv_str(2) in
+  let n = Str.length(&s) in
+  let _ = Io.print(s) in
+  let _ = Io.print(Io.argv_str(0)) in
+  Io.argc() * 100000 + Io.argv_int(1) * 100 + n
+    |};
+
+  (* Test 63: An argument that is not there ends the program *)
+  run_fail_test ~libs
+    ~name: "Io: an argument that is not there"
+    ~arguments: ["prog"; "42"; "hello"]
+    ~expected: "aborted with code 1"
+    {|
+open Stdlib
+
+let main: int =
+  let s = Io.argv_str(3) in
+  let n = Str.length(&s) in
+  let _ = Str.free(s) in
+  n
+    |};
+
+  (* Test 64: and so does one that is to be an int and is none *)
+  run_fail_test ~libs
+    ~name: "Io: an argument that is no int"
+    ~arguments: ["prog"; "42"; "hello"]
+    ~expected: "aborted with code 5"
+    {|
+open Stdlib
+
+let main: int = Io.argv_int(2)
+    |};
+
   print_summary ()
