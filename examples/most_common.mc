@@ -1,10 +1,12 @@
 open Stdlib
 open Tuple
 
---- Solution to Advent of Code 2026 1A.
---- The three most common numbers of a file, multiplied. The file has one
---- number on each line, and the program is run with its name. Of numbers
---- that are as common as each other the larger ones are taken.
+(*
+  Solution to Advent of Code 2026 1A.
+  The three most common numbers of a file, multiplied. The file has one
+  number on each line, and the program is run with its name. Of numbers
+  that are as common as each other the larger ones are taken.
+*)
 
 module Counts = Dict(Int)
 
@@ -23,6 +25,8 @@ let contents(name: string): string =
 let counted(cs: counts)(x: int): counts =
   let seen = Counts.find(&cs)(x) in
   Counts.add(cs)(x)(Option.get_or(0)(seen) + 1)
+
+let const: int = 42
 
 --- Counts the numbers from byte i on: digits, with other bytes between
 --- them; x is what the digits just before i make, if there are any.

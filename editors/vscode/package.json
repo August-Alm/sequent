@@ -1,0 +1,35 @@
+{
+  "name": "melcore",
+  "displayName": "Melcore",
+  "description": "Syntax highlighting for Melcore, the language of the Sequent compiler",
+  "version": "0.2.0",
+  "publisher": "sequent",
+  "engines": {
+    "vscode": "^1.75.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "melcore",
+        "aliases": [
+          "Melcore",
+          "melcore"
+        ],
+        "extensions": [
+          ".mc"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "melcore",
+        "scopeName": "source.melcore",
+        "path": "./syntaxes/melcore.tmLanguage.json"
+      }
+    ]
+  }
+}

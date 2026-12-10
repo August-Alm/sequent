@@ -1,0 +1,206 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Melcore",
+  "scopeName": "source.melcore",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#expression-start" },
+    { "include": "#declarations" },
+    { "include": "#keywords" },
+    { "include": "#numbers" },
+    { "include": "#names" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.triple-dash.melcore",
+          "match": "---.*$"
+        },
+        { "include": "#block-comment" }
+      ]
+    },
+    "block-comment": {
+      "name": "comment.block.melcore",
+      "begin": "\\(\\*",
+      "end": "\\*\\)",
+      "patterns": [
+        { "include": "#block-comment" }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.melcore",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        {
+          "name": "constant.character.escape.melcore",
+          "match": "\\\\[ntr0\\\\\"]"
+        },
+        {
+          "name": "invalid.illegal.escape.melcore",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "expression-start": {
+      "comment": "After a token that an expression follows, over space and comments: a let there is a local one. Any other let defines.",
+      "begin": "(=>|=o(?![\\w']))|(=(?![=>]))|((?<![.\\w'])in(?![\\w']))|((?<![.\\w'])(?:then|else|match)(?![\\w']))|((?<![.\\w'])return!)|(==|<)|(&&|\\|\\|)|([+*/%]|-(?!-|>|o(?![\\w'])))|[({]",
+      "beginCaptures": {
+        "1": { "name": "keyword.operator.arrow.melcore" },
+        "2": { "name": "keyword.operator.assignment.melcore" },
+        "3": { "name": "keyword.other.melcore" },
+        "4": { "name": "keyword.control.melcore" },
+        "5": { "name": "keyword.control.monad.melcore" },
+        "6": { "name": "keyword.operator.comparison.melcore" },
+        "7": { "name": "keyword.operator.logical.melcore" },
+        "8": { "name": "keyword.operator.arithmetic.melcore" }
+      },
+      "end": "((?<![.\\w'])let(?![\\w'!]))|(?=\\S)(?!---)(?!\\(\\*)",
+      "endCaptures": {
+        "1": { "name": "keyword.other.melcore" }
+      },
+      "patterns": [
+        { "include": "#comments" }
+      ]
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "(?<![.\\w'])(let)(?![\\w'!])(?:\\s+(extern)(?![\\w']))?(?:\\s+([a-z_][A-Za-z0-9_']*))?",
+          "captures": {
+            "1": { "name": "keyword.other.melcore" },
+            "2": { "name": "storage.modifier.melcore" },
+            "3": { "name": "entity.name.function.melcore" }
+          }
+        },
+        {
+          "match": "(?<![.\\w'])(data|code|type)\\s+(?:(lin|unr|era)\\s+)?(?!(?:where|end|let|in)(?![\\w']))([a-z_][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "storage.type.melcore" },
+            "2": { "name": "storage.modifier.melcore" },
+            "3": { "name": "entity.name.type.melcore" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.monad.melcore",
+          "match": "(?<![.\\w'])(?:let|return)!"
+        },
+        {
+          "name": "keyword.control.melcore",
+          "match": "(?<![.\\w'])(?:if|then|else|match|with|do)(?![\\w'])"
+        },
+        {
+          "name": "keyword.control.import.melcore",
+          "match": "(?<![.\\w'])(?:open|include)(?![\\w'])"
+        },
+        {
+          "name": "keyword.other.melcore",
+          "match": "(?<![.\\w'])(?:let|in|fun|new|where|end)(?![\\w'])"
+        },
+        {
+          "name": "keyword.other.destination.melcore",
+          "match": "(?<![.\\w'])(?:alloc|fill|update|compose|finalize)(?![\\w'])"
+        },
+        {
+          "name": "storage.type.melcore",
+          "match": "(?<![.\\w'])(?:data|code|type|module|signature|functor|struct|sig)(?![\\w'])"
+        },
+        {
+          "name": "storage.modifier.melcore",
+          "match": "(?<![.\\w'])(?:lin|unr|era|extern)(?![\\w'])"
+        },
+        {
+          "name": "constant.language.boolean.melcore",
+          "match": "(?<![.\\w'])(?:true|false)(?![\\w'])"
+        },
+        {
+          "name": "keyword.operator.word.melcore",
+          "match": "(?<![.\\w'])not(?![\\w'])"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.float.melcore",
+          "match": "(?<![\\w'])\\d+\\.\\d+(?:[eE][+-]?\\d+)?"
+        },
+        {
+          "name": "constant.numeric.integer.melcore",
+          "match": "(?<![\\w'])\\d+"
+        }
+      ]
+    },
+    "names": {
+      "patterns": [
+        {
+          "match": "(?<![.\\w'])(Unsafe)(\\.)([a-z_][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "entity.name.namespace.melcore" },
+            "2": { "name": "punctuation.accessor.melcore" },
+            "3": { "name": "support.function.unsafe.melcore" }
+          }
+        },
+        {
+          "name": "support.type.primitive.melcore",
+          "match": "(?<![.\\w'])(?:int|bool|float|unit|dest)(?![\\w'])"
+        },
+        {
+          "name": "entity.name.namespace.melcore",
+          "match": "(?<![\\w'])[A-Z][A-Za-z0-9_']*"
+        },
+        {
+          "name": "punctuation.accessor.melcore",
+          "match": "(?<=[\\w'])\\.(?=[A-Za-z_])"
+        }
+      ]
+    },
+    "operators": {
+      "patterns": [
+        {
+          "name": "keyword.operator.arrow.melcore",
+          "match": "->|=>|-o(?![\\w'])|=o(?![\\w'])"
+        },
+        {
+          "name": "keyword.operator.comparison.melcore",
+          "match": "==|<"
+        },
+        {
+          "name": "keyword.operator.logical.melcore",
+          "match": "&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.lend.melcore",
+          "match": "&(?=[A-Za-z_])"
+        },
+        {
+          "name": "keyword.operator.assignment.melcore",
+          "match": "="
+        },
+        {
+          "name": "keyword.operator.arithmetic.melcore",
+          "match": "[+\\-*/%]"
+        },
+        {
+          "name": "keyword.operator.annotation.melcore",
+          "match": ":"
+        },
+        {
+          "name": "keyword.operator.other.melcore",
+          "match": "[@|]"
+        },
+        {
+          "name": "punctuation.separator.melcore",
+          "match": "[;,]"
+        }
+      ]
+    }
+  }
+}
