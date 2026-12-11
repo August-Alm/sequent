@@ -207,10 +207,12 @@ let is_def_call (ctx: encode_ctx) (tm: MTm.typed_term) : Path.t option =
     correctly for higher-rank polymorphism.
 
     A definition with several parameters becomes nested functions;
-    [bound] holds the parameters of the enclosing ones. *)
+    [bound] holds the parameters of the enclosing ones. [tyvars] holds the
+    variables of the enclosing ∀ types: the type arguments of the call.
+    They are those of [ty], which a copy of the term around it renames. *)
 let rec encode_partial_application 
     (ctx: encode_ctx) (path: Path.t) (ty: MTy.typ) (def: MTm.typed_term_def) 
-    (bound: Ident.t list)
+    (tyvars: Ident.t list) (bound: Ident.t list)
     : CTm.term =
   match ty with
   | MTy.Forall (tv, k, body_ty) ->
@@ -218,7 +220,8 @@ let rec encode_partial_application
       let body_ty' = encode_type ctx.data_sorts body_ty in
       
       (* Recursively encode the body type - this will eventually hit the function case *)
-      let inner = encode_partial_application ctx path body_ty def bound in
+      let inner =
+        encode_partial_application ctx path body_ty def (tyvars @ [tv]) bound in
       
       let alpha = Ident.fresh () in
       let inner_forall_ty = CTy.Forall (tv, k', body_ty') in
@@ -240,15 +243,15 @@ let rec encode_partial_application
       let k = Ident.fresh () in
       let x = Ident.fresh () in
       
-      (* Collect type args from the definition's type params *)
-      let ty_args = List.map (fun (v, _) -> CTy.TVar v) def.type_params in
+      let ty_args = List.map (fun v -> CTy.TVar v) tyvars in
       
       (* Call once all parameters are bound: call path{ty_args}(xs, k) *)
       let bound = bound @ [x] in
       let call_cmd =
         if List.length bound < List.length def.MTm.term_params then
           make_cut cod'
-            (encode_partial_application ctx path cod def bound) (CTm.Var k)
+            (encode_partial_application ctx path cod def tyvars bound)
+            (CTm.Var k)
         else
           CTm.Call (path, ty_args,
             List.map (fun v -> CTm.Var v) bound @ [CTm.Var k])
@@ -341,7 +344,7 @@ and encode_term_inner (ctx: encode_ctx) (tm: MTm.typed_term) : CTm.term =
           let k = Ident.fresh () in
           CTm.MuPrd (ty', k, CTm.Call (path, [], [CTm.Var k]))
       | Some def ->
-          encode_partial_application ctx path ty def []
+          encode_partial_application ctx path ty def [] []
       | None ->
           (* Not a definition - could be a constructor or external symbol *)
           let ty' = encode_type ctx.data_sorts ty in

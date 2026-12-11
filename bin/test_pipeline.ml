@@ -3719,7 +3719,8 @@ data either: type -> type -> type where
   }
 
 data mapper: (type -> type) -> type where
-  { mk_mapper: {f: type -> type} ({a}{b} (a -> b) -> f(a) -> f(b)) -> mapper(f) }
+  { mk_mapper: {f: type -> type} ({a}{b} (a -> b) -> f(a) -> f(b)) -> mapper(f)
+  }
 
 let map_list{a}{b}(g: a -> b)(xs: list(a)): list(b) =
   match xs with
@@ -3741,7 +3742,8 @@ let options(u: unit): mapper(option) =
 
 let incr{f: type -> type}(d: mapper(f))(x: f(int)): f(int) =
   match d with
-  { mk_mapper(fmap) => fmap(fun(n: int) => n + 1)(x) }
+  { mk_mapper(fmap) => fmap(fun(n: int) => n + 1)(x)
+  }
 
 let twice{f: type -> type}(d: mapper(f))(x: f(int)): f(int) =
   let y = incr{f}(d)(x) in
@@ -3799,7 +3801,8 @@ let both(g: {f: type -> type} f(int) -> f(int))(xs: list(int))(o: option(int)): 
   + (match p with { none{_} => 0; some{_}(n) => n })
 
 code visitor: type where
-  { visit: {f: type -> type} visitor -> f(int) -> (f(int) -> int) -> int }
+  { visit: {f: type -> type} visitor -> f(int) -> (f(int) -> int) -> int
+  }
 
 let plain(u: unit): visitor = new { visit{f}(x)(k) => k(x) }
 
@@ -3825,16 +3828,20 @@ let main: int =
     ~expected: 12
     {|
 data cell: type -> type where
-  { c: {a} a -> cell(a) }
+  { c: {a} a -> cell(a)
+  }
 
 data lin box: type -> type where
-  { b: {a} a -> box(a) }
+  { b: {a} a -> box(a)
+  }
 
 data wrap: type where
-  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap
+  }
 
 data store: type where
-  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store }
+  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store
+  }
 
 let cells(u: unit): wrap =
   pack{cell}(fun{a}(x: a) => c{a}(x))
@@ -3853,7 +3860,8 @@ let through(w: wrap)(n: int): int =
 
 let stored(s: store)(n: int): int =
   match s with
-  { keep{t}(put)(get) => get{int}(put{int}(n)) }
+  { keep{t}(put)(get) => get{int}(put{int}(n))
+  }
 
 let main: int = through(cells(()))(5) + stored(boxes(()))(7)
     |};
@@ -3864,7 +3872,8 @@ let main: int = through(cells(()))(5) + stored(boxes(()))(7)
     ~expected: "used more than once"
     {|
 data store: type where
-  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store }
+  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store
+  }
 
 let stored(s: store)(n: int): int =
   match s with
@@ -3882,7 +3891,8 @@ let main: int = 0
     ~expected: "used more than once"
     {|
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 let twice{t: type -> type}(x: t(cell))(f: t(cell) -> int): int = f(x) + f(x)
 
@@ -3896,15 +3906,17 @@ let main: int = 0
     ~expected: "Only a data type can stand for a type variable of higher kind"
     {|
 code stream: type -> type where
-  { head: {a} stream(a) -> a }
+  { read: {a} stream(a) -> a
+  }
 
 data wrap: type where
-  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap
+  }
 
-let always{a}(x: a): stream(a) = new { head{_} => x }
+let always{a}(x: a): stream(a) = new { read{_} => x }
 
 let streams(u: unit): wrap =
-  pack{stream}(fun{a}(x: a) => always{a}(x))(fun{a}(s: stream(a)) => head{a}(s))
+  pack{stream}(fun{a}(x: a) => always{a}(x))(fun{a}(s: stream(a)) => read{a}(s))
 
 let main: int = 0
     |};
@@ -3951,14 +3963,17 @@ module Box: BOX = struct
 end
 
 data store: type where
-  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store }
+  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store
+  }
 
 let boxes(u: unit): store =
-  keep{Box.t}(fun{a}(x: a) => Box.put{a}(x))(fun{a}(x: Box.t(a)) => Box.get{a}(x))
+  keep{Box.t}(fun{a}(x: a) =>
+    Box.put{a}(x))(fun{a}(x: Box.t(a)) => Box.get{a}(x))
 
 let stored(s: store)(n: int): int =
   match s with
-  { keep{t}(put)(get) => get{int}(put{int}(n)) }
+  { keep{t}(put)(get) => get{int}(put{int}(n))
+  }
 
 let main: int = stored(boxes(()))(7)
     |};
@@ -3980,10 +3995,12 @@ module Box: BOX = struct
 end
 
 data wrap: type where
-  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap
+  }
 
 let boxes(u: unit): wrap =
-  pack{Box.t}(fun{a}(x: a) => Box.put{a}(x))(fun{a}(x: Box.t(a)) => Box.get{a}(x))
+  pack{Box.t}(fun{a}(x: a) =>
+    Box.put{a}(x))(fun{a}(x: Box.t(a)) => Box.get{a}(x))
 
 let main: int = 0
     |};
@@ -3995,13 +4012,16 @@ let main: int = 0
     ~expected: 16
     {|
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 data lin pkg: type where
-  { pack: {lin t} t -> (t -> int) -> pkg }
+  { pack: {lin t} t -> (t -> int) -> pkg
+  }
 
 data counter: type where
-  { count: {lin t} (int -> t) -> (t -> t) -> (t -> int) -> counter }
+  { count: {lin t} (int -> t) -> (t -> t) -> (t -> int) -> counter
+  }
 
 let make(n: int): cell = c(n)
 let step(x: cell): cell = match x with { c(n) => c(n + 1) }
@@ -4014,7 +4034,8 @@ let once(p: pkg): int =
 
 let run(p: counter)(n: int): int =
   match p with
-  { count{t}(make)(step)(read) => read(step(make(n))) }
+  { count{t}(make)(step)(read) => read(step(make(n)))
+  }
 
 let main: int =
   let p = count{cell}(make)(step)(read) in
@@ -4028,10 +4049,12 @@ let main: int =
     ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type cell"
     {|
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 data lin pkg: type where
-  { pack: {t} t -> (t -> int) -> pkg }
+  { pack: {t} t -> (t -> int) -> pkg
+  }
 
 let read(x: cell): int = match x with { c(n) => n }
 
@@ -4044,11 +4067,11 @@ let main: int =
     ~expected: "used more than once"
     {|
 data lin pkg: type where
-  { pack: {lin t} t -> (t -> int) -> pkg }
+  { pack: {lin t} t -> (t -> int) -> pkg
+  }
 
 let twice(p: pkg): int =
-  match p with
-  { pack{t}(x)(f) => f(x) + f(x) }
+  match p with { pack{t}(x)(f) => f(x) + f(x) }
 
 let main: int = 0
     |};
@@ -4060,10 +4083,12 @@ let main: int = 0
     ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type t"
     {|
 data pair: type -> type -> type where
-  { mk_pair: {a}{b} a -> b -> pair(a)(b) }
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
 
 data lin pkg: type where
-  { pack: {lin t} t -> (t -> int) -> pkg }
+  { pack: {lin t} t -> (t -> int) -> pkg
+  }
 
 let dup{a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
 
@@ -4081,7 +4106,8 @@ let main: int = 0
     ~expected: "declare it with `data lin`"
     {|
 data held: type where
-  { hold: {lin t} t -> (t -> int) -> held }
+  { hold: {lin t} t -> (t -> int) -> held
+  }
 
 let main: int = 0
     |};
@@ -4092,13 +4118,15 @@ let main: int = 0
     ~expected: 5
     {|
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 let read(x: cell): int = match x with { c(n) => n }
 let same(n: int): int = n
 
 code feeder: type where
-  { feed: {lin a} feeder -> a -> (a -> int) -> int }
+  { feed: {lin a} feeder -> a -> (a -> int) -> int
+  }
 
 let plain(u: unit): feeder = new { feed{a}(x)(f) => f(x) }
 
@@ -4112,7 +4140,8 @@ let main: int =
     ~expected: "used more than once"
     {|
 code feeder: type where
-  { feed: {lin a} feeder -> a -> (a -> int) -> int }
+  { feed: {lin a} feeder -> a -> (a -> int) -> int
+  }
 
 let doubled(u: unit): feeder = new { feed{a}(x)(f) => f(x) + f(x) }
 
@@ -4169,7 +4198,8 @@ let main: int = 0
     ~expected: 9
     {|
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 let read(x: cell): int = match x with { c(n) => n }
 
@@ -4190,10 +4220,12 @@ let main: int =
     ~expected: "unification failed: {lin a} a -> pair(a)(a) ≠ {a} a -> pair(a)(a)"
     {|
 data pair: type -> type -> type where
-  { mk_pair: {a}{b} a -> b -> pair(a)(b) }
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
 
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 let dup{a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
 
@@ -4208,7 +4240,8 @@ let main: int =
     ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type cell"
     {|
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 let read(x: cell): int = match x with { c(n) => n }
 
@@ -4222,13 +4255,15 @@ let main: int = at_cell(fun{a}(x: a) => x)
     ~expected: "used more than once"
     {|
 data pair: type -> type -> type where
-  { mk_pair: {a}{b} a -> b -> pair(a)(b) }
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
 
 let apply(f: {lin a} a -> pair(a)(a)): pair(int)(int) = f{int}(1)
 
 let main: int =
   match apply(fun{lin a}(x: a) => mk_pair{a}{a}(x)(x)) with
-  { mk_pair{_}{_}(x)(y) => x + y }
+  { mk_pair{_}{_}(x)(y) => x + y
+  }
     |};
 
   run_reject_test
@@ -4267,7 +4302,8 @@ let main: int = 0
     ~expected: "linear variable g must be used exactly once"
     {|
 data lin cell: type where
-  { c: int -> cell }
+  { c: int -> cell
+  }
 
 let read(x: cell): int = match x with { c(n) => n }
 
@@ -4285,10 +4321,12 @@ let main: int =
     ~expected: "declare it with `data lin`"
     {|
 code stream: type -> type where
-  { head: {a} stream(a) -> a }
+  { read: {a} stream(a) -> a
+  }
 
 data box: type -> type where
-  { mk: {lin a} a -> box(stream(a)) }
+  { mk: {lin a} a -> box(stream(a))
+  }
 
 let main: int = 0
     |};
@@ -4369,13 +4407,103 @@ let main: int =
     ~expected: "inferred type t(int) mentions type variable t"
     {|
 data wrap: type where
-  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap
+  }
 
 let leak(w: wrap)(n: int): int =
   let x = match w with { pack{t}(put)(get) => put{int}(n) } in
   0
 
 let main: int = 0
+    |};
+
+  (* Test 182: A definition with type parameters is a value of ∀ type, also
+    as the field of a constructor *)
+  run_test
+    ~name: "Definition with type parameters as a field"
+    ~expected: 3
+    {|
+data box: type where
+  { pack: ({a} a -> a) -> box
+  }
+
+let id{a}(x: a): a = x
+
+let boxed(u: unit): box = pack(id)
+
+let use(b: box)(n: int): int =
+  match b with { pack(f) => f{int}(n) }
+
+let main: int = use(boxed(()))(3)
+    |};
+
+  (* Test 183: and as an argument. wrapped is copied into main, with new
+    type variables in the type of pick; use calls itself and is not copied *)
+  run_test
+    ~name: "Definition with type parameters as an argument in a copied definition"
+    ~expected: 100
+    {|
+let pick{a}(b: int)(x: a)(y: a): a = if(b == 0) then x else y
+
+let use(p: {a} int -> a -> a -> a)(n: int): int =
+  if(n == 0) then p{int}(n)(100)(7) else use(p)(n - 1)
+
+let wrapped(n: int): int = use(pick)(n)
+
+let main: int = wrapped(3)
+    |};
+
+  (* Test 184: Each application of a functor has a copy of its body. chosen
+    is too large to be copied into main *)
+  run_test
+    ~name: "Definition with type parameters as a value in a functor body"
+    ~expected: 107
+    {|
+signature BASE = sig
+  type t
+  let zero(u: unit): t
+  let value(x: t): int
+end
+
+data box: type where
+  { pack: {t} t -> ({a} t -> a -> a -> a) -> box
+  }
+
+module Make = functor (B: BASE) => struct
+  let pick{a}(b: B.t)(x: a)(y: a): a = if(B.value(b) == 0) then x else y
+  let boxed(u: unit): box = pack{B.t}(B.zero(()))(pick)
+  let chosen(n: int): int =
+    let f: {a} B.t -> a -> a -> a = pick in
+    let z = B.zero(()) in
+    let a = f{int}(z)(n)(1) in
+    let b = f{int}(z)(a)(2) in
+    let c = f{int}(z)(b)(3) in
+    let d = f{int}(z)(c)(4) in
+    let e = f{int}(z)(d)(5) in
+    let g = f{int}(z)(e)(6) in
+    let h = f{int}(z)(g)(7) in
+    f{int}(z)(h)(8)
+end
+
+module Zero: BASE = struct
+  type t = int
+  let zero(u: unit): int = 0
+  let value(x: int): int = x
+end
+
+module One: BASE = struct
+  type t = int
+  let zero(u: unit): int = 1
+  let value(x: int): int = x
+end
+
+module A = Make(Zero)
+module B = Make(One)
+
+let use(b: box): int =
+  match b with { pack{t}(z)(pick) => pick{int}(z)(100)(7) }
+
+let main: int = use(A.boxed(())) + use(B.boxed(())) + A.chosen(0 - 8) + B.chosen(0)
     |};
 
   print_summary ()
