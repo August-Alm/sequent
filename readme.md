@@ -237,11 +237,11 @@ end
 
 module Reader = struct
   type m(a: type) = int -> a
-  let return{a}(x: a): int -> a = fun(e: int) => x
-  let bind{a}{b}(x: int -> a)(f: a -> int -> b): int -> b =
+  let return{a}(x: a): m(a) = fun(e: int) => x
+  let bind{a}{b}(x: m(a))(f: a -> m(b)): m(b) =
     fun(e: int) => f(x(e))(e)
-  let ask: int -> int = fun(e: int) => e
-  let run(x: int -> int)(e: int): int = x(e)
+  let ask: m(int) = fun(e: int) => e
+  let run(x: m(int))(e: int): int = x(e)
 end
 
 module Identity = struct
