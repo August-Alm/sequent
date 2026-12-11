@@ -229,10 +229,10 @@ A module can be a value. `(module M: S)` is the module `M` as a value of the typ
 ```
 signature RUNNER = sig
   type m: type -> type
-  let return{a}(x: a): m(a)
-  let bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
-  let ask: m(int)
-  let run(x: m(int))(e: int): int
+  val return{a}(x: a): m(a)
+  val bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
+  val ask: m(int)
+  val run(x: m(int))(e: int): int
 end
 
 module Reader = struct

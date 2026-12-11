@@ -7,7 +7,7 @@
 signature ORDERED = sig
   type t
   --- x is before y
-  let less(x: t)(y: t): bool
+  val less(x: t)(y: t): bool
 end
 
 --- Tables of rows for Set and Dict: a number of rows of w words each at one
@@ -70,16 +70,16 @@ end
 module Set: functor (Elt: ORDERED) -> sig
   type lin t
 
-  let make(): t
-  let size(s: t): Tuple.tuple(int)(t)
-  let mem(s: t)(x: Elt.t): Tuple.tuple(bool)(t)
-  let add(s: t)(x: Elt.t): t
-  let remove(s: t)(x: Elt.t): t
+  val make(): t
+  val size(s: t): Tuple.tuple(int)(t)
+  val mem(s: t)(x: Elt.t): Tuple.tuple(bool)(t)
+  val add(s: t)(x: Elt.t): t
+  val remove(s: t)(x: Elt.t): t
   --- f(x1)(f(x2)(... f(xn)(z))), from the first element x1 to the last
-  let fold{b}(f: Elt.t -> b -> b)(z: b)(s: t): Tuple.tuple(b)(t)
+  val fold{b}(f: Elt.t -> b -> b)(z: b)(s: t): Tuple.tuple(b)(t)
   --- From the first element to the last
-  let to_list(s: t): Tuple.tuple(List.list(Elt.t))(t)
-  let free(s: t): unit
+  val to_list(s: t): Tuple.tuple(List.list(Elt.t))(t)
+  val free(s: t): unit
 end = functor (Elt: ORDERED) => struct
   --- A table of rows of two words: an element each
   type t = int

@@ -2272,9 +2272,9 @@ end
     {|
 signature COUNTER = sig
   type t
-  let zero: t
-  let incr(c: t): t
-  let read(c: t): int
+  val zero: t
+  val incr(c: t): t
+  val read(c: t): int
 end
 
 module Counter: COUNTER = struct
@@ -2295,8 +2295,8 @@ let main: int = Counter.zero + 42
     {|
 module Ticket: sig
   type lin t
-  let issue(n: int): t
-  let redeem(x: t): int
+  val issue(n: int): t
+  val redeem(x: t): int
 end = struct
   type t = int
   let issue(n: int): t = n
@@ -2315,8 +2315,8 @@ let main: int = twice(Ticket.issue(21))
     {|
 module Ticket: sig
   type t
-  let issue(n: int): t
-  let redeem(x: t): int
+  val issue(n: int): t
+  val redeem(x: t): int
 end = struct
   data lin t: type where { mk: int -> t }
   let issue(n: int): t = mk(n)
@@ -2335,7 +2335,7 @@ let main: int = twice(Ticket.issue(21))
     {|
 module S: sig
   type t
-  let x: t
+  val x: t
 end = struct
   type t = int
   let x: t = 1
@@ -2361,7 +2361,7 @@ let main: int = f(other{S.t}(S.x)) + 41
     {|
 signature ORD = sig
   type t
-  let less(x: t)(y: t): int
+  val less(x: t)(y: t): int
 end
 
 module IntOrd = struct
@@ -2420,8 +2420,8 @@ let main: int = A.get(B.mk(42))
     {|
 signature TICKET = sig
   type lin t
-  let issue(n: int): t
-  let redeem(x: t): int
+  val issue(n: int): t
+  val redeem(x: t): int
 end
 
 module Spend = functor (X: TICKET) => struct
@@ -2954,8 +2954,8 @@ data option: type -> type where
 
 signature MONAD = sig
   type m: type -> type
-  let return{a}(x: a): m(a)
-  let bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
+  val return{a}(x: a): m(a)
+  val bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
 end
 
 module OptionMonad = struct
@@ -3543,8 +3543,8 @@ let main: int = Unsafe.to_int((boxed(12.0) + cell(24.25)(3.0)) * 100.0)
     {|
 module Counter: sig
   type lin t
-  let make(n: int): t
-  let stop(c: t): int
+  val make(n: int): t
+  val stop(c: t): int
 end = struct
   type t = int
   let make(n: int): t = n
@@ -3553,7 +3553,7 @@ end
 
 module Wrapped: sig
   type box: type -> type
-  let wrap{a}(x: a): box(a)
+  val wrap{a}(x: a): box(a)
 end = struct
   type box(a: type) = a
   let wrap{a}(x: a): box(a) = x
@@ -3952,8 +3952,8 @@ let main: int = keep{list}(1)
     {|
 signature BOX = sig
   type lin t: type -> type
-  let put{a}(x: a): t(a)
-  let get{a}(x: t(a)): a
+  val put{a}(x: a): t(a)
+  val get{a}(x: t(a)): a
 end
 
 module Box: BOX = struct
@@ -3984,8 +3984,8 @@ let main: int = stored(boxes(()))(7)
     {|
 signature BOX = sig
   type t: type -> type
-  let put{a}(x: a): t(a)
-  let get{a}(x: t(a)): a
+  val put{a}(x: a): t(a)
+  val get{a}(x: t(a)): a
 end
 
 module Box: BOX = struct
@@ -4156,7 +4156,7 @@ let main: int = 0
 signature PKG = sig
   data lin cell: type where { c: int -> cell }
   data lin pkg: type where { pack: {lin t} t -> (t -> int) -> pkg }
-  let read(x: cell): int
+  val read(x: cell): int
 end
 
 module Impl: PKG = struct
@@ -4271,7 +4271,7 @@ let main: int =
     ~expected: "the value keep does not match its specification"
     {|
 signature S = sig
-  let keep{a}(x: a): a
+  val keep{a}(x: a): a
 end
 
 module M: S = struct
@@ -4461,8 +4461,8 @@ let main: int = wrapped(3)
     {|
 signature BASE = sig
   type t
-  let zero(u: unit): t
-  let value(x: t): int
+  val zero(u: unit): t
+  val value(x: t): int
 end
 
 data box: type where
@@ -4524,9 +4524,9 @@ data tuple: type -> type -> type where
 
 signature STACK = sig
   type lin t: type -> type
-  let empty{a}(u: unit): t(a)
-  let push{a}(x: a)(s: t(a)): t(a)
-  let size{a}(s: t(a)): int
+  val empty{a}(u: unit): t(a)
+  val push{a}(x: a)(s: t(a)): t(a)
+  val size{a}(s: t(a)): int
 end
 
 module Counted: STACK = struct
@@ -4719,8 +4719,8 @@ let main: int = first(tag{K.keyed(bool)}(mk_tuple{int}{bool}(5)(true)))
     {|
 signature BOX = sig
   type t: type -> type
-  let put{a}(x: a): t(a)
-  let get{a}(x: t(a)): a
+  val put{a}(x: a): t(a)
+  val get{a}(x: t(a)): a
 end
 
 data store: type where
@@ -4832,7 +4832,7 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type t
-  let make(): t
+  val make(): t
 end = struct
   type t = tagged(L.held)
   let make(): t = tag{L.held}(5)
@@ -5098,7 +5098,7 @@ data stack: type where
   }
 
 module Counted: sig
-  let stack(): stack
+  val stack(): stack
 end = struct
   type t(a: type) = tuple(list(a))(int)
   let empty{a}(u: unit): t(a) = mk_tuple{list(a)}{int}(nil{a})(0)
@@ -5132,7 +5132,7 @@ data tagged: (type -> type) -> type where
 
 signature S = sig
   type t(a: type) = int
-  let get(): tagged(t)
+  val get(): tagged(t)
 end
 
 module M: S = struct
@@ -5165,8 +5165,8 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type lin t
-  let make(): t
-  let close(x: t): int
+  val make(): t
+  val close(x: t): int
 end = struct
   type t = tagged(held)
   type held(a: type) = tuple(cell)(a)
@@ -5195,7 +5195,7 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type t
-  let make(): t
+  val make(): t
 end = struct
   type t = tagged(held)
   type held(a: type) = tuple(cell)(a)
@@ -5225,7 +5225,7 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type t
-  let make(): t
+  val make(): t
 end = struct
   type held(a: type) = tuple(cell)(a)
   type t = tagged(held)
@@ -5263,9 +5263,9 @@ let main: int = 0
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let step(c: t): t
-  let read(c: t): int
+  val init(): t
+  val step(c: t): t
+  val read(c: t): int
 end
 
 module Ones: COUNTER = struct
@@ -5311,17 +5311,17 @@ data list: type -> type where
 
 signature BASE = sig
   type t
-  let zero(): t
-  let next(x: t): t
-  let value(x: t): int
+  val zero(): t
+  val next(x: t): t
+  val value(x: t): int
 end
 
 signature STEPPER = sig
   type t
-  let start(): t
-  let twice(x: t): t
-  let pick{a}(x: t)(y: a)(z: a): a
-  let value(x: t): int
+  val start(): t
+  val twice(x: t): t
+  val pick{a}(x: t)(y: a)(z: a): a
+  val value(x: t): int
 end
 
 module Make = functor (B: BASE) => struct
@@ -5377,9 +5377,9 @@ let main: int =
     {|
 signature CELL = sig
   type lin t
-  let make(n: int): t
-  let add(x: t)(n: int): t
-  let close(x: t)(n: int): int
+  val make(n: int): t
+  val add(x: t)(n: int): t
+  val close(x: t)(n: int): int
 end
 
 module Plain = struct
@@ -5422,7 +5422,7 @@ data list: type -> type where
 
 signature ORDERED = sig
   type t
-  let less(x: t)(y: t): bool
+  val less(x: t)(y: t): bool
 end
 
 module IntOrder = struct
@@ -5495,10 +5495,10 @@ signature BAG = sig
   type t
   type many = list(t)
   type tagged(a: type) = tuple(t)(a)
-  let one(n: int): t
-  let all(n: int): many
-  let tag(x: t)(n: int): tagged(int)
-  let weigh(x: t): int
+  val one(n: int): t
+  val all(n: int): many
+  val tag(x: t)(n: int): tagged(int)
+  val weigh(x: t): int
 end
 
 module Ints: BAG = struct
@@ -5541,9 +5541,9 @@ data tuple: type -> type -> type where
 
 signature STACK = sig
   type lin t: type -> type
-  let empty{a}(): t(a)
-  let push{a}(x: a)(s: t(a)): t(a)
-  let size{a}(s: t(a)): int
+  val empty{a}(): t(a)
+  val push{a}(x: a)(s: t(a)): t(a)
+  val size{a}(s: t(a)): int
 end
 
 module Counted: STACK = struct
@@ -5586,15 +5586,15 @@ let main: int = use((module Counted: STACK)) + use((module Plain: STACK))
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let step(c: t): t
-  let read(c: t): int
+  val init(): t
+  val step(c: t): t
+  val read(c: t): int
 end
 
 signature READER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module Twos: COUNTER = struct
@@ -5625,11 +5625,11 @@ let main: int =
     {|
 signature CONSTS = sig
   type t
-  let origin: t
-  let five: int
-  let same{a}(x: a): a
-  let hold{lin a}(x: a)(n: int): a
-  let read(x: t): int
+  val origin: t
+  val five: int
+  val same{a}(x: a): a
+  val hold{lin a}(x: a)(n: int): a
+  val read(x: t): int
 end
 
 module M = struct
@@ -5657,8 +5657,8 @@ let main: int = run((module M: CONSTS))
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module Ones: COUNTER = struct
@@ -5674,7 +5674,7 @@ module Twos = struct
 end
 
 module Shelf: sig
-  let ones(): (module COUNTER)
+  val ones(): (module COUNTER)
 end = struct
   let ones(): (module COUNTER) = (module Ones: COUNTER)
 end
@@ -5712,9 +5712,9 @@ data list: type -> type where
 signature MAP = sig
   type key
   type t
-  let empty(): t
-  let add(m: t)(k: key)(v: int): t
-  let find(m: t)(k: key): int
+  val empty(): t
+  val add(m: t)(k: key)(v: int): t
+  val find(m: t)(k: key): int
 end
 
 data entry: type where
@@ -5748,8 +5748,8 @@ let first(p: (module MAP with type t = entry with type key = int)): int =
 
 signature SEQ = sig
   type t: type -> type
-  let single{a}(x: a): t(a)
-  let length{a}(xs: t(a)): int
+  val single{a}(x: a): t(a)
+  val length{a}(xs: t(a)): int
 end
 
 module Lists = struct
@@ -5778,10 +5778,10 @@ let main: int =
     {|
 signature RUNNER = sig
   type m: type -> type
-  let return{a}(x: a): m(a)
-  let bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
-  let ask: m(int)
-  let run(x: m(int))(e: int): int
+  val return{a}(x: a): m(a)
+  val bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
+  val ask: m(int)
+  val run(x: m(int))(e: int): int
 end
 
 module Reader = struct
@@ -5825,8 +5825,8 @@ let main: int = twice(choose(0))(21) + twice(choose(1))(0)
 module Shapes = struct
   signature SHAPE = sig
     type t
-    let make(n: int): t
-    let area(s: t): int
+    val make(n: int): t
+    val area(s: t): int
   end
 
   module Square: SHAPE = struct
@@ -5860,7 +5860,7 @@ data lin cell: type where
 
 signature HOLDER = sig
   type lin t
-  let read(x: t): int
+  val read(x: t): int
 end
 
 module Cells = struct
@@ -5871,7 +5871,7 @@ end
 type holder = (module HOLDER with type t = cell)
 
 signature USER = sig
-  let use(h: holder)(x: cell): int
+  val use(h: holder)(x: cell): int
 end
 
 module U = struct
@@ -5894,8 +5894,8 @@ let main: int =
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module Ones: COUNTER = struct
@@ -5917,8 +5917,8 @@ let main: int =
     {|
 signature CELL = sig
   type lin t
-  let make(n: int): t
-  let close(x: t): int
+  val make(n: int): t
+  val close(x: t): int
 end
 
 module Plain = struct
@@ -5941,9 +5941,9 @@ let main: int = run((module Plain: CELL))
     {|
 signature CELL = sig
   type lin t
-  let make(n: int): t
-  let add(x: t)(n: int): t
-  let close(x: t): int
+  val make(n: int): t
+  val add(x: t)(n: int): t
+  val close(x: t): int
 end
 
 module Plain = struct
@@ -5969,7 +5969,7 @@ let main: int = run((module Plain: CELL))
     {|
 signature ORDERED = sig
   type t
-  let less(x: t)(y: t): bool
+  val less(x: t)(y: t): bool
 end
 
 module IntOrder = struct
@@ -5987,7 +5987,7 @@ let main: int =
     ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type a"
     {|
 signature ID = sig
-  let same{lin a}(x: a): a
+  val same{lin a}(x: a): a
 end
 
 module M = struct
@@ -6009,7 +6009,7 @@ data lin cell: type where
 
 signature HOLDER = sig
   type t
-  let read(x: t): int
+  val read(x: t): int
 end
 
 module Cells = struct
@@ -6028,8 +6028,8 @@ let main: int =
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let step(c: t): t
+  val init(): t
+  val step(c: t): t
 end
 
 module M = struct
@@ -6048,7 +6048,7 @@ let main: int =
     {|
 signature COUNTER = sig
   type t
-  let init(): t
+  val init(): t
 end
 
 module M = struct
@@ -6067,8 +6067,8 @@ let main: int =
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module M = struct
@@ -6091,7 +6091,7 @@ let main: int =
     {|
 signature SHAPES = sig
   data shape: type where { circle: int -> shape }
-  let area(s: shape): int
+  val area(s: shape): int
 end
 
 module M: SHAPES = struct
@@ -6113,7 +6113,7 @@ signature BASE = sig
 end
 
 signature MAKER = functor (B: BASE) -> sig
-  let id(x: B.t): B.t
+  val id(x: B.t): B.t
 end
 
 let run(p: (module MAKER)): int = 0
@@ -6127,7 +6127,7 @@ let main: int = 0
     {|
 signature NESTED = sig
   module Inner: sig
-    let one: int
+    val one: int
   end
 end
 
@@ -6146,7 +6146,7 @@ data tagged: (type -> type) -> type where
 
 signature S = sig
   type t(a: type) = int
-  let get(): tagged(t)
+  val get(): tagged(t)
 end
 
 module M: S = struct
@@ -6167,8 +6167,8 @@ let main: int =
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module C = struct
@@ -6189,15 +6189,15 @@ let main: int =
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let step(c: t): t
-  let read(c: t): int
+  val init(): t
+  val step(c: t): t
+  val read(c: t): int
 end
 
 signature READER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module Twos = struct
@@ -6220,14 +6220,14 @@ let main: int =
 signature COUNTER = sig
   type t
   type same = t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 signature READER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module Twos = struct
@@ -6251,7 +6251,7 @@ let main: int =
 signature COUNTER = sig
   type t
   type many = t
-  let init(): t
+  val init(): t
 end
 
 let run(p: (module COUNTER with type many = int)): int = 0
@@ -6267,14 +6267,14 @@ let main: int = 0
     {|
 signature COUNTER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 signature READER = sig
   type t
-  let init(): t
-  let read(c: t): int
+  val init(): t
+  val read(c: t): int
 end
 
 module M = struct
@@ -6295,14 +6295,14 @@ let main: int =
     ~expected: "B.(module COUNTER) ≠ A.(module COUNTER)"
     {|
 signature BASE = sig
-  let start: int
+  val start: int
 end
 
 module Make = functor (B: BASE) => struct
   signature COUNTER = sig
     type t
-    let init(): t
-    let read(c: t): int
+    val init(): t
+    val read(c: t): int
   end
 
   module Here = struct
@@ -6450,6 +6450,19 @@ let main: int =
   { pack{m}(f)(g) =>
       match y with { none{_} => 0; some{_}(k) => g{int}(f{int}(3))(0) + k }
   }
+    |};
+
+  (* Test 247: A value specification begins with val, not with let as a
+    definition does *)
+  run_reject_test
+    ~name: "Reject: value specification that begins with let"
+    ~expected: "Parse error at line 3, column 2"
+    {|
+signature S = sig
+  let f(x: int): int
+end
+
+let main: int = 0
     |};
 
   print_summary ()

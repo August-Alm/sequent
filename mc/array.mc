@@ -6,17 +6,17 @@ module Array: sig
   type lin t: type -> type
 
   --- n elements, all init
-  let make{a}(n: int)(init: a): t(a)
-  let length{a}(arr: t(a)): Tuple.tuple(int)(t(a))
+  val make{a}(n: int)(init: a): t(a)
+  val length{a}(arr: t(a)): Tuple.tuple(int)(t(a))
   --- For 0 <= i < length
-  let get{a}(arr: t(a))(i: int): Tuple.tuple(a)(t(a))
-  let set{a}(arr: t(a))(i: int)(v: a): t(a)
-  let free{a}(arr: t(a)): unit
+  val get{a}(arr: t(a))(i: int): Tuple.tuple(a)(t(a))
+  val set{a}(arr: t(a))(i: int)(v: a): t(a)
+  val free{a}(arr: t(a)): unit
   --- A new array of f of each element: let bs = Array.map(f)(&arr) in
-  let map{a}{b}(f: a -> b)(arr: t(a)): Tuple.tuple(t(b))(t(a))
+  val map{a}{b}(f: a -> b)(arr: t(a)): Tuple.tuple(t(b))(t(a))
   --- f(x1)(f(x2)(... f(xn)(z)))
-  let fold{a}{b}(f: a -> b -> b)(z: b)(arr: t(a)): Tuple.tuple(b)(t(a))
-  let to_list{a}(arr: t(a)): Tuple.tuple(List.list(a))(t(a))
+  val fold{a}{b}(f: a -> b -> b)(z: b)(arr: t(a)): Tuple.tuple(b)(t(a))
+  val to_list{a}(arr: t(a)): Tuple.tuple(List.list(a))(t(a))
 end = struct
   --- The address of a word with the number of elements, which follow it
   --- with two words each
@@ -108,17 +108,17 @@ module IntArray: sig
   type lin t
 
   --- n elements, all init
-  let make(n: int)(init: int): t
-  let length(arr: t): Tuple.tuple(int)(t)
+  val make(n: int)(init: int): t
+  val length(arr: t): Tuple.tuple(int)(t)
   --- For 0 <= i < length
-  let get(arr: t)(i: int): Tuple.tuple(int)(t)
-  let set(arr: t)(i: int)(v: int): t
-  let free(arr: t): unit
+  val get(arr: t)(i: int): Tuple.tuple(int)(t)
+  val set(arr: t)(i: int)(v: int): t
+  val free(arr: t): unit
   --- A new array of f of each element: let bs = IntArray.map(f)(&arr) in
-  let map(f: int -> int)(arr: t): Tuple.tuple(t)(t)
+  val map(f: int -> int)(arr: t): Tuple.tuple(t)(t)
   --- f(x1)(f(x2)(... f(xn)(z)))
-  let fold{b}(f: int -> b -> b)(z: b)(arr: t): Tuple.tuple(b)(t)
-  let to_list(arr: t): Tuple.tuple(List.list(int))(t)
+  val fold{b}(f: int -> b -> b)(z: b)(arr: t): Tuple.tuple(b)(t)
+  val to_list(arr: t): Tuple.tuple(List.list(int))(t)
 end = struct
   --- The address of a word with the number of elements, which follow it
   type t = int
@@ -191,17 +191,17 @@ module FloatArray: sig
   type lin t
 
   --- n elements, all init
-  let make(n: int)(init: float): t
-  let length(arr: t): Tuple.tuple(int)(t)
+  val make(n: int)(init: float): t
+  val length(arr: t): Tuple.tuple(int)(t)
   --- For 0 <= i < length
-  let get(arr: t)(i: int): Tuple.tuple(float)(t)
-  let set(arr: t)(i: int)(v: float): t
-  let free(arr: t): unit
+  val get(arr: t)(i: int): Tuple.tuple(float)(t)
+  val set(arr: t)(i: int)(v: float): t
+  val free(arr: t): unit
   --- A new array of f of each element: let bs = FloatArray.map(f)(&arr) in
-  let map(f: float -> float)(arr: t): Tuple.tuple(t)(t)
+  val map(f: float -> float)(arr: t): Tuple.tuple(t)(t)
   --- f(x1)(f(x2)(... f(xn)(z)))
-  let fold{b}(f: float -> b -> b)(z: b)(arr: t): Tuple.tuple(b)(t)
-  let to_list(arr: t): Tuple.tuple(List.list(float))(t)
+  val fold{b}(f: float -> b -> b)(z: b)(arr: t): Tuple.tuple(b)(t)
+  val to_list(arr: t): Tuple.tuple(List.list(float))(t)
 end = struct
   type t = IntArray.t
 

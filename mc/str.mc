@@ -7,16 +7,16 @@ module Str: sig
   type lin t
 
   --- n bytes, all the low byte of v
-  let make(n: int)(v: int): t
-  let length(s: t): Tuple.tuple(int)(t)
+  val make(n: int)(v: int): t
+  val length(s: t): Tuple.tuple(int)(t)
   --- For 0 <= i < length: the byte, from 0 to 255
-  let get(s: t)(i: int): Tuple.tuple(int)(t)
+  val get(s: t)(i: int): Tuple.tuple(int)(t)
   --- The low byte of v
-  let set(s: t)(i: int)(v: int): t
-  let free(s: t): unit
+  val set(s: t)(i: int)(v: int): t
+  val free(s: t): unit
   --- -1 if s1 is before s2 byte by byte, as a beginning of it is, 1 if it
   --- is after it, and 0 if they are the same
-  let cmp(s1: t)(s2: t): Tuple.tuple(int)(Tuple.tuple(t)(t))
+  val cmp(s1: t)(s2: t): Tuple.tuple(int)(Tuple.tuple(t)(t))
 end = struct
   --- The address of a word with the number of bytes, which follow it. The
   --- byte after the last one is 0, as C wants it.

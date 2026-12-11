@@ -19,14 +19,14 @@ module Life: sig
     { begun: {l: lifetime} now(l) -> life
     }
 
-  let start(): life
-  let finish{l: lifetime}(n: now(l)): ended(l)
+  val start(): life
+  val finish{l: lifetime}(n: now(l)): ended(l)
   --- The key of the time in which both a and b run, and the two back
-  let both{a: lifetime}{b: lifetime}(x: now(a))(y: now(b)): now(meet(a)(b))
-  let apart{a: lifetime}{b: lifetime}(n: now(meet(a)(b)))
+  val both{a: lifetime}{b: lifetime}(x: now(a))(y: now(b)): now(meet(a)(b))
+  val apart{a: lifetime}{b: lifetime}(n: now(meet(a)(b)))
     : Tuple.tuple(now(a))(now(b))
   --- A new lifetime for f alone, which has to finish it
-  let scope{lin a}(f: {l: lifetime} now(l) -o a): a
+  val scope{lin a}(f: {l: lifetime} now(l) -o a): a
 end = struct
   data lifetime: type where
     { always: lifetime
@@ -54,8 +54,8 @@ module Borrow: sig
   type lin lend: Life.lifetime -> type -> type
 
   --- Puts x away until l is over
-  let hold{l: Life.lifetime}{lin a}(x: a): lend(l)(a)
-  let reclaim{l: Life.lifetime}{lin a}(x: lend(l)(a))(e: Life.ended(l)): a
+  val hold{l: Life.lifetime}{lin a}(x: a): lend(l)(a)
+  val reclaim{l: Life.lifetime}{lin a}(x: lend(l)(a))(e: Life.ended(l)): a
 end = struct
   type lend(l: Life.lifetime)(a: type) = a
 
@@ -69,7 +69,7 @@ signature OWNED = sig
   --- A t in another hand, which does not own it
   type alias
   --- The other hand, and x back
-  let alias(x: t): Tuple.tuple(alias)(t)
+  val alias(x: t): Tuple.tuple(alias)(t)
 end
 
 --- Lending for one such type
@@ -79,14 +79,14 @@ module Lend: functor (R: OWNED) -> sig
   --- An R.t to read and write while l runs, in one hand
   type lin mut: Life.lifetime -> type
 
-  let lend{l: Life.lifetime}(x: R.t)
+  val lend{l: Life.lifetime}(x: R.t)
     : Tuple.tuple(share(l))(Borrow.lend(l)(R.t))
-  let lend_mut{l: Life.lifetime}(x: R.t)
+  val lend_mut{l: Life.lifetime}(x: R.t)
     : Tuple.tuple(mut(l))(Borrow.lend(l)(R.t))
-  let share{l: Life.lifetime}(m: mut(l)): share(l)
-  let drop{l: Life.lifetime}(m: mut(l)): unit
+  val share{l: Life.lifetime}(m: mut(l)): share(l)
+  val drop{l: Life.lifetime}(m: mut(l)): unit
   --- To read for the shorter time b; the writer comes back when b is over
-  let relend{a: Life.lifetime}{b: Life.lifetime}(m: mut(a))
+  val relend{a: Life.lifetime}{b: Life.lifetime}(m: mut(a))
     : Tuple.tuple(share(Life.meet(b)(a)))(Borrow.lend(b)(mut(a)))
 end = functor (R: OWNED) => struct
   type share(l: Life.lifetime) = R.alias
@@ -116,14 +116,14 @@ end
 module Bo: sig
   type lin bo: Life.lifetime -> type -> type
 
-  let return{l: Life.lifetime}{lin a}(x: a): bo(l)(a)
-  let bind{l: Life.lifetime}{lin a}{lin b}(m: bo(l)(a))(f: a -o bo(l)(b))
+  val return{l: Life.lifetime}{lin a}(x: a): bo(l)(a)
+  val bind{l: Life.lifetime}{lin a}{lin b}(m: bo(l)(a))(f: a -o bo(l)(b))
     : bo(l)(b)
   --- A step that takes the key and gives it back, as a computation
-  let lift{l: Life.lifetime}{lin a}
+  val lift{l: Life.lifetime}{lin a}
       (f: Life.now(l) -o Tuple.tuple(a)(Life.now(l))): bo(l)(a)
   --- What m gives, and the key back: let x = Bo.run(&n)(m) in
-  let run{l: Life.lifetime}{lin a}(n: Life.now(l))(m: bo(l)(a))
+  val run{l: Life.lifetime}{lin a}(n: Life.now(l))(m: bo(l)(a))
     : Tuple.tuple(a)(Life.now(l))
 end = struct
   type bo(l: Life.lifetime)(a: type) =
@@ -151,7 +151,7 @@ end
 module OwnedStr: sig
   type t = Str.t
   type alias
-  let alias(s: Str.t): Tuple.tuple(alias)(Str.t)
+  val alias(s: Str.t): Tuple.tuple(alias)(Str.t)
 end = struct
   type t = Str.t
   type alias = int
@@ -165,7 +165,7 @@ end
 module OwnedIntArray: sig
   type t = IntArray.t
   type alias
-  let alias(arr: IntArray.t): Tuple.tuple(alias)(IntArray.t)
+  val alias(arr: IntArray.t): Tuple.tuple(alias)(IntArray.t)
 end = struct
   type t = IntArray.t
   type alias = int
@@ -179,7 +179,7 @@ end
 module OwnedFloatArray: sig
   type t = FloatArray.t
   type alias
-  let alias(arr: FloatArray.t): Tuple.tuple(alias)(FloatArray.t)
+  val alias(arr: FloatArray.t): Tuple.tuple(alias)(FloatArray.t)
 end = struct
   type t = FloatArray.t
   type alias = int

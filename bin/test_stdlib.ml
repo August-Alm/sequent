@@ -1599,17 +1599,17 @@ module IntDict = Dict(Int)
 
 signature ARRAYS = sig
   type lin t: type -> type
-  let make{a}(n: int)(init: a): t(a)
-  let get{a}(arr: t(a))(i: int): Tuple.tuple(a)(t(a))
-  let free{a}(arr: t(a)): unit
+  val make{a}(n: int)(init: a): t(a)
+  val get{a}(arr: t(a))(i: int): Tuple.tuple(a)(t(a))
+  val free{a}(arr: t(a)): unit
 end
 
 signature TABLE = sig
   type lin t: type -> type
-  let make{a}(): t(a)
-  let add{a}(d: t(a))(k: int)(v: a): t(a)
-  let find{a}(d: t(a))(k: int): Tuple.tuple(Option.option(a))(t(a))
-  let free{a}(d: t(a)): unit
+  val make{a}(): t(a)
+  val add{a}(d: t(a))(k: int)(v: a): t(a)
+  val find{a}(d: t(a))(k: int): Tuple.tuple(Option.option(a))(t(a))
+  val free{a}(d: t(a)): unit
 end
 
 let first(p: (module ARRAYS)): int =

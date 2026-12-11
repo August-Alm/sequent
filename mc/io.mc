@@ -12,28 +12,28 @@ module Io: sig
 
   --- The number of arguments, with the name of the program, which is
   --- argument 0
-  let argc(): int
+  val argc(): int
   --- For 0 <= i < argc(): the argument, as a new string
-  let argv_str(i: int): Str.t
+  val argv_str(i: int): Str.t
   --- The argument as an int: all of it has to be one, as for Int.parse
-  let argv_int(i: int): int
+  val argv_int(i: int): int
 
   --- To the standard output; the string is gone then
-  let print(s: Str.t): unit
+  val print(s: Str.t): unit
 
   --- A new file of that name, or the emptied one that was there
-  let create(name: Str.t): file
+  val create(name: Str.t): file
   --- The file of that name, to be written at its end
-  let append(name: Str.t): file
+  val append(name: Str.t): file
   --- The file of that name, to be read, if there is one
-  let existing(name: Str.t): Option.option(file)
+  val existing(name: Str.t): Option.option(file)
   --- The string is gone then
-  let write(f: file)(s: Str.t): file
+  val write(f: file)(s: Str.t): file
   --- The string comes back: let f = Io.send(f)(&s) in
-  let send(f: file)(s: Str.t): Tuple.tuple(file)(Str.t)
+  val send(f: file)(s: Str.t): Tuple.tuple(file)(Str.t)
   --- All that is left to read: let s = Io.read(&f) in
-  let read(f: file): Tuple.tuple(Str.t)(file)
-  let close(f: file): unit
+  val read(f: file): Tuple.tuple(Str.t)(file)
+  val close(f: file): unit
 end = struct
   --- The address of a FILE of C
   type file = int

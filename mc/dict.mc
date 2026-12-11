@@ -5,21 +5,21 @@
 module Dict: functor (Key: ORDERED) -> sig
   type lin t: type -> type
 
-  let make{a}(): t(a)
+  val make{a}(): t(a)
   --- The number of keys
-  let size{a}(d: t(a)): Tuple.tuple(int)(t(a))
+  val size{a}(d: t(a)): Tuple.tuple(int)(t(a))
   --- The value of k, if it has one
-  let find{a}(d: t(a))(k: Key.t): Tuple.tuple(Option.option(a))(t(a))
+  val find{a}(d: t(a))(k: Key.t): Tuple.tuple(Option.option(a))(t(a))
   --- k has the value v then, and no longer the one it had
-  let add{a}(d: t(a))(k: Key.t)(v: a): t(a)
-  let remove{a}(d: t(a))(k: Key.t): t(a)
+  val add{a}(d: t(a))(k: Key.t)(v: a): t(a)
+  val remove{a}(d: t(a))(k: Key.t): t(a)
   --- f(k1)(v1)(f(k2)(v2)(... f(kn)(vn)(z))), from the first key k1 to the
   --- last
-  let fold{a}{b}(f: Key.t -> a -> b -> b)(z: b)(d: t(a)): Tuple.tuple(b)(t(a))
+  val fold{a}{b}(f: Key.t -> a -> b -> b)(z: b)(d: t(a)): Tuple.tuple(b)(t(a))
   --- From the first key to the last
-  let to_list{a}(d: t(a))
+  val to_list{a}(d: t(a))
     : Tuple.tuple(List.list(Tuple.tuple(Key.t)(a)))(t(a))
-  let free{a}(d: t(a)): unit
+  val free{a}(d: t(a)): unit
 end = functor (Key: ORDERED) => struct
   --- A table of rows of four words: a key and its value
   type t(a: type) = int

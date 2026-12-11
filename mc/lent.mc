@@ -5,19 +5,19 @@
 
 --- The bytes of a lent string
 module Bytes: sig
-  let size{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
+  val size{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
     : Tuple.tuple(int)(Life.now(l))
   --- For 0 <= i < size: the byte, from 0 to 255
-  let at{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))(i: int)
+  val at{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))(i: int)
     : Tuple.tuple(int)(Life.now(l))
   --- -1, 0 or 1, as Str.cmp of the two strings
-  let cmp{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
+  val cmp{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
       (w: LentStr.share(l)): Tuple.tuple(int)(Life.now(l))
   --- A new string of the bytes
-  let copy{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
+  val copy{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
     : Tuple.tuple(Str.t)(Life.now(l))
   --- The low byte of c
-  let set{l: Life.lifetime}(n: Life.now(l))(m: LentStr.mut(l))(i: int)
+  val set{l: Life.lifetime}(n: Life.now(l))(m: LentStr.mut(l))(i: int)
       (c: int): Tuple.tuple(LentStr.mut(l))(Life.now(l))
 end = struct
   let extern memcmp(a: int)(b: int)(n: int): int = "memcmp"
@@ -76,12 +76,12 @@ end
 
 --- The elements of a lent array of ints
 module Ints: sig
-  let length{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
+  val length{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
     : Tuple.tuple(int)(Life.now(l))
   --- For 0 <= i < length
-  let get{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
+  val get{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
       (i: int): Tuple.tuple(int)(Life.now(l))
-  let set{l: Life.lifetime}(n: Life.now(l))(m: LentIntArray.mut(l))(i: int)
+  val set{l: Life.lifetime}(n: Life.now(l))(m: LentIntArray.mut(l))(i: int)
       (x: int): Tuple.tuple(LentIntArray.mut(l))(Life.now(l))
 end = struct
   --- The address of element i
@@ -109,12 +109,12 @@ end
 
 --- The elements of a lent array of floats
 module Floats: sig
-  let length{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
+  val length{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
     : Tuple.tuple(int)(Life.now(l))
   --- For 0 <= i < length
-  let get{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
+  val get{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
       (i: int): Tuple.tuple(float)(Life.now(l))
-  let set{l: Life.lifetime}(n: Life.now(l))(m: LentFloatArray.mut(l))
+  val set{l: Life.lifetime}(n: Life.now(l))(m: LentFloatArray.mut(l))
       (i: int)(x: float): Tuple.tuple(LentFloatArray.mut(l))(Life.now(l))
 end = struct
   --- The address of element i
