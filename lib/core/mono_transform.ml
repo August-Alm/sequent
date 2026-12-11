@@ -37,13 +37,7 @@ type transform_ctx =
 let rec typ_uses_vars (vars: Ident.t list) (ty: typ): bool =
   match ty with
     TVar v -> List.mem v vars
-  | TMeta _ | Base _ | Ext _ -> false
-  | Sgn (_, args) -> List.exists (typ_uses_vars vars) args
-  | Forall (_, k, b) -> typ_uses_vars vars k || typ_uses_vars vars b
-  | Arrow (a, b) -> typ_uses_vars vars a || typ_uses_vars vars b
-  | PromotedCtor (_, _, args) -> List.exists (typ_uses_vars vars) args
-  | PromotedFun (_, args) -> List.exists (typ_uses_vars vars) args
-  | Dest t -> typ_uses_vars vars t
+  | _ -> List.exists (typ_uses_vars vars) (parts ty)
 
 (** Check if a type contains a free type variable (TVar); the variable of a
     ∀ type inside it does not count *)
@@ -51,13 +45,8 @@ let typ_has_tvar (ty: typ): bool =
   let rec go bound ty =
     match ty with
       TVar v -> not (List.exists (Ident.equal v) bound)
-    | TMeta _ | Base _ | Ext _ -> false
-    | Sgn (_, args) -> List.exists (go bound) args
     | Forall (v, k, b) -> go bound k || go (v :: bound) b
-    | Arrow (a, b) -> go bound a || go bound b
-    | PromotedCtor (_, _, args) -> List.exists (go bound) args
-    | PromotedFun (_, args) -> List.exists (go bound) args
-    | Dest t -> go bound t
+    | _ -> List.exists (go bound) (parts ty)
   in
   go [] ty
 
@@ -126,13 +115,7 @@ let rec for_dec (ctx: transform_ctx) (a: Ident.t) (k: typ) (body: typ): dec =
 and translate_typ (ctx: transform_ctx) (ty: typ): typ =
   match ty with
     Forall (a, k, body) -> Sgn ((for_dec ctx a k body).name, [])
-  | Sgn (name, args) -> Sgn (name, List.map (translate_typ ctx) args)
-  | PromotedCtor (data, ctor, args) ->
-      PromotedCtor (data, ctor, List.map (translate_typ ctx) args)
-  | PromotedFun (f, args) -> PromotedFun (f, List.map (translate_typ ctx) args)
-  | Arrow (t1, t2) -> Arrow (translate_typ ctx t1, translate_typ ctx t2)
-  | Dest t -> Dest (translate_typ ctx t)
-  | TVar _ | TMeta _ | Base _ | Ext _ -> ty
+  | _ -> map_parts (translate_typ ctx) ty
 
 (* ========================================================================= *)
 (* Hidden Type Parameters                                                    *)

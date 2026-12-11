@@ -93,11 +93,7 @@ module Typing = struct
             let ctor = Path.access target (Path.basename ctor) in
             go (PromotedCtor (target, ctor, args))
         | _ -> PromotedCtor (data, ctor, args))
-    | PromotedFun (f, args) -> PromotedFun (f, List.map go args)
-    | Arrow (t1, t2) -> Arrow (go t1, go t2)
-    | Forall (x, k, body) -> Forall (x, go k, go body)
-    | Dest t' -> Dest (go t')
-    | Base _ | Ext _ | TVar _ | TMeta _ -> t
+    | _ -> map_parts go t
 
   let manifest_in (env: Env.t) (name: Path.t) : def_type option =
     match Env.find_type name env with
@@ -231,14 +227,14 @@ module Typing = struct
     same_all env (List.map snd binders1)
       (List.map (fun (_, k) -> as2 k) binders2)
 
+  (* The kinds of type parameters are compared with their usage bounds *)
   let valtype_match (env: Env.t) (v: val_type) (spec: val_type) : bool =
     let s1 = v.interface in
     let s2 = spec.interface in
     match rename s1.type_params s2.type_params with
       None -> false
     | Some as2 ->
-        s1.type_param_uses = s2.type_param_uses
-        && same_binders env as2 s1.type_params s2.type_params
+        same_binders env as2 s1.type_params s2.type_params
         && same_binders env as2 s1.term_params s2.term_params
         && same env s1.return_type (as2 s2.return_type)
 
@@ -303,6 +299,31 @@ let rec check_casts (path: Path.t) (tm: typed_term) : unit =
   | _ -> ());
   List.iter (check_casts path) (subterms tm)
 
+(* A type without all its arguments stands for a type variable of higher
+  kind. Its values are not wrapped as those of a codata type are, so it has
+  to be a data type; where nothing is sealed, that is known. *)
+let check_higher_kinds (decs: dec list)
+    (defs: (Path.t * typed_term_def) list) : unit =
+  let table = List.fold_left (fun table (d: dec) ->
+    Path.add d.name d table) empty_context.decs decs in
+  let unapplied_codata = function
+      Sgn (name, args) ->
+        (match Path.find_opt name table with
+          Some d ->
+            d.data_sort = Common.Types.Codata
+            && List.length args < List.length d.param_kinds
+        | None -> false)
+    | _ -> false in
+  let rec check path t =
+    if unapplied_codata t then
+      Typing.error ("In " ^ Path.name path ^ ": the codata type " ^
+        Printing.typ_to_string t ^ " is used without all its arguments. \
+        Only a data type can stand for a type variable of higher kind");
+    List.iter (check path) (parts t) in
+  List.iter (fun (path, def) ->
+    ignore (map_typed_def Fun.id Fun.id (fun t -> check path t; t) def)
+  ) defs
+
 (* A program is the structure that its file is *)
 type program = term_def Mod.structure
 
@@ -329,4 +350,5 @@ let check (program: program) : dec list * typed_definitions =
     (path, map_typed_def Fun.id Fun.id normal def)) flat.values in
   List.iter (fun (path, (def: typed_term_def)) ->
     check_casts path def.body) defs;
+  check_higher_kinds decs defs;
   (decs, Path.of_list defs)

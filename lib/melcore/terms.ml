@@ -456,10 +456,10 @@ and normalize_types_only (tm: typed_term) : typed_term =
   | TypedExtern (name, args) ->
       TypedExtern (name, List.map normalize_types_only args)
 
-(* What a definition declares: all that other definitions see of it *)
+(* What a definition declares: all that other definitions see of it. The
+  kind of a type parameter has its usage bound. *)
 type def_sig =
   { type_params: (var * typ) list  (* type parameters with their kinds *)
-  ; type_param_uses: use list      (* usage bound of each type parameter *)
   ; term_params: (var * typ) list  (* term parameters with their types *)
   ; return_type: typ
   }
@@ -467,7 +467,6 @@ type def_sig =
 type term_def =
   { name: sym
   ; type_params: (var * typ) list  (* type parameters with their kinds *)
-  ; type_param_uses: use list      (* usage bound of each type parameter *)
   ; term_params: (var * typ) list  (* term parameters with their types *)
   ; return_type: typ
   ; body: term
@@ -490,7 +489,6 @@ type signatures = def_sig Path.tbl
 
 let sig_of_def (def: term_def) : def_sig =
   { type_params = def.type_params
-  ; type_param_uses = def.type_param_uses
   ; term_params = def.term_params
   ; return_type = def.return_type
   }
@@ -579,7 +577,6 @@ let map_params (ty: typ -> typ) (params: (var * typ) list) : (var * typ) list =
 
 let map_sig (ty: typ -> typ) (s: def_sig) : def_sig =
   { type_params = map_params ty s.type_params
-  ; type_param_uses = s.type_param_uses
   ; term_params = map_params ty s.term_params
   ; return_type = ty s.return_type
   }
@@ -589,7 +586,6 @@ let map_def (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   let params = List.map (fun (x, t) -> (var x, ty t)) in
   { name = path def.name
   ; type_params = params def.type_params
-  ; type_param_uses = def.type_param_uses
   ; term_params = params def.term_params
   ; return_type = ty def.return_type
   ; body = map_term var path ty def.body
@@ -637,11 +633,11 @@ let copy_typed_def (def: typed_term_def) : typed_term_def =
   let var = fresh_variables () in
   map_typed_def var Fun.id (rename_vars var) def
 
-(* Type checking context *)
+(* Type checking context. The kind of a type variable in scope tells how
+  its values may be used. *)
 type tc_context =
   { tyctx: context                  (* Type-level context from MelcoreTypes *)
   ; term_vars: chiral_typ Ident.tbl (* Term variable types *)
-  ; tyvar_uses: use Ident.tbl       (* Usage bounds of type parameters; absent means Unr *)
   ; defs: signatures                (* Top-level definitions *)
   }
 
@@ -658,11 +654,7 @@ let make_tc_context ?(abstract: Path.t list = []) (type_defs: dec list)
       Some ctx' -> ctx'
     | None -> add_dec ctx dec  (* Fall back without kind checking *)
   ) { empty_context with abstract } type_defs in
-  let tyvar_uses = List.fold_left (fun tbl (_, (def: def_sig)) ->
-    List.fold_left2 (fun tbl (v, _) u -> Ident.add v u tbl)
-      tbl def.type_params def.type_param_uses
-  ) Ident.emptytbl (Path.to_list term_defs) in
-  { tyctx; term_vars = Ident.emptytbl; tyvar_uses; defs = term_defs }
+  { tyctx; term_vars = Ident.emptytbl; defs = term_defs }
 
 (* ========================================================================= *)
 (* Type Checking Errors                                                      *)
@@ -741,12 +733,7 @@ let fresh_meta () : typ = TMeta (Ident.fresh ())
 let rec metas_of (t: typ) : Ident.t list =
   match t with
     TMeta m -> [m]
-  | Arrow (a, b) -> metas_of a @ metas_of b
-  | Forall (_, k, body) -> metas_of k @ metas_of body
-  | Sgn (_, args) | PromotedCtor (_, _, args) | PromotedFun (_, args) ->
-      List.concat_map metas_of args
-  | Dest a -> metas_of a
-  | _ -> []
+  | _ -> List.concat_map metas_of (parts t)
 
 (** Replace the solved meta-variables of a type, and only those *)
 let rec resolve_metas (sbs: subst) (t: typ) : typ =
@@ -754,24 +741,11 @@ let rec resolve_metas (sbs: subst) (t: typ) : typ =
   match t with
     TMeta m ->
       (match Ident.find_opt m sbs with Some t' -> go t' | None -> t)
-  | Arrow (a, b) -> Arrow (go a, go b)
-  | Forall (x, k, body) -> Forall (x, go k, go body)
-  | Sgn (name, args) -> Sgn (name, List.map go args)
-  | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map go args)
-  | PromotedFun (f, args) -> PromotedFun (f, List.map go args)
-  | Dest a -> Dest (go a)
-  | _ -> t
+  | _ -> map_parts go t
 
 (** Does part occur in t? *)
 let rec contains (part: typ) (t: typ) : bool =
-  t = part ||
-  (match t with
-    Arrow (a, b) -> contains part a || contains part b
-  | Forall (_, k, body) -> contains part k || contains part body
-  | Sgn (_, args) | PromotedCtor (_, _, args) | PromotedFun (_, args) ->
-      List.exists (contains part) args
-  | Dest a -> contains part a
-  | _ -> false)
+  t = part || List.exists (contains part) (parts t)
 
 (** Unify two types, returning updated substitution or error *)
 let unify_or_error
@@ -842,8 +816,7 @@ let expect_codata (ctx: tc_context) (sbs: subst) (t: typ)
 
 (** Usage of the values of a type, with meta-variables resolved by sbs *)
 let usage_of (ctx: tc_context) (sbs: subst) (ty: typ) : use =
-  let var_use v = Option.value (Ident.find_opt v ctx.tyvar_uses) ~default:Unr in
-  typ_usage ctx.tyctx.decs var_use (apply_subst sbs ty)
+  usage_in ctx.tyctx (apply_subst sbs ty)
 
 (** How often x is used by tm. Alternative branches must agree, and so must
     the methods of a `new`: only one of them runs on a linear object. *)
@@ -909,46 +882,40 @@ let check_usage (ctx: tc_context) (sbs: subst) (scope: typed_term)
   ) (Ok ()) bindings
 
 (** A type parameter can only be instantiated with a type whose values may
-    be used the way the parameter's bound says. *)
-let check_instance ?(bound: use option) (ctx: tc_context) (sbs: subst)
-    (param: var) (arg: typ) : (unit, check_error) result =
-  let bound = match bound with
-      Some bound -> bound
-    | None -> Option.value (Ident.find_opt param ctx.tyvar_uses) ~default:Unr in
+    be used the way the kind of the parameter says. *)
+let check_instance (ctx: tc_context) (sbs: subst)
+    ((param, kind): var * typ) (arg: typ) : (unit, check_error) result =
+  let bound = kind_usage kind in
   let usage = usage_of ctx sbs arg in
   if Use.leq usage bound then Ok ()
   else Error (UsageInstance { param; bound; arg = apply_subst sbs arg; usage })
 
-(** The declared bound of the type parameter that instantiating t fills, if
-    t is a definition applied to types. An earlier instantiation may have
-    renamed the parameter, so it is found by position. *)
-let rec declared_bound ?(filled=0) (ctx: tc_context) (t: typed_term)
-    : use option =
-  match t with
-    TypedIns (t', _, _, _) -> declared_bound ~filled:(filled + 1) ctx t'
-  | TypedSym (p, _) ->
-      Option.bind (Path.find_opt p ctx.defs) (fun (def: def_sig) ->
-        List.nth_opt def.type_param_uses filled)
-  | _ -> None
-
 let check_instances (ctx: tc_context) (sbs: subst)
     (params: (var * typ) list) (args: typ list) : (unit, check_error) result =
-  List.fold_left2 (fun acc (param, _) arg ->
+  List.fold_left2 (fun acc param arg ->
     let* () = acc in check_instance ctx sbs param arg
   ) (Ok ()) params args
 
-(** A constructor may be instantiated with a linear type only if the type
-    it constructs is then linear: nothing else may hold a linear value *)
+(** The type arguments of an xtor for its existentials: the last ones *)
+let existential_args (xtor: xtor) (type_args: typ list) : typ list =
+  List.filteri (fun i _ -> i >= List.length xtor.quantified) type_args
+
+(** What a constructor hides must fit its bound: a match knows no more of
+    it. A parameter of the constructed type is free if that type is linear. *)
 let check_ctor_instance (ctx: tc_context) (sbs: subst) (xtor: xtor)
     (type_args: typ list) (result: typ) : (unit, check_error) result =
+  let* () = check_instances ctx sbs xtor.existentials
+    (existential_args xtor type_args) in
   if usage_of ctx sbs result = Lin then Ok ()
-  else check_instances ctx sbs (xtor.quantified @ xtor.existentials) type_args
+  else
+    check_instances ctx sbs xtor.quantified
+      (List.filteri (fun i _ -> i < List.length xtor.quantified) type_args)
 
 (** A type annotation has to be the type of a value *)
 let check_annotation (ctx: tc_context) (ty: typ)
     : (unit, check_error) result =
   Result.map_error (fun e -> KindError e)
-    (check_kind ctx.tyctx ty (Base Types.MelcoreBase.Typ))
+    (check_kind ctx.tyctx ty (Base (Types.MelcoreBase.Typ Unr)))
 
 (** The parameter and result types that a definition declares are types.
     One without parameters is code that runs wherever it is mentioned, not
@@ -967,14 +934,17 @@ let check_interface (ctx: tc_context) (s: def_sig)
 let check_type_args (tys: typ list) : (unit, check_error) result =
   Result.map_error (fun e -> KindError e) (check_all check_calls tys)
 
-(** An unrestricted or erased data type may not have a field of linear type *)
+(** An unrestricted or erased data type may not have a field of linear type.
+    A type parameter of a constructor is linear if its kind says so. *)
 let check_declaration (ctx: tc_context) (dec: dec)
     : (unit, check_error) result =
-  let linear ct = usage_of ctx Ident.emptytbl (strip_chirality ct) = Lin in
+  let linear (x: xtor) ct =
+    usage_of (extend_tyvars ctx (x.quantified @ x.existentials))
+      Ident.emptytbl (strip_chirality ct) = Lin in
   if dec.data_sort = Codata || dec.usage = Lin then Ok ()
   else
     match List.find_opt (fun (x: xtor) ->
-      List.exists linear x.argument_types) dec.xtors
+      List.exists (linear x) x.argument_types) dec.xtors
     with
       Some x -> Error (LinearField { dec = dec.name; xtor = x.name })
     | None -> Ok ()
@@ -1168,11 +1138,12 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let* (def: def_sig) = lookup_def ctx p in
       (* Build polymorphic type: ∀a1..an. t1 -> ... -> tm -> ret. Applied to
         some arguments, the definition holds them: that function is one-shot
-        (-o) if one of them is linear. *)
+        (-o) if one of them is linear, as its own type parameters say. *)
+      let def_ctx = extend_tyvars ctx def.type_params in
       let rec arrows holds_linear = function
           [] -> def.return_type
         | (_, arg_ty) :: rest ->
-            let linear = usage_of ctx sbs arg_ty = Lin in
+            let linear = usage_of def_ctx sbs arg_ty = Lin in
             arrow_sgn (if holds_linear then Lin else Unr) arg_ty
               (arrows (holds_linear || linear) rest)
       in
@@ -1226,7 +1197,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
           Ok () -> Ok ()
         | Error e -> Error (KindError e)
       in
-      let* () = check_instance ?bound:(declared_bound ctx t') ctx sbs x ty_arg in
+      let* () = check_instance ctx sbs (x, k) ty_arg in
       let result_ty =
         apply_fresh_subst (Ident.add x ty_arg Ident.emptytbl) body
       in
@@ -1340,9 +1311,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
               Result type = arg0 = head of argument_types *)
             let inst_args, inst_main = instantiate_dtor xtor type_args in
             let* () = check_type_args type_args in
-            (* A method is checked with its own type parameters unrestricted *)
+            (* A method is checked with its own type parameters as bound *)
             let* () = check_instances ctx sbs xtor.existentials
-              (List.filteri (fun i _ -> i >= List.length xtor.quantified) type_args) in
+              (existential_args xtor type_args) in
             let (result_ty, regular_args) = match inst_args with
                 [] -> (inst_main, [])  (* No arguments - result is main *)
               | arg0 :: rest -> (arg0, List.rev rest)
@@ -1694,7 +1665,7 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 (List.combine tm_vars inst_args')
               in
               let* (body', _, branch_sbs) = check ctx' branch_sbs body refined_result_ty in
-              let* () = check_usage ctx branch_sbs body'
+              let* () = check_usage ctx' branch_sbs body'
                 (List.combine tm_vars inst_args') in
               (* After type-checking, convert local GADT metas back to their original TVars.
                 This ensures the typed term doesn't leak branch-local metavariables. *)
@@ -1792,7 +1763,7 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
               else
                 let ctx' = extend_vars ctx' (List.combine tm_vars param_types) in
                 let* (body', _, sbs) = check ctx' sbs body result_ty in
-                let* () = check_usage ctx sbs body'
+                let* () = check_usage ctx' sbs body'
                   (List.combine tm_vars param_types) in
                 let clause =
                   (xtor_name, ty_vars, tm_vars, resolve_names sbs names body') in
@@ -1811,7 +1782,8 @@ let infer_term (ctx: tc_context) (tm: term) : (typed_term * typ, check_error) re
 
 (** A type argument that was not written is known only at the end. It must
     fit the usage bound of its parameter, like a written one. Until the
-    types are resolved, it is the one that is a bare meta-variable. *)
+    types are resolved, it is the one that is a bare meta-variable. The
+    type variables that the term binds are in scope with their kinds. *)
 let rec check_inferred (ctx: tc_context) (sbs: subst) (tm: typed_term)
     : (unit, check_error) result =
   let inferred = List.exists (function TMeta _ -> true | _ -> false) in
@@ -1822,8 +1794,7 @@ let rec check_inferred (ctx: tc_context) (sbs: subst) (tm: typed_term)
   let* () = match tm with
       TypedIns (t, (TMeta _ as arg), _, _) ->
         (match apply_subst sbs (get_type t) with
-          Forall (x, _, _) ->
-            check_instance ?bound:(declared_bound ctx t) ctx sbs x arg
+          Forall (x, k, _) -> check_instance ctx sbs (x, k) arg
         | _ -> Ok ())
     | TypedCtor (dec, name, type_args, _, result) when inferred type_args ->
         let* xtor = xtor_of dec name in
@@ -1836,10 +1807,31 @@ let rec check_inferred (ctx: tc_context) (sbs: subst) (tm: typed_term)
     | TypedDtor (dec, name, type_args, _, _) when inferred type_args ->
         let* xtor = xtor_of dec name in
         check_instances ctx sbs xtor.existentials
-          (List.filteri (fun i _ -> i >= List.length xtor.quantified) type_args)
+          (existential_args xtor type_args)
     | _ -> Ok () in
-  List.fold_left (fun acc t -> let* () = acc in check_inferred ctx sbs t)
-    (Ok ()) (subterms tm)
+  (* The type variables of a clause are the type parameters of its xtor *)
+  let clauses ty =
+    List.fold_left (fun acc (xtor_name, ty_vars, _, body) ->
+      let* () = acc in
+      let params = match apply_subst sbs ty with
+          Sgn (dec_name, _) ->
+            (match xtor_of dec_name xtor_name with
+              Ok xtor -> xtor.quantified @ xtor.existentials
+            | Error _ -> [])
+        | _ -> [] in
+      let bound =
+        if List.length params = List.length ty_vars
+        then List.map2 (fun v (_, k) -> (v, k)) ty_vars params else [] in
+      check_inferred (extend_tyvars ctx bound) sbs body) (Ok ()) in
+  match tm with
+    TypedAll ((x, k), body, _) -> check_inferred (extend_tyvar ctx x k) sbs body
+  | TypedMatch (scrut, cls, _) ->
+      let* () = check_inferred ctx sbs scrut in
+      clauses (get_type scrut) cls
+  | TypedNew (cls, ty) -> clauses ty cls
+  | _ ->
+      List.fold_left (fun acc t -> let* () = acc in check_inferred ctx sbs t)
+        (Ok ()) (subterms tm)
 
 (** Type check a definition *)
 let check_definition (ctx: tc_context) (def: term_def)

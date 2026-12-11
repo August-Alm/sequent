@@ -3697,4 +3697,685 @@ let main: int =
   twice(f)(later(3)) + twice(op(double))(later(5)) + op(double)(later(1))
     |};
 
+  (* Test 153: A type variable of higher kind at arguments. The types it
+    stands for are found from the arguments; either(bool) is one *)
+  run_test
+    ~name: "Higher kind: a dictionary over a type constructor"
+    ~expected: 16
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data either: type -> type -> type where
+  { left: {a}{b} a -> either(a)(b)
+  ; right: {a}{b} b -> either(a)(b)
+  }
+
+data mapper: (type -> type) -> type where
+  { mk_mapper: {f: type -> type} ({a}{b} (a -> b) -> f(a) -> f(b)) -> mapper(f) }
+
+let map_list{a}{b}(g: a -> b)(xs: list(a)): list(b) =
+  match xs with
+  { nil{_} => nil{b}
+  ; cons{_}(x)(rest) => cons{b}(g(x))(map_list{a}{b}(g)(rest))
+  }
+
+let map_option{a}{b}(g: a -> b)(x: option(a)): option(b) =
+  match x with
+  { none{_} => none{b}
+  ; some{_}(y) => some{b}(g(y))
+  }
+
+let lists(u: unit): mapper(list) =
+  mk_mapper{list}(fun{a}{b}(g: a -> b)(xs: list(a)) => map_list{a}{b}(g)(xs))
+
+let options(u: unit): mapper(option) =
+  mk_mapper(fun{a}{b}(g: a -> b)(x: option(a)) => map_option{a}{b}(g)(x))
+
+let incr{f: type -> type}(d: mapper(f))(x: f(int)): f(int) =
+  match d with
+  { mk_mapper(fmap) => fmap(fun(n: int) => n + 1)(x) }
+
+let twice{f: type -> type}(d: mapper(f))(x: f(int)): f(int) =
+  let y = incr{f}(d)(x) in
+  incr{f}(d)(y)
+
+let same{g: type -> type}{a}(x: g(a)): g(a) = x
+
+--- t at its first argument is a type of one argument
+let pass{t: type -> type -> type}(x: t(bool)(int)): t(bool)(int) = same(x)
+
+let sum(xs: list(int)): int =
+  match xs with
+  { nil{_} => 0
+  ; cons{_}(x)(rest) => x + sum(rest)
+  }
+
+let main: int =
+  let e: either(bool)(int) = same(pass{either}(right{bool}{int}(0))) in
+  sum(twice{list}(lists(()))(cons{int}(1)(cons{int}(2)(nil{int}))))
+  + (match incr(options(()))(some{int}(8)) with { none{_} => 0; some{_}(n) => n })
+  + (match e with { left{_}{_}(b) => 100; right{_}{_}(n) => n })
+    |};
+
+  (* Test 154: in a ∀ type, in a method, and for an indexed type *)
+  run_test
+    ~name: "Higher kind: ∀ types, methods and indexed types"
+    ~expected: 21
+    {|
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data vec: type -> nat -> type where
+  { vnil: {a} vec(a)(zero)
+  ; vcons: {a}{n: nat} a -> vec(a)(n) -> vec(a)(succ(n))
+  }
+
+let same{f: type -> type}(x: f(int)): f(int) = x
+
+let both(g: {f: type -> type} f(int) -> f(int))(xs: list(int))(o: option(int)): int =
+  let ys = g{list}(xs) in
+  let p = g{option}(o) in
+  (match ys with { nil{_} => 0; cons{_}(x)(rest) => x })
+  + (match p with { none{_} => 0; some{_}(n) => n })
+
+code visitor: type where
+  { visit: {f: type -> type} visitor -> f(int) -> (f(int) -> int) -> int }
+
+let plain(u: unit): visitor = new { visit{f}(x)(k) => k(x) }
+
+let first(xs: list(int)): int =
+  match xs with { nil{_} => 0; cons{_}(x)(rest) => x }
+
+let keep{v: nat -> type}{n: nat}(x: v(succ(n))): v(succ(n)) = x
+
+let head{n: nat}(xs: vec(int)(succ(n))): int =
+  match xs with { vcons{_}{_}(x)(rest) => x }
+
+let main: int =
+  both(fun{f: type -> type}(x: f(int)) => same{f}(x))
+    (cons{int}(3)(nil{int}))(some{int}(11))
+  + visit{list}(plain(()))(cons{int}(2)(nil{int}))(first)
+  + head{zero}(keep{vec(int)}{zero}(vcons{int}{zero}(5)(vnil{int})))
+    |};
+
+  (* Test 155: What a constructor hides can be of higher kind. With lin,
+    it stands for a type of any usage *)
+  run_test
+    ~name: "Higher kind: a hidden type constructor"
+    ~expected: 12
+    {|
+data cell: type -> type where
+  { c: {a} a -> cell(a) }
+
+data lin box: type -> type where
+  { b: {a} a -> box(a) }
+
+data wrap: type where
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+
+data store: type where
+  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store }
+
+let cells(u: unit): wrap =
+  pack{cell}(fun{a}(x: a) => c{a}(x))
+    (fun{a}(x: cell(a)) => match x with { c{_}(y) => y })
+
+let boxes(u: unit): store =
+  keep{box}(fun{a}(x: a) => b{a}(x))
+    (fun{a}(x: box(a)) => match x with { b{_}(y) => y })
+
+let through(w: wrap)(n: int): int =
+  match w with
+  { pack{t}(put)(get) =>
+      let x = put{int}(n) in
+      get{int}(x) + get{int}(x) - n
+  }
+
+let stored(s: store)(n: int): int =
+  match s with
+  { keep{t}(put)(get) => get{int}(put{int}(n)) }
+
+let main: int = through(cells(()))(5) + stored(boxes(()))(7)
+    |};
+
+  (* Test 156: The values of a hidden linear type constructor are linear *)
+  run_reject_test
+    ~name: "Reject: value of a hidden linear type constructor used twice"
+    ~expected: "used more than once"
+    {|
+data store: type where
+  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store }
+
+let stored(s: store)(n: int): int =
+  match s with
+  { keep{t}(put)(get) =>
+      let x = put{int}(n) in
+      get{int}(x) + get{int}(x)
+  }
+
+let main: int = 0
+    |};
+
+  (* Test 157: A variable at a linear argument may stand for data *)
+  run_reject_test
+    ~name: "Reject: type variable at a linear argument used twice"
+    ~expected: "used more than once"
+    {|
+data lin cell: type where
+  { c: int -> cell }
+
+let twice{t: type -> type}(x: t(cell))(f: t(cell) -> int): int = f(x) + f(x)
+
+let main: int = 0
+    |};
+
+  (* Test 158: The values of a variable at arguments are not wrapped, and
+    those of a codata type are *)
+  run_reject_test
+    ~name: "Reject: codata type for a type variable of higher kind"
+    ~expected: "Only a data type can stand for a type variable of higher kind"
+    {|
+code stream: type -> type where
+  { head: {a} stream(a) -> a }
+
+data wrap: type where
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+
+let always{a}(x: a): stream(a) = new { head{_} => x }
+
+let streams(u: unit): wrap =
+  pack{stream}(fun{a}(x: a) => always{a}(x))(fun{a}(s: stream(a)) => head{a}(s))
+
+let main: int = 0
+    |};
+
+  run_reject_test
+    ~name: "Reject: type variable at too many arguments"
+    ~expected: "too many arguments for kind type"
+    {|
+let keep{t: type -> type}(x: t(int)(int)): int = 1
+
+let main: int = 0
+    |};
+
+  run_reject_test
+    ~name: "Reject: type argument of another kind"
+    ~expected: "kind mismatch in list"
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let keep{a}(x: int): int = x
+
+let main: int = keep{list}(1)
+    |};
+
+  (* Test 161: A sealed type of higher kind is hidden by a constructor.
+    Linking tells that it is a data type *)
+  run_test
+    ~name: "Higher kind: an abstract type as the hidden type"
+    ~expected: 7
+    {|
+signature BOX = sig
+  type lin t: type -> type
+  let put{a}(x: a): t(a)
+  let get{a}(x: t(a)): a
+end
+
+module Box: BOX = struct
+  data lin t: type -> type where { b: {a} a -> t(a) }
+  let put{a}(x: a): t(a) = b{a}(x)
+  let get{a}(x: t(a)): a = match x with { b{_}(y) => y }
+end
+
+data store: type where
+  { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store }
+
+let boxes(u: unit): store =
+  keep{Box.t}(fun{a}(x: a) => Box.put{a}(x))(fun{a}(x: Box.t(a)) => Box.get{a}(x))
+
+let stored(s: store)(n: int): int =
+  match s with
+  { keep{t}(put)(get) => get{int}(put{int}(n)) }
+
+let main: int = stored(boxes(()))(7)
+    |};
+
+  run_reject_test
+    ~name: "Reject: abstract type that is a codata type as the hidden type"
+    ~expected: "the codata type Box.t is used without all its arguments"
+    {|
+signature BOX = sig
+  type t: type -> type
+  let put{a}(x: a): t(a)
+  let get{a}(x: t(a)): a
+end
+
+module Box: BOX = struct
+  code t: type -> type where { force: {a} t(a) -> a }
+  let put{a}(x: a): t(a) = new { force{_} => x }
+  let get{a}(x: t(a)): a = force{a}(x)
+end
+
+data wrap: type where
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+
+let boxes(u: unit): wrap =
+  pack{Box.t}(fun{a}(x: a) => Box.put{a}(x))(fun{a}(x: Box.t(a)) => Box.get{a}(x))
+
+let main: int = 0
+    |};
+
+  (* Test 163: What a constructor hides with {lin t} can be a linear type.
+    A constructor that only holds functions over it is not linear itself *)
+  run_test
+    ~name: "Usage bound of a hidden type"
+    ~expected: 16
+    {|
+data lin cell: type where
+  { c: int -> cell }
+
+data lin pkg: type where
+  { pack: {lin t} t -> (t -> int) -> pkg }
+
+data counter: type where
+  { count: {lin t} (int -> t) -> (t -> t) -> (t -> int) -> counter }
+
+let make(n: int): cell = c(n)
+let step(x: cell): cell = match x with { c(n) => c(n + 1) }
+let read(x: cell): int = match x with { c(n) => n }
+let same(n: int): int = n
+
+let once(p: pkg): int =
+  match p with
+  { pack{t}(x)(f) => f(x) }
+
+let run(p: counter)(n: int): int =
+  match p with
+  { count{t}(make)(step)(read) => read(step(make(n))) }
+
+let main: int =
+  let p = count{cell}(make)(step)(read) in
+  once(pack{cell}(c(4))(read)) + once(pack(0)(same)) + run(p)(4) + run(p)(6)
+    |};
+
+  (* Test 164: Without lin, what a constructor hides is unrestricted, also
+    if the type it constructs is linear *)
+  run_reject_test
+    ~name: "Reject: linear type hidden as an unrestricted one"
+    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type cell"
+    {|
+data lin cell: type where
+  { c: int -> cell }
+
+data lin pkg: type where
+  { pack: {t} t -> (t -> int) -> pkg }
+
+let read(x: cell): int = match x with { c(n) => n }
+
+let main: int =
+  match pack(c(4))(read) with { pack{t}(x)(f) => f(x) }
+    |};
+
+  run_reject_test
+    ~name: "Reject: value of a hidden linear type used twice"
+    ~expected: "used more than once"
+    {|
+data lin pkg: type where
+  { pack: {lin t} t -> (t -> int) -> pkg }
+
+let twice(p: pkg): int =
+  match p with
+  { pack{t}(x)(f) => f(x) + f(x) }
+
+let main: int = 0
+    |};
+
+  (* Test 166: A type argument that is found is checked where the hidden
+    type is in scope *)
+  run_reject_test
+    ~name: "Reject: hidden linear type as an unrestricted type argument"
+    ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type t"
+    {|
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b) }
+
+data lin pkg: type where
+  { pack: {lin t} t -> (t -> int) -> pkg }
+
+let dup{a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
+
+let twice(p: pkg): int =
+  match p with
+  { pack{t}(x)(f) =>
+      match dup(x) with { mk_pair{_}{_}(y)(z) => f(y) + f(z) }
+  }
+
+let main: int = 0
+    |};
+
+  run_reject_test
+    ~name: "Reject: field of a hidden linear type in an unrestricted data type"
+    ~expected: "declare it with `data lin`"
+    {|
+data held: type where
+  { hold: {lin t} t -> (t -> int) -> held }
+
+let main: int = 0
+    |};
+
+  (* Test 168: A method with a linear type parameter *)
+  run_test
+    ~name: "Usage bound of a type parameter of a method"
+    ~expected: 5
+    {|
+data lin cell: type where
+  { c: int -> cell }
+
+let read(x: cell): int = match x with { c(n) => n }
+let same(n: int): int = n
+
+code feeder: type where
+  { feed: {lin a} feeder -> a -> (a -> int) -> int }
+
+let plain(u: unit): feeder = new { feed{a}(x)(f) => f(x) }
+
+let main: int =
+  let k = plain(()) in
+  feed{cell}(k)(c(2))(read) + feed{int}(k)(3)(same)
+    |};
+
+  run_reject_test
+    ~name: "Reject: method uses a value of its linear type parameter twice"
+    ~expected: "used more than once"
+    {|
+code feeder: type where
+  { feed: {lin a} feeder -> a -> (a -> int) -> int }
+
+let doubled(u: unit): feeder = new { feed{a}(x)(f) => f(x) + f(x) }
+
+let main: int = 0
+    |};
+
+  (* Test 170: The bounds of the hidden types are part of a declaration *)
+  run_test
+    ~name: "Usage bound of a hidden type in a signature"
+    ~expected: 9
+    {|
+signature PKG = sig
+  data lin cell: type where { c: int -> cell }
+  data lin pkg: type where { pack: {lin t} t -> (t -> int) -> pkg }
+  let read(x: cell): int
+end
+
+module Impl: PKG = struct
+  data lin cell: type where { c: int -> cell }
+  data lin pkg: type where { pack: {lin t} t -> (t -> int) -> pkg }
+  let read(x: cell): int = match x with { c(n) => n }
+end
+
+module Use = functor (P: PKG) => struct
+  let open_it(p: P.pkg): int = match p with { P.pack{t}(x)(f) => f(x) }
+  let run(n: int): int = open_it(P.pack{P.cell}(P.c(n))(P.read))
+end
+
+module U = Use(Impl)
+
+let main: int = U.run(9)
+    |};
+
+  run_reject_test
+    ~name: "Reject: declaration with another bound than its specification"
+    ~expected: "the type pkg does not match its specification"
+    {|
+signature PKG = sig
+  data lin pkg: type where { pack: {lin t} t -> (t -> int) -> pkg }
+end
+
+module Impl: PKG = struct
+  data lin pkg: type where { pack: {t} t -> (t -> int) -> pkg }
+end
+
+let main: int = 0
+    |};
+
+  (* Test 172: A ∀ type whose variable is bound by lin: its values can be
+    used at types of any usage. A definition, a function and a function
+    around a definition are such values *)
+  run_test
+    ~name: "∀ type with a linear variable"
+    ~expected: 9
+    {|
+data lin cell: type where
+  { c: int -> cell }
+
+let read(x: cell): int = match x with { c(n) => n }
+
+let id{lin a}(x: a): a = x
+
+let both(f: {lin a} a -> a)(n: int): int =
+  read(f{cell}(c(n))) + f{int}(n)
+
+let main: int =
+  both(id)(1)
+  + both(fun{lin a}(x: a) => x)(2)
+  + both(fun{lin a}(x: a) => id{a}(x))(1) + 1
+    |};
+
+  (* Test 173: The two kinds of ∀ type are different types *)
+  run_reject_test
+    ~name: "Reject: function for unrestricted types as one for all types"
+    ~expected: "unification failed: {lin a} a -> pair(a)(a) ≠ {a} a -> pair(a)(a)"
+    {|
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b) }
+
+data lin cell: type where
+  { c: int -> cell }
+
+let dup{a}(x: a): pair(a)(a) = mk_pair{a}{a}(x)(x)
+
+let at_cell(f: {lin a} a -> pair(a)(a)): pair(cell)(cell) = f{cell}(c(1))
+
+let main: int =
+  match at_cell(dup) with { mk_pair{_}{_}(x)(y) => 0 }
+    |};
+
+  run_reject_test
+    ~name: "Reject: ∀ type with an unrestricted variable at a linear type"
+    ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type cell"
+    {|
+data lin cell: type where
+  { c: int -> cell }
+
+let read(x: cell): int = match x with { c(n) => n }
+
+let at_cell(f: {a} a -> a): int = read(f{cell}(c(1)))
+
+let main: int = at_cell(fun{a}(x: a) => x)
+    |};
+
+  run_reject_test
+    ~name: "Reject: function uses a value of its linear type variable twice"
+    ~expected: "used more than once"
+    {|
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b) }
+
+let apply(f: {lin a} a -> pair(a)(a)): pair(int)(int) = f{int}(1)
+
+let main: int =
+  match apply(fun{lin a}(x: a) => mk_pair{a}{a}(x)(x)) with
+  { mk_pair{_}{_}(x)(y) => x + y }
+    |};
+
+  run_reject_test
+    ~name: "Reject: value specified with another bound than it has"
+    ~expected: "the value keep does not match its specification"
+    {|
+signature S = sig
+  let keep{a}(x: a): a
+end
+
+module M: S = struct
+  let keep{lin a}(x: a): a = x
+end
+
+let main: int = M.keep{int}(1)
+    |};
+
+  run_reject_test
+    ~name: "Reject: usage bound for a variable that is not one for types"
+    ~expected: "A usage bound is for a variable that stands for types"
+    {|
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+let keep{lin n: nat}(x: int): int = x
+
+let main: int = 0
+    |};
+
+  (* Test 178: A definition at some of its arguments holds them. Whether
+    one is linear is what the bounds of its own type parameters say *)
+  run_reject_test
+    ~name: "Reject: definition that holds a value of its linear type parameter called twice"
+    ~expected: "linear variable g must be used exactly once"
+    {|
+data lin cell: type where
+  { c: int -> cell }
+
+let read(x: cell): int = match x with { c(n) => n }
+
+let hold{lin a}(x: a)(f: a -> int)(n: int): int = f(x) + n
+
+let main: int =
+  let g = hold{cell}(c(1))(read) in
+  g(1) + g(2)
+    |};
+
+  (* Test 179: A bound on a type parameter that the constructed type
+    mentions. box(stream(a)) is not linear at a linear a *)
+  run_reject_test
+    ~name: "Reject: field of a linear type parameter in an unrestricted data type"
+    ~expected: "declare it with `data lin`"
+    {|
+code stream: type -> type where
+  { head: {a} stream(a) -> a }
+
+data box: type -> type where
+  { mk: {lin a} a -> box(stream(a)) }
+
+let main: int = 0
+    |};
+
+  (* Test 180: The dictionary of a monad, and a definition for any monad *)
+  run_test
+    ~name: "Higher kind: a codata type of monads"
+    ~expected: 67
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+code monad: (type -> type) -> type where
+  { return: {m: type -> type}{a} monad(m) -> a -> m(a)
+  ; bind: {m: type -> type}{a}{b} monad(m) -> m(a) -> (a -> m(b)) -> m(b)
+  }
+
+let option_monad(u: unit): monad(option) =
+  new
+  { return{m}{a}(x) => some{a}(x)
+  ; bind{m}{a}{b}(x)(f) =>
+      match x with
+      { none{_} => none{b}
+      ; some{_}(y) => f(y)
+      }
+  }
+
+let append{a}(xs: list(a))(ys: list(a)): list(a) =
+  match xs with
+  { nil{_} => ys
+  ; cons{_}(x)(rest) => cons{a}(x)(append{a}(rest)(ys))
+  }
+
+let concat_map{a}{b}(xs: list(a))(f: a -> list(b)): list(b) =
+  match xs with
+  { nil{_} => nil{b}
+  ; cons{_}(x)(rest) => append{b}(f(x))(concat_map{a}{b}(rest)(f))
+  }
+
+let list_monad(u: unit): monad(list) =
+  new
+  { return{m}{a}(x) => cons{a}(x)(nil{a})
+  ; bind{m}{a}{b}(xs)(f) => concat_map{a}{b}(xs)(f)
+  }
+
+let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
+  bind{m}{int}{int}(d)(mx)(fun(x: int) =>
+    bind{m}{int}{int}(d)(my)(fun(y: int) =>
+      return{m}{int}(d)(x + y)))
+
+let half(n: int): option(int) =
+  if(n % 2 == 0) then some{int}(n / 2) else none{int}
+
+let get(x: option(int)): int =
+  match x with { none{_} => 0; some{_}(n) => n }
+
+let sum(xs: list(int)): int =
+  match xs with { nil{_} => 0; cons{_}(x)(rest) => x + sum(rest) }
+
+let main: int =
+  let o = option_monad(()) in
+  let l = list_monad(()) in
+  get(add{option}(o)(half(84))(half(42)))
+  + get(add{option}(o)(half(84))(half(21)))
+  + sum(add{list}(l)(cons{int}(1)(nil{int}))(cons{int}(2)(cons{int}(0)(nil{int}))))
+    |};
+
+  (* Test 181: A hidden type constructor is known in its branch only *)
+  run_reject_test
+    ~name: "Reject: hidden type constructor leaves its branch"
+    ~expected: "inferred type t(int) mentions type variable t"
+    {|
+data wrap: type where
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap }
+
+let leak(w: wrap)(n: int): int =
+  let x = match w with { pack{t}(put)(get) => put{int}(n) } in
+  0
+
+let main: int = 0
+    |};
+
   print_summary ()

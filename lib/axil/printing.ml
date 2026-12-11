@@ -60,6 +60,9 @@ let rec pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
   | Ext t -> ext_type_to_string t
   | TVar id -> Ident.name id
   | TMeta id -> "?" ^ Ident.name id
+  | TApp (head, args) ->
+      pp_typ ~cfg ~nested:true head
+      ^ parens (comma_sep (List.map (pp_typ ~cfg ~nested:false) args))
   | Sgn (name, []) -> pp_sym name
   | Sgn (name, args) ->
       let args_str = comma_sep (List.map (pp_typ ~cfg ~nested:false) args) in

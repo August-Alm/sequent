@@ -5,7 +5,8 @@
   It incorporates the following features:
   - Polarity (positive/negative) to distinguish data and codata types
   - Chirality (producer/consumer) to distinguish terms
-  - Higher-kinded types
+  - Higher-kinded types, with type variables of higher kind applied to types
+  - Kinds that bound how the values of the types of a variable are used
   - Generalized algebraic data types
   - Generalized algebraic codata types
   - Algebraic data types automatically promoted to the kind level
@@ -72,6 +73,9 @@ module type BASE = sig
   val code_polarity: polarity
   val data_polarity: polarity
   val polarities: polarity list
+  (* The usage that a base kind bounds its types by, where kinds say that *)
+  val usage: polarity -> use
+  val with_usage: use -> polarity -> polarity
 
   type 'a chiral
   val chiral_map: ('a -> 'b) -> 'a chiral -> 'b chiral
@@ -80,6 +84,12 @@ module type BASE = sig
   val mk_consumer: 'a -> 'a chiral
   val is_producer: 'a chiral -> bool
   val is_consumer: 'a chiral -> bool
+end
+
+(* For a language whose kinds say nothing of usage *)
+module Plain_kinds = struct
+  let usage _ = Unr
+  let with_usage _ polarity = polarity
 end
 
 type data_sort = Data | Codata
@@ -95,6 +105,8 @@ module TypeSystem(Base: BASE) = struct
     | Ext of ext_type
     | TVar of Ident.t
     | TMeta of Ident.t
+    (* A variable or unknown of higher kind at arguments: built with app *)
+    | TApp of typ * typ list
     | Sgn of Path.t * typ list (* Signatures; applied data or codata type *)
     | PromotedCtor of Path.t * Path.t * typ list
     | PromotedFun of Path.t * typ list (* Call of a promoted definition *)
@@ -103,7 +115,57 @@ module TypeSystem(Base: BASE) = struct
 
   let as_typ = fun pol -> Base pol
 
+  (* A type at more arguments: a declared type takes them itself *)
+  let app (head: typ) (args: typ list) : typ =
+    match head, args with
+      _, [] -> head
+    | Sgn (name, first), _ -> Sgn (name, first @ args)
+    | TApp (h, first), _ -> TApp (h, first @ args)
+    | _ -> TApp (head, args)
+
+  (* The bound of a type variable of this kind: the usage where the kind ends *)
+  let rec kind_usage (k: typ) : use =
+    match k with
+      Base p -> Base.usage p
+    | Arrow (_, result) -> kind_usage result
+    | _ -> Unr
+
+  (* The kind with that usage *)
+  let rec bounded (u: use) (k: typ) : typ =
+    match k with
+      Base p -> Base (Base.with_usage u p)
+    | Arrow (param, result) -> Arrow (param, bounded u result)
+    | _ -> k
+
+  (* The kind without usages: kind checking does not compare them *)
+  let rec plain_kind (k: typ) : typ =
+    match k with
+      Base p -> Base (Base.with_usage Unr p)
+    | Arrow (param, result) -> Arrow (plain_kind param, plain_kind result)
+    | Sgn (name, args) -> Sgn (name, List.map plain_kind args)
+    | _ -> k
+
   type chiral_typ = typ Base.chiral
+
+  (* The types directly inside a type, and the type with f applied to them *)
+  let parts (t: typ) : typ list =
+    match t with
+      Base _ | Ext _ | TVar _ | TMeta _ -> []
+    | TApp (head, args) -> head :: args
+    | Arrow (t1, t2) | Forall (_, t1, t2) -> [t1; t2]
+    | Sgn (_, args) | PromotedCtor (_, _, args) | PromotedFun (_, args) -> args
+    | Dest t' -> [t']
+
+  let map_parts (f: typ -> typ) (t: typ) : typ =
+    match t with
+      Base _ | Ext _ | TVar _ | TMeta _ -> t
+    | TApp (head, args) -> app (f head) (List.map f args)
+    | Arrow (t1, t2) -> Arrow (f t1, f t2)
+    | Forall (x, k, body) -> Forall (x, f k, f body)
+    | Sgn (name, args) -> Sgn (name, List.map f args)
+    | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map f args)
+    | PromotedFun (g, args) -> PromotedFun (g, List.map f args)
+    | Dest t' -> Dest (f t')
 
   let strip_chirality = Base.strip_chirality
 
@@ -159,12 +221,16 @@ module TypeSystem(Base: BASE) = struct
 
   (* Usage of the values of a type. Destinations are linear, a declared type
     has its declared usage, and a type variable the usage it is bound by.
-    Data holds its type arguments, so it is linear if one of them is. *)
+    Data holds its type arguments, so it is linear if one of them is; a
+    variable at arguments may stand for data. *)
   let rec typ_usage (decs: dec Path.tbl) (var_use: Ident.t -> use) (t: typ)
       : use =
     match t with
       Dest _ -> Lin
     | TVar v -> var_use v
+    | TApp (head, args) ->
+        if List.exists (fun a -> typ_usage decs var_use a = Lin) args
+        then Lin else typ_usage decs var_use head
     | Sgn (name, args) ->
         (match Path.find_opt name decs with
           None -> Unr
@@ -216,12 +282,19 @@ module TypeSystem(Base: BASE) = struct
     ; abstract: Path.t list
     }
 
+  (* Usage of the values of a type: the kind of a variable in scope bounds it *)
+  let usage_in (ctx: context) (t: typ) : use =
+    typ_usage ctx.decs (fun v ->
+      match Ident.find_opt v ctx.typ_vars with
+        Some k -> kind_usage k | None -> Unr) t
+
   (* Paths for identifiers, in the names of types, xtors and definitions:
     with M for X, X.t becomes M.t. Type variables are not affected. *)
   let rec subst_paths (sub: Path.subst) (t: typ) : typ =
     let go = subst_paths sub in
     match t with
       Sgn (name, args) -> Sgn (Path.path name sub, List.map go args)
+    | TApp (head, args) -> TApp (go head, List.map go args)
     | PromotedCtor (d, c, args) ->
         PromotedCtor (Path.path d sub, Path.path c sub, List.map go args)
     | PromotedFun (f, args) -> PromotedFun (Path.path f sub, List.map go args)
@@ -235,6 +308,7 @@ module TypeSystem(Base: BASE) = struct
     let go = rename_vars var in
     match t with
       TVar x -> TVar (var x)
+    | TApp (head, args) -> TApp (go head, List.map go args)
     | Forall (x, k, body) -> Forall (var x, go k, go body)
     | Sgn (name, args) -> Sgn (name, List.map go args)
     | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map go args)
@@ -273,6 +347,8 @@ module TypeSystem(Base: BASE) = struct
         (match Ident.find_opt v sbs with
           Some t' -> apply_subst sbs t'
         | None -> t)
+    | TApp (head, args) ->
+        app (apply_subst sbs head) (List.map (apply_subst sbs) args)
     | Arrow (t1, t2) -> Arrow (apply_subst sbs t1, apply_subst sbs t2)
     | Sgn (name, args) -> Sgn (name, List.map (apply_subst sbs) args)
     | PromotedCtor (data_name, ctor_name, args) ->
@@ -287,6 +363,7 @@ module TypeSystem(Base: BASE) = struct
     match t with
       TVar v' -> Ident.equal v v'
     | TMeta v' -> Ident.equal v v'
+    | TApp (head, args) -> occurs v head || List.exists (occurs v) args
     | Arrow (t1, t2) -> occurs v t1 || occurs v t2
     | Forall (x, k, body) -> occurs v k || (not (Ident.equal v x) && occurs v body)
     | Sgn (_, args) -> List.exists (occurs v) args
@@ -301,6 +378,8 @@ module TypeSystem(Base: BASE) = struct
         (match Ident.find_opt v sbs with Some t' -> t' | None -> t)
     | TMeta v ->
         (match Ident.find_opt v sbs with Some t' -> t' | None -> t)
+    | TApp (head, args) ->
+        app (apply_fresh_subst sbs head) (List.map (apply_fresh_subst sbs) args)
     | Arrow (t1, t2) ->
         Arrow (apply_fresh_subst sbs t1, apply_fresh_subst sbs t2)
     | Sgn (name, args) ->
@@ -380,6 +459,7 @@ module TypeSystem(Base: BASE) = struct
   let rec normal_form (t: typ) : typ =
     match whnf t with
       Arrow (t1, t2) -> Arrow (normal_form t1, normal_form t2)
+    | TApp (head, args) -> TApp (head, List.map normal_form args)
     | Sgn (name, args) -> Sgn (name, List.map normal_form args)
     | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map normal_form args)
     | PromotedFun (f, args) -> PromotedFun (f, List.map normal_form args)
@@ -395,7 +475,8 @@ module TypeSystem(Base: BASE) = struct
           Error (Some (TVar v | TMeta v)) -> Some v
         | Error (Some arg) -> waits_for arg
         | _ -> List.find_map waits_for args)
-    | Sgn (_, args) | PromotedCtor (_, _, args) -> List.find_map waits_for args
+    | Sgn (_, args) | PromotedCtor (_, _, args) | TApp (_, args) ->
+        List.find_map waits_for args
     | _ -> None
 
   (* Equal as they stand, with nothing left to solve *)
@@ -404,6 +485,7 @@ module TypeSystem(Base: BASE) = struct
       List.length ts1 = List.length ts2 && List.for_all2 identical ts1 ts2 in
     match whnf t1, whnf t2 with
       TVar v1, TVar v2 | TMeta v1, TMeta v2 -> Ident.equal v1 v2
+    | TApp (h1, ts1), TApp (h2, ts2) -> identical h1 h2 && all ts1 ts2
     | Sgn (n1, ts1), Sgn (n2, ts2) -> Path.equal n1 n2 && all ts1 ts2
     | PromotedCtor (_, c1, ts1), PromotedCtor (_, c2, ts2) ->
         Path.equal c1 c2 && all ts1 ts2
@@ -436,7 +518,8 @@ module TypeSystem(Base: BASE) = struct
   (* An equation with a stuck call can be neither solved nor refuted:
     undecided says if it may pass, and nothing is learned from it. With
     scoped, the variable of two ∀ types is known only inside of them: no
-    unknown is solved with it. *)
+    unknown is solved with it. A variable at arguments can only be a declared
+    type at its first arguments: types are not functions. *)
   let rec unify_with ?(scoped=false) (undecided: typ -> typ -> bool) t1 t2 sbs =
     let unify = unify_with ~scoped undecided in
     let rec fold_zip acc = function
@@ -445,6 +528,13 @@ module TypeSystem(Base: BASE) = struct
           Option.bind acc (fun subst' ->
             fold_zip (unify x y subst') (xs, ys))
       | _ -> None
+    in
+    (* head at args is the type that prefix makes of the first of all, at the rest *)
+    let unify_app head args (prefix: typ list -> typ) all =
+      let extra = List.length all - List.length args in
+      let first = List.filteri (fun i _ -> i < extra) all in
+      let last = List.filteri (fun i _ -> i >= extra) all in
+      fold_zip (unify head (prefix first) sbs) (args, last)
     in
     let t1 = whnf (apply_subst sbs t1) in
     let t2 = whnf (apply_subst sbs t2) in
@@ -458,6 +548,13 @@ module TypeSystem(Base: BASE) = struct
         else pass ()
     | PromotedFun _, PromotedFun _ when identical t1 t2 -> Some sbs
     | PromotedFun _, _ | _, PromotedFun _ -> pass ()
+    | TApp (h1, args1), TApp (h2, args2) ->
+        if List.length args1 <= List.length args2
+        then unify_app h1 args1 (app h2) args2
+        else unify_app h2 args2 (app h1) args1
+    | TApp (head, args), Sgn (name, all) | Sgn (name, all), TApp (head, args)
+        when List.length args <= List.length all ->
+        unify_app head args (fun first -> Sgn (name, first)) all
     | TVar _, _ | _, TVar _ -> None
     | Arrow (a1, b1), Arrow (a2, b2) ->
         Option.bind (unify a1 a2 sbs) (unify b1 b2)
@@ -579,7 +676,8 @@ module TypeSystem(Base: BASE) = struct
       PromotedFun (f, args) ->
         let* _ = promoted_fn f (List.length args) in
         check_all check_calls args
-    | Sgn (_, args) | PromotedCtor (_, _, args) -> check_all check_calls args
+    | Sgn (_, args) | PromotedCtor (_, _, args) | TApp (_, args) ->
+        check_all check_calls args
     | Arrow (t1, t2) | Forall (_, t1, t2) -> check_all check_calls [t1; t2]
     | Dest t' -> check_calls t'
     | Base _ | Ext _ | TVar _ | TMeta _ -> Ok ()
@@ -619,6 +717,9 @@ module TypeSystem(Base: BASE) = struct
         (match Ident.find_opt v ctx.subst with
           Some t' -> infer_kind ctx t'
         | None -> ident_find v ctx.typ_vars (Unbound_meta_variable v))
+    | TApp (head, args) ->
+        let* kind = infer_kind ctx head in
+        apply_args ctx kind args
     | Arrow (t1, t2) ->
         let* k1 = infer_kind ctx t1 in
         let* k2 = infer_kind ctx t2 in
@@ -687,17 +788,20 @@ module TypeSystem(Base: BASE) = struct
         apply_args ctx result_kind rest
     | _, extra_args -> Error (Too_many_arguments { kind; extra_args })
 
-  (* Check that a type has the expected kind *)
+  (* Check that a type has the expected kind, whatever the usages in the kinds *)
   and check_kind (ctx: context) (t: typ) (expected_kind: typ)
       : (unit, kind_error) result =
     let* inferred_kind = infer_kind ctx t in
-    if equiv ctx.subst inferred_kind expected_kind then Ok ()
+    if equiv ctx.subst (plain_kind inferred_kind) (plain_kind expected_kind)
+    then Ok ()
     else Error (Kind_mismatch {
       expected = expected_kind; actual = inferred_kind; in_type = t })
 
   and is_inhabitable (ctx: context) (t: typ) : bool =
     match infer_kind ctx t with
-      Ok (Base p) -> List.exists (Base.eq_polarity p) Base.polarities
+      Ok (Base p) ->
+        let p = Base.with_usage Unr p in
+        List.exists (Base.eq_polarity p) Base.polarities
     | Ok _ | Error _ -> false
 
   (* Check that a constructor or destructor is well-kinded *)
@@ -811,6 +915,7 @@ module TypeSystem(Base: BASE) = struct
             metas := Ident.add v m !metas;
             TMeta m)
     | TMeta _ -> t
+    | TApp (head, args) -> app (go head) (List.map go args)
     | Arrow (t1, t2) -> Arrow (go t1, go t2)
     | Sgn (n, _) when abstract n -> TMeta (Ident.fresh ())
     | Sgn (n, args) -> Sgn (n, List.map go args)
@@ -861,6 +966,7 @@ module TypeSystem(Base: BASE) = struct
       match t with
         TMeta m -> m :: acc
       | TVar _ | Base _ | Ext _ -> acc
+      | TApp (head, args) -> List.fold_left collect_metas acc (head :: args)
       | Arrow (t1, t2) -> collect_metas (collect_metas acc t1) t2
       | Sgn (_, args) -> List.fold_left collect_metas acc args
       | PromotedCtor (_, _, args) -> List.fold_left collect_metas acc args

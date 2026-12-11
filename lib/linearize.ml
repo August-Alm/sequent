@@ -83,6 +83,7 @@ let rec convert_typ (t: FTy.typ) : ATy.typ =
   | FTy.Ext e -> ATy.Ext e
   | FTy.TVar v -> ATy.TVar v
   | FTy.TMeta m -> ATy.TMeta m
+  | FTy.TApp (head, args) -> ATy.TApp (convert_typ head, List.map convert_typ args)
   | FTy.Sgn (p, FTy.Ext t :: args)
       when Common.Identifiers.Path.equal p Prim.lack_sym ->
       ATy.Sgn (p, List.map convert_typ (boxed_typ t :: args))

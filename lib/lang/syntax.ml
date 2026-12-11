@@ -9,11 +9,13 @@
     - AST_KStar: the base kind "type"
     - AST_KArrow: arrow kinds k1 -> k2
     - AST_KApp: promoted data type applied to kind arguments, e.g. nat, vec(type)(nat)
+    - AST_KBound: the kind of a type variable with a usage bound, {lin a: k}
 *)
 type ast_kind = 
     AST_KStar 
   | AST_KArrow of ast_kind * ast_kind
   | AST_KApp of string * ast_kind list
+  | AST_KBound of Common.Uses.use * ast_kind
 
 type ast_typ =
     AST_TyVar of string
@@ -123,7 +125,6 @@ type ast_type_def =
 type ast_val_spec =
   { name: string
   ; type_args: type_args
-  ; type_uses: Common.Uses.use list  (* usage bound of each type argument *)
   ; term_args: (string * ast_typ) list
   ; return_type: ast_typ
   }
@@ -136,7 +137,6 @@ type ast_val_spec =
 type ast_term_def =
   { name: string
   ; type_args: type_args
-  ; type_uses: Common.Uses.use list  (* usage bound of each type argument *)
   ; term_args: (string * ast_typ) list
   ; return_type: ast_typ
   ; body: ast
@@ -145,10 +145,16 @@ type ast_term_def =
 let spec_of_def (def: ast_term_def) : ast_val_spec =
   { name = def.name
   ; type_args = def.type_args
-  ; type_uses = def.type_uses
   ; term_args = def.term_args
   ; return_type = def.return_type
   }
+
+(* The binder {x}, {x: k}, {lin x} or {lin x: k} *)
+let type_binder (u: Common.Uses.use) ((x, k_opt): string * ast_kind option)
+    : string * ast_kind option =
+  match u with
+    Common.Uses.Unr -> (x, k_opt)
+  | _ -> (x, Some (AST_KBound (u, Option.value k_opt ~default:AST_KStar)))
 
 type ast_modtype =
   (* S *)
@@ -213,6 +219,10 @@ let term_defs (defs: ast_defs) : ast_term_def list =
 
 let ident n = "\n" ^ String.make (2 * n) ' '
 
+let usage_to_string = function
+    Common.Uses.Lin -> "lin " | Common.Uses.Era -> "era "
+  | Common.Uses.Unr -> ""
+
 (* Convert kind to string *)
 let rec kind_to_string = function
     AST_KStar -> "type"
@@ -220,12 +230,24 @@ let rec kind_to_string = function
     let k1_str =
       match k1 with
         AST_KStar | AST_KApp (_, []) -> kind_to_string k1
-      | AST_KArrow _ | AST_KApp _ -> "(" ^ kind_to_string k1 ^ ")"
+      | AST_KArrow _ | AST_KApp _ | AST_KBound _ ->
+          "(" ^ kind_to_string k1 ^ ")"
     in
     k1_str ^ " -> " ^ kind_to_string k2
   | AST_KApp (name, []) -> name
   | AST_KApp (name, args) ->
     name ^ String.concat "" (List.map (fun k -> "(" ^ kind_to_string k ^ ")") args)
+  | AST_KBound (u, k) -> usage_to_string u ^ kind_to_string k
+
+(* A type variable where it is bound, as it is written *)
+let type_arg_to_string (x, k_opt) =
+  let (bound, k_opt) = match k_opt with
+      Some (AST_KBound (u, AST_KStar)) -> (usage_to_string u, None)
+    | Some (AST_KBound (u, k)) -> (usage_to_string u, Some k)
+    | _ -> ("", k_opt) in
+  match k_opt with
+    None -> "{" ^ bound ^ x ^ "}"
+  | Some k -> "{" ^ bound ^ x ^ ": " ^ kind_to_string k ^ "}"
 
 (* Convert type to string *)
 let rec typ_to_string = function
@@ -240,11 +262,8 @@ let rec typ_to_string = function
       | _ -> typ_to_string t1
     in
     t1_str ^ (if u = Common.Uses.Lin then " -o " else " -> ") ^ typ_to_string t2
-  | AST_TyAll ((x, k_opt), t) ->
-    let k_str = match k_opt with
-        None -> "" | Some k -> ": " ^ kind_to_string k
-    in
-    "{" ^ x ^ k_str ^ "} " ^ typ_to_string t
+  | AST_TyAll (binder, t) ->
+    type_arg_to_string binder ^ " " ^ typ_to_string t
 
 and typ_app_base_to_string = function
     AST_TyVar x -> x
@@ -346,11 +365,6 @@ and ast_app_to_string (lvl: int) = function
       ast_to_string lvl t
   | t -> "(" ^ ast_to_string lvl t ^ ")"
 
-and type_arg_to_string (x, k_opt) =
-  match k_opt with
-    None -> "{" ^ x ^ "}"
-  | Some k -> "{" ^ x ^ ": " ^ kind_to_string k ^ "}"
-
 and term_arg_to_string (x, ty_opt) =
   match ty_opt with
     None -> x
@@ -363,11 +377,8 @@ and clause_to_string (lvl: int) (xtor, ty_binders, tm_binders, body) =
 
 (* Convert constructor declaration to string *)
 let xtor_to_string (xtor : ast_xtor) =
-  let ty_args_str = String.concat " " (List.map (fun (x, k_opt) ->
-    match k_opt with
-      None -> "{" ^ x ^ "}"
-    | Some k -> "{" ^ x ^ ": " ^ kind_to_string k ^ "}"
-  ) xtor.type_args) in
+  let ty_args_str =
+    String.concat " " (List.map type_arg_to_string xtor.type_args) in
   let tm_args_str = 
     match xtor.term_args with
       [] -> ""
@@ -394,10 +405,7 @@ let type_def_to_string = function
     "code " ^ dec.name ^ ": " ^ kind_to_string dec.kind ^ 
     " where" ^ ident 1 ^ "{ " ^ xtors_str ^ ident 1 ^"}"
   | AST_TyAbstract (name, usage, kind) ->
-    let usage_str = match usage with
-        Common.Uses.Lin -> "lin " | Common.Uses.Era -> "era "
-      | Common.Uses.Unr -> "" in
-    "type " ^ usage_str ^ name ^ ": " ^ kind_to_string kind
+    "type " ^ usage_to_string usage ^ name ^ ": " ^ kind_to_string kind
 
 (* Convert what a definition declares to string *)
 let val_spec_to_string (spec: ast_val_spec) =

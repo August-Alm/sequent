@@ -172,19 +172,27 @@ let continuation_use (ctx: conv_ctx) (bind: Path.t) : Common.Uses.use =
 (* ===== KIND CONVERSION ===== *)
 
 (* In the new type system, kinds are represented as types:
-  Base Typ = kind of inhabitable types
+  Base (Typ u) = kind of inhabitable types whose values are used as u says
   Arrow = higher kinds
   Sgn = promoted data types (e.g., nat)
   PromotedCtor = promoted constructors (e.g., zero, succ(n)) *)
-let default_kind = MT.Base Typ 
+let default_kind = MT.Base (Typ Unr)
+
+(* The kind of a binder with a usage: {lin a: k}. Only types have values. *)
+let bounded_kind (u: Common.Uses.use) (k: MT.typ) : MT.typ =
+  let rec of_types = function
+      MT.Base _ -> true | MT.Arrow (_, result) -> of_types result | _ -> false in
+  if of_types k then MT.bounded u k
+  else failwith "A usage bound is for a variable that stands for types"
 
 (* Convert an AST kind to a Melcore type (used as a kind).
-  - type -> Base Typ  
+  - type -> Base (Typ Unr)
   - k1 -> k2 -> Arrow
   - name(args) -> either Sgn (for data types) or PromotedCtor (for constructors) *)
 let rec kind_of_ast_ctx (ctx: conv_ctx) : ast_kind -> MT.typ = function
     AST_KStar -> default_kind
   | AST_KArrow (k1, k2) -> MT.Arrow (kind_of_ast_ctx ctx k1, kind_of_ast_ctx ctx k2)
+  | AST_KBound (u, k) -> bounded_kind u (kind_of_ast_ctx ctx k)
   | AST_KApp (name, args) ->
       let args' = List.map (kind_of_ast_ctx ctx) args in
       (* Check if name is a type symbol (data/codata type) *)
@@ -201,20 +209,23 @@ let rec kind_of_ast_ctx (ctx: conv_ctx) : ast_kind -> MT.typ = function
 let rec kind_of_ast : ast_kind -> MT.typ = function
     AST_KStar -> default_kind
   | AST_KArrow (k1, k2) -> MT.Arrow (kind_of_ast k1, kind_of_ast k2)
+  | AST_KBound (u, k) -> bounded_kind u (kind_of_ast k)
   | AST_KApp (name, _) -> failwith ("Cannot resolve kind " ^ name ^ " without context")
 
 (* Extract parameter kinds from a kind (e.g., type -> type -> type
-  gives [Base Typ; Base Typ]) 
+  gives [type; type])
   For promoted types (e.g., type -> nat -> type), needs context to resolve. *)
 let rec params_of_kind_ctx (ctx: conv_ctx) : ast_kind -> MT.typ list = function
     AST_KStar -> []
   | AST_KArrow (k1, k2) -> kind_of_ast_ctx ctx k1 :: params_of_kind_ctx ctx k2
+  | AST_KBound (_, k) -> params_of_kind_ctx ctx k
   | AST_KApp _ -> []  (* Promoted types don't contribute parameters *)
 
 (* params_of_kind without context - only for initial collection pass *)
 let rec params_of_kind : ast_kind -> MT.typ list = function
     AST_KStar -> []
   | AST_KArrow (k1, k2) -> kind_of_ast k1 :: params_of_kind k2
+  | AST_KBound (_, k) -> params_of_kind k
   | AST_KApp _ -> []
 
 (* ===== TYPE ALIAS SUBSTITUTION ===== *)
@@ -337,13 +348,9 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
                         Some (data_path, xtor, _ds) ->
                           MT.PromotedCtor (data_path, xtor.name, all_args')
                       | None ->
-                          (* Check if it's a type variable (higher-kinded) *)
+                          (* A type variable of higher kind at arguments *)
                           (match lookup_type_var ctx name with
-                            Some id ->
-                              (* Higher-kinded type variable application *)
-                              (* For now, just return the variable - full HKT support TBD *)
-                              if all_args' = [] then MT.TVar id
-                              else failwith ("Higher-kinded type variable application not supported: " ^ name)
+                            Some id -> MT.app (MT.TVar id) all_args'
                           | None ->
                               (* Or the call of a definition *)
                               (match lookup_term_symbol ctx name with
@@ -403,30 +410,18 @@ let collect_type_symbols (ctx: conv_ctx) (tdefs: ast_type_def list) : conv_ctx =
 (* Helper: collect free type variables (as Ident.t) in a type *)
 let rec free_type_vars_in_typ (t: MT.typ) : Ident.t list =
   match t with
-    MT.Base _ -> []
-  | MT.Ext _ -> []
-  | MT.TVar v -> [v]
-  | MT.TMeta _ -> []
-  | MT.Arrow (t1, t2) -> free_type_vars_in_typ t1 @ free_type_vars_in_typ t2
-  | MT.Sgn (_, args) -> List.concat_map free_type_vars_in_typ args
-  | MT.PromotedCtor (_, _, args) -> List.concat_map free_type_vars_in_typ args
-  | MT.PromotedFun (_, args) -> List.concat_map free_type_vars_in_typ args
+    MT.TVar v -> [v]
   | MT.Forall (v, k, body) -> 
       let fv = free_type_vars_in_typ body in
       List.filter (fun x -> not (Ident.equal x v)) fv @
       free_type_vars_in_typ k
-  | MT.Dest t -> free_type_vars_in_typ t
+  | _ -> List.concat_map free_type_vars_in_typ (MT.parts t)
 
 (* Does a type call a definition? *)
 let rec calls_definition (t: MT.typ) : bool =
   match t with
     MT.PromotedFun _ -> true
-  | MT.Sgn (_, args) | MT.PromotedCtor (_, _, args) ->
-      List.exists calls_definition args
-  | MT.Arrow (t1, t2) | MT.Forall (_, t1, t2) ->
-      calls_definition t1 || calls_definition t2
-  | MT.Dest t -> calls_definition t
-  | MT.Base _ | MT.Ext _ | MT.TVar _ | MT.TMeta _ -> false
+  | _ -> List.exists calls_definition (MT.parts t)
 
 (* An xtor is named under its type: dec_path.name *)
 let xtor_of_ast (ctx: conv_ctx) (dec_path: Path.t) (ds: Common.Types.data_sort) (idx: int) (xtor: ast_xtor) : MT.xtor =
@@ -994,7 +989,6 @@ let interface_of_ast (ctx: conv_ctx) (spec: ast_val_spec)
   
   let return_type = typ_of_ast ctx spec.return_type in
   ({ Trm.type_params = type_args
-   ; type_param_uses = spec.type_uses
    ; term_params = term_args
    ; return_type = return_type
    }, ctx)
@@ -1012,7 +1006,6 @@ let term_def_of_ast (ctx: conv_ctx) (def: ast_term_def) : Trm.term_def =
   
   { Trm.name = path
   ; type_params = s.type_params
-  ; type_param_uses = s.type_param_uses
   ; term_params = s.term_params
   ; return_type = s.return_type
   ; body = body

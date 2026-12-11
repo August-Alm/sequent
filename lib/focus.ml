@@ -74,15 +74,7 @@ end
 let rec subst_type (ts: TySub.t) (t: CTy.typ) : CTy.typ =
   match t with
     CTy.TVar v -> TySub.apply ts v
-  | CTy.TMeta v -> CTy.TMeta v
-  | CTy.Base p -> CTy.Base p
-  | CTy.Arrow (t1, t2) -> CTy.Arrow (subst_type ts t1, subst_type ts t2)
-  | CTy.Ext e -> CTy.Ext e
-  | CTy.Sgn (p, args) -> CTy.Sgn (p, List.map (subst_type ts) args)
-  | CTy.PromotedCtor (d, c, args) -> CTy.PromotedCtor (d, c, List.map (subst_type ts) args)
-  | CTy.PromotedFun (f, args) -> CTy.PromotedFun (f, List.map (subst_type ts) args)
-  | CTy.Forall (x, k, body) -> CTy.Forall (x, subst_type ts k, subst_type ts body)
-  | CTy.Dest t -> CTy.Dest (subst_type ts t)
+  | _ -> CTy.map_parts (subst_type ts) t
 
 let subst_chiral_type (ts: TySub.t) (ct: CTy.chiral_typ) : CTy.chiral_typ =
   match ct with CB.Prd t -> CB.Prd (subst_type ts t) | CB.Cns t -> CB.Cns (subst_type ts t)
@@ -183,6 +175,7 @@ let rec focus_type (t: CTy.typ) : FTy.typ =
   | CTy.Ext e -> FTy.Ext e
   | CTy.TVar v -> FTy.TVar v
   | CTy.TMeta v -> FTy.TMeta v
+  | CTy.TApp (head, args) -> FTy.TApp (focus_type head, List.map focus_type args)
   | CTy.Sgn (p, args) -> FTy.Sgn (p, List.map focus_type args)
   | CTy.PromotedCtor (d, c, args) -> FTy.PromotedCtor (d, c, List.map focus_type args)
   | CTy.PromotedFun (f, args) -> FTy.PromotedFun (f, List.map focus_type args)

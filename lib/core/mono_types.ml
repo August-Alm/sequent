@@ -76,6 +76,8 @@ let ground_arg_to_typ (arg: Mono_spec.ground_arg): typ =
       Mono_spec.GroundExt t -> Ext t
     | Mono_spec.GroundSgn (name, args) ->
         Sgn (name, List.map (convert bound) args)
+    | Mono_spec.GroundApp (head, args) ->
+        app (convert bound head) (List.map (convert bound) args)
     | Mono_spec.GroundDest t ->
         Dest (convert bound t)
     | Mono_spec.GroundPromoted (data, ctor, args) ->
@@ -133,6 +135,8 @@ let rec rename_rigid (names: Ident.t Ident.tbl) (g: Mono_spec.ground_arg)
       (match Ident.find_opt v names with
         Some v' -> Mono_spec.GroundRigid v' | None -> g)
   | Mono_spec.GroundSgn (name, args) -> Mono_spec.GroundSgn (name, List.map go args)
+  | Mono_spec.GroundApp (head, args) ->
+      Mono_spec.GroundApp (go head, List.map go args)
   | Mono_spec.GroundPromoted (data, ctor, args) ->
       Mono_spec.GroundPromoted (data, ctor, List.map go args)
   | Mono_spec.GroundCall (f, args) -> Mono_spec.GroundCall (f, List.map go args)
@@ -175,7 +179,7 @@ let apply_subst_chiral (subst: typ Ident.tbl) (ct: chiral_typ): chiral_typ =
 let rec contains_forall (t: typ): bool =
   match t with
     Forall _ -> true
-  | Sgn (_, args) -> List.exists contains_forall args
+  | Sgn (_, args) | TApp (_, args) -> List.exists contains_forall args
   | Arrow (t1, t2) -> contains_forall t1 || contains_forall t2
   | Dest t -> contains_forall t
   | TVar _ | TMeta _ | Ext _ | Base _ | PromotedCtor _ | PromotedFun _ -> false

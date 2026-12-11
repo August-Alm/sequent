@@ -6,16 +6,16 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 
 ### Surface Language
 
-- **ML-style syntax** with type inference and bidirectional type checking
-- **Generalized algebraic data types (GADTs)** with pattern matching
-- **Generalized codata types** (observations/destructors) with copattern matching
-- **Polymorphism**, including higher rank
-- **Higher-kinded types** for type-level abstraction
-- **Data kinds** similar to Haskell's DataKinds extension
-- **Destination** types for functional style destination-passing
-- **Linear types** in QTT style
-- **Generative modules** in ML style
-- **Integers and booleans** with `+ - * / %`, `==`, `<`, `&&`, `||` (both operands are evaluated), `not(c)` and `if(c) then .. else ..`
+- **ML-style syntax** with type inference and bidirectional type checking.
+- **Generalized algebraic data types (GADTs)** with pattern matching.
+- **Generalized codata types** (observations/destructors) with copattern matching.
+- **Polymorphism**, including higher rank.
+- **Higher-kinded types** for type-level abstraction.
+- **Data kinds** similar to Haskell's DataKinds extension: both (nice enough) data types and functions between them are automatically promoted to the kind level.
+- **Destination** types for functional style destination-passing.
+- **Linear types** in QTT style.
+- **Generative modules** in ML style (including functors).
+- **Integers, floats and booleans** with `+ - * / %`, `==`, `<`, `&&`, `||` (both operands are evaluated), `not(c)` and `if(c) then .. else ..`
 
 
 ### Compilation Pipeline
@@ -23,7 +23,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 1. **Surface Language (Lang)**
 2. **Melcore** Desugared and fully type annotated 
 3. **Core** Polarized sequent calculus
-4. **Monomorphized Core** (including higher rank)
+4. **Monomorphized Core** (including of higher rank)
 5. **Focused** Normalized ("focused") representation
 6. **Axil** Linearized and monomorphized representation
 7. **ASM** Currently only AArch64/Arm64
@@ -151,7 +151,35 @@ let main: int = admit(granted)(issue(42))
 
 The type checker rejects `redeem(t) + redeem(t)` (used more than once), a function that ignores its ticket (never used), a function that returns its permit (erased variable used), and `pass(t)` if `a` is declared without `lin`.
 
-The language also has a syntax sugar similar to F# computation expressions or Haskell do-notation.
+A type variable takes the annotation wherever it is bound: in a definition, a function (`fun{lin a}(x: a) => x`), a ∀ type (`{lin a} a -> a`), a constructor or a destructor. A constructor can hide a linear type behind `{lin t}`; where it is matched, the values of `t` are used exactly once:
+
+```
+--- Any type can be the state of a counter, also a linear one
+data counter: type where
+  { count: {lin t} (int -> t) -> (t -> t) -> (t -> int) -> counter
+  }
+
+let run(c: counter)(n: int): int =
+  match c with
+  { count{t}(make)(step)(read) => read(step(make(n)))
+  }
+```
+
+A type variable of higher kind stands for a data type and takes arguments like one. This is a possible way to define the dictionary of a monad, and a definition for any monad:
+
+```
+code monad: (type -> type) -> type where
+  { return: {m: type -> type}{a} monad(m) -> a -> m(a)
+  ; bind: {m: type -> type}{a}{b} monad(m) -> m(a) -> (a -> m(b)) -> m(b)
+  }
+
+let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
+  bind{m}{int}{int}(d)(mx)(fun(x: int) =>
+    bind{m}{int}{int}(d)(my)(fun(y: int) =>
+      return{m}{int}(d)(x + y)))
+```
+
+The language also has a syntax sugar similar to F# computation expressions or Haskell do-notation. (Not based on the codata interpretation above, but instead on `bind` and `return` implemented in a module.)
 Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas.
 
 ```
@@ -165,17 +193,12 @@ data lin state: type -> type -> type where
 
 module LinState = struct
   let run{s}{a}(m: state(s)(a))(x: s): tuple(a)(s) =
-    match m with
-    { st(f) => f(x)
-    }
+    let st(f) = m in f(x)
 
   let return{s}{a}(x: a): state(s)(a) = st(fun z =o mk_tuple(x)(z))
 
   let bind{s}{a}{b}(m: state(s)(a))(f: a -o state(s)(b)): state(s)(b) =
-    st(fun z =o
-      match run(m)(z) with
-      { mk_tuple(v)(z2) => run(f(v))(z2)
-      })
+    st(fun z =o let (v, z2) = run(m)(z) in run(f(v))(z2)) 
 
   let tick(): state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
 
@@ -194,9 +217,8 @@ let main: int =
   let r =
     update init with
     { (d) =>
-        match LinState.run(put_into(d))(41) with
-        { mk_tuple(u)(z) => u
-        }
+        let (u, z) = LinState.run(put_into(d))(41) in
+        u
     }
   in
   finalize(r)

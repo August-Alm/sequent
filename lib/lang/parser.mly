@@ -85,8 +85,7 @@ kind_atom:
 typ:
   | t1 = typ_app ARROW t2 = typ { AST_TyFun (Common.Uses.Unr, t1, t2) }
   | t1 = typ_app LOLLI t2 = typ { AST_TyFun (Common.Uses.Lin, t1, t2) }
-  | LBRACE x = IDENT RBRACE t = typ { AST_TyAll ((x, None), t) }
-  | LBRACE x = IDENT COLON k = kind RBRACE t = typ { AST_TyAll ((x, Some k), t) }
+  | x = type_binder t = typ { AST_TyAll (x, t) }
   | t = typ_app { t }
 
 typ_app:
@@ -209,10 +208,10 @@ term_applications:
   | LPAREN RPAREN rest = term_applications { AST_Unit :: rest }
   | LPAREN e = expr RPAREN rest = term_applications { e :: rest }
 
-(* Type parameters for lambdas *)
+(* Type parameters: {a}{b: k}{lin c}... *)
 type_args:
   | { [] }
-  | LBRACE param = type_param RBRACE rest = type_args { param :: rest }
+  | param = type_binder rest = type_args { param :: rest }
 
 (* Type parameters for type aliases: (a: k) or (a) *)
 type_alias_args:
@@ -226,15 +225,18 @@ type_param:
 (* Usage: lin (exactly once), era (never), unr (any number, the default) *)
 usage:
   | { Common.Uses.Unr }
+  | u = written_usage { u }
+
+written_usage:
   | KW_LIN { Common.Uses.Lin }
   | KW_UNR { Common.Uses.Unr }
   | KW_ERA { Common.Uses.Era }
 
-(* Type parameters for definitions: {a}, {a: k}, {lin a}, {lin a: k} *)
-def_type_args:
-  | { [] }
-  | LBRACE u = usage param = type_param RBRACE rest = def_type_args
-    { (param, u) :: rest }
+(* A type variable where it is bound: {a}, {a: k}, {lin a}, {lin a: k}.
+  The usage bounds the types it stands for: their values are used that way. *)
+type_binder:
+  | LBRACE param = type_param RBRACE { param }
+  | LBRACE u = written_usage param = type_param RBRACE { type_binder u param }
 
 (* Term parameters for lambdas *)
 term_args:
@@ -305,11 +307,10 @@ specification:
     { AST_SpecType (AST_TyAbstract (name, Common.Uses.Unr, k)) }
   | KW_TYPE KW_ERA name = IDENT k = abstract_kind
     { AST_SpecType (AST_TyAbstract (name, Common.Uses.Era, k)) }
-  | KW_LET name = IDENT ty_args = def_type_args tm_args = term_def_args COLON ret = typ
+  | KW_LET name = IDENT ty_args = type_args tm_args = term_def_args COLON ret = typ
     { AST_SpecVal
         { name = name
-        ; type_args = List.map fst ty_args
-        ; type_uses = List.map snd ty_args
+        ; type_args = ty_args
         ; term_args = tm_args; return_type = ret } }
   | KW_MODULE name = IDENT COLON s = module_type { AST_SpecModule (name, s) }
 
@@ -331,13 +332,8 @@ type_def:
 
 (* Constructor/destructor declaration: xtor: {a0: k0} ... {aM: kM} t0 -> .. -> tN *)
 xtor_decl:
-  | name = IDENT COLON ty_args = xtor_type_args ret = xtor_return_type
+  | name = IDENT COLON ty_args = type_args ret = xtor_return_type
     { { name = name; type_args = ty_args; term_args = ret } }
-
-xtor_type_args:
-  | { [] }
-  | LBRACE x = IDENT COLON k = kind RBRACE rest = xtor_type_args { (x, Some k) :: rest }
-  | LBRACE x = IDENT RBRACE rest = xtor_type_args { (x, None) :: rest }
 
 xtor_return_type:
   | t = typ_app { [t] }
@@ -345,16 +341,14 @@ xtor_return_type:
 
 (* Term definitions: let f {a0: k0} ... {aM: kM} (x0: t0) ... (xN: tN) : ty = t *)
 term_def:
-  | KW_LET name = IDENT ty_args = def_type_args tm_args = term_def_args COLON ret = typ EQUAL body = expr
+  | KW_LET name = IDENT ty_args = type_args tm_args = term_def_args COLON ret = typ EQUAL body = expr
     { { name = name
-      ; type_args = List.map fst ty_args
-      ; type_uses = List.map snd ty_args
+      ; type_args = ty_args
       ; term_args = tm_args; return_type = ret; body = body } }
   (* let extern f (x0: int) ... (xN: int) : int = "name", a function of C *)
   | KW_LET KW_EXTERN name = IDENT tm_args = term_def_args COLON ret = typ EQUAL symbol = STRING
     { { name = name
       ; type_args = []
-      ; type_uses = []
       ; term_args = tm_args; return_type = ret; body = AST_Extern symbol } }
 
 term_def_args:

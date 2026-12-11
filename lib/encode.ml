@@ -34,15 +34,18 @@ let raise (ty: CTy.typ) : CTy.typ =
 let lower (ty: CTy.typ) : CTy.typ =
   CTy.Sgn (Prim.lower_sym, [ty])
 
-(** Encode a Melcore type to a Core type *)
+(** Encode a Melcore type to a Core type. A type variable is positive, also
+    one at arguments. *)
 let rec encode_type (sorts: data_sort Path.tbl) (t: MTy.typ) : CTy.typ =
   match t with
-    MTy.Base Typ -> CTy.Base CB.Pos
+    MTy.Base (Typ _) -> CTy.Base CB.Pos
   | MTy.Arrow (t1, t2) -> CTy.Arrow (encode_type sorts t1, encode_type sorts t2)
   (* In Core a bool is the int 1 or 0 *)
   | MTy.Ext t -> CTy.Ext (Common.External.word_type t)
   | MTy.TVar v -> CTy.TVar v
   | MTy.TMeta v -> CTy.TMeta v
+  | MTy.TApp (head, args) ->
+      CTy.TApp (encode_type sorts head, List.map (encode_type sorts) args)
   | MTy.Sgn (p, args) ->
       (match get_data_sort sorts p with
         Data -> CTy.Sgn (p, List.map (encode_type sorts) args)

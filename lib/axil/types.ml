@@ -16,6 +16,7 @@ module AxilBase = struct
   let data_polarity = Typ
   let code_polarity = Typ
   let polarities = [Typ]
+  include Plain_kinds
   
   type 'a chiral = Prd of 'a | Cns of 'a
   let chiral_map f = function Prd x -> Prd (f x) | Cns x -> Cns (f x)

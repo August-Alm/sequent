@@ -19,6 +19,7 @@ module CoreBase = struct
   let data_polarity = Pos
   let code_polarity = Neg
   let polarities = [Pos; Neg]
+  include Plain_kinds
 
   type 'a chiral = Prd of 'a | Cns of 'a
   let chiral_map f = function Prd x -> Prd (f x) | Cns x -> Cns (f x)

@@ -5,6 +5,8 @@
   It incorporates the following features:
   - Polarity (positive/negative) to distinguish data and codata types
   - Higher-kinded types
+  - Kinds with a usage: {lin a} is a variable for types of any usage, whose
+    values are used once
   - Generalized algebraic data types
   - Generalized algebraic codata types
   - Algebraic data types automatically promoted to the kind level
@@ -14,11 +16,15 @@ open Common.Types
 open Common.Uses
 
 module MelcoreBase = struct
-  type polarity = Typ
-  let eq_polarity _ _ = true
-  let data_polarity = Typ
-  let code_polarity = Typ
-  let polarities = [Typ]
+  (* The kind of the types whose values may be used that way: the bound of
+    a type variable of the kind *)
+  type polarity = Typ of use
+  let eq_polarity (p1: polarity) p2 = p1 = p2
+  let data_polarity = Typ Unr
+  let code_polarity = Typ Unr
+  let polarities = [Typ Unr]
+  let usage (Typ u) = u
+  let with_usage u (Typ _) = Typ u
 
   (* Melcore has no consumers: a chiral type is just a type *)
   type 'a chiral = 'a
@@ -39,8 +45,8 @@ module MelcoreTypes = struct
     let b = Ident.mk "b" in
     { name = Prim.lack_ctor_sym
     ; quantified =
-      [ (a, Base MelcoreBase.Typ)
-      ; (b, Base MelcoreBase.Typ)
+      [ (a, Base (MelcoreBase.Typ Unr))
+      ; (b, Base (MelcoreBase.Typ Unr))
       ]
     ; existentials = []
     ; argument_types = [ prd (TVar a); prd (TVar b) ]
@@ -52,7 +58,7 @@ module MelcoreTypes = struct
     { name = Prim.lack_sym
     ; data_sort = Data
     ; usage = Lin
-    ; param_kinds = [Base MelcoreBase.Typ; Base MelcoreBase.Typ]
+    ; param_kinds = [Base (MelcoreBase.Typ Unr); Base (MelcoreBase.Typ Unr)]
     ; type_args = []  (* Uninstantiated *)
     ; xtors = [lack_ctor]
     }

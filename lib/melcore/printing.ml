@@ -7,6 +7,7 @@
 
 open Common.Identifiers
 open Common.External
+open Common.Uses
 open Types.MelcoreTypes
 open Terms
 
@@ -55,7 +56,9 @@ let pp_xtor_name (x: sym) : string = Path.basename x
 let rec pp_kind ?(cfg=default_config) (k: typ) : string =
   ignore cfg;
   match k with
-    Base _ -> "type"
+    Base (Typ Unr) -> "type"
+  | Base (Typ Lin) -> "lin type"
+  | Base (Typ Era) -> "era type"
   | Arrow (k1, k2) ->
       let s1 = match k1 with
           Arrow _ -> parens (pp_kind k1)
@@ -66,7 +69,7 @@ let rec pp_kind ?(cfg=default_config) (k: typ) : string =
 
 and pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
   match t with
-    Base _ -> "type"
+    Base _ -> pp_kind ~cfg t
   | Arrow (k1, k2) ->
       let s1 = match k1 with
           Arrow _ -> parens (pp_typ ~cfg ~nested:true k1)
@@ -77,6 +80,9 @@ and pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
   | Ext t -> ext_type_to_string t
   | TVar id -> pp_ident id
   | TMeta id -> "?" ^ pp_ident id
+  | TApp (head, args) ->
+      let args_str = List.map (fun a -> parens (pp_typ ~cfg ~nested:false a)) args in
+      pp_typ ~cfg head ^ String.concat "" args_str
   | Sgn (name, []) -> pp_path name
   | Sgn (s, [dom; cod]) when Common.Types.Prim.arrow_dtor s <> None ->
       (* Depolarize to show user-level types *)
@@ -105,11 +111,17 @@ and pp_typ ?(cfg=default_config) ?(nested=false) (t: typ) : string =
       pp_path f ^ String.concat "" args_str
   | Forall (x, k, body) ->
       (* Depolarize body to show user-level type *)
-      let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg k else "" in
-      let inner = braces (pp_ident x ^ k_str) ^ " " ^ pp_typ ~cfg ~nested:false body in
+      let inner = pp_binder ~cfg (x, k) ^ " " ^ pp_typ ~cfg ~nested:false body in
       if nested then parens inner else inner
   | Dest t ->
       "dest(" ^ pp_typ ~cfg t ^ ")"
+
+(* A type variable where it is bound: {a}, {lin a}, with show_kinds {a: k} *)
+and pp_binder ?(cfg=default_config) ((id, k): Ident.t * typ) : string =
+  let bound = match kind_usage k with
+      Unr -> "" | Lin -> "lin " | Era -> "era " in
+  let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg (plain_kind k) else "" in
+  braces (bound ^ pp_ident id ^ k_str)
 
 and pp_typ_base ?(cfg=default_config) (t: typ) : string =
   match t with
@@ -121,20 +133,14 @@ and pp_typ_base ?(cfg=default_config) (t: typ) : string =
    Only Fun and Forall need parens since they use infix/prefix syntax. *)
 and pp_typ_atom ?(cfg=default_config) (t: typ) : string =
   match t with
-    Base _ | Ext _ | TVar _ | TMeta _ | Sgn _ | PromotedCtor _ | PromotedFun _
-  | Arrow _ -> pp_typ ~cfg t
+    Base _ | Ext _ | TVar _ | TMeta _ | TApp _ | Sgn _ | PromotedCtor _
+  | PromotedFun _ | Arrow _ -> pp_typ ~cfg t
   | Forall _ -> parens (pp_typ ~cfg t)
   | Dest t -> "dest" ^ parens (pp_typ ~cfg t)
 
 (* ========================================================================= *)
 (* Xtor printing                                                             *)
 (* ========================================================================= *)
-
-let pp_binder ?(cfg=default_config) ((id, k): Ident.t * typ) : string =
-  if cfg.show_kinds then
-    braces (pp_ident id ^ ": " ^ pp_kind ~cfg k)
-  else
-    braces (pp_ident id)
 
 let pp_chiral_typ ?(cfg=default_config) (ct: chiral_typ) : string =
   pp_typ ~cfg (strip_chirality ct)
@@ -144,7 +150,8 @@ let pp_chiral_typ ?(cfg=default_config) (ct: chiral_typ) : string =
     - For destructors (codata/negative): {qi's} main -> argN -> ... -> arg0 *)
 let pp_xtor_with_polarity ?(cfg=default_config) (is_data: bool) (x: xtor) : string =
   let name = pp_xtor_name x.name in
-  let params_str = String.concat " " (List.map (pp_binder ~cfg) x.quantified) in
+  let params_str = String.concat " "
+    (List.map (pp_binder ~cfg) (x.quantified @ x.existentials)) in
   let args = List.map (pp_chiral_typ ~cfg) x.argument_types in
   let main_str = pp_typ ~cfg x.main in
   let components =
@@ -223,8 +230,7 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
       pp_term ~cfg ~lvl body
   
   | All ((x, k), body) ->
-      let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg k else "" in
-      "fun " ^ braces (pp_ident x ^ k_str) ^ " => " ^ pp_term ~cfg ~lvl body
+      "fun " ^ pp_binder ~cfg (x, k) ^ " => " ^ pp_term ~cfg ~lvl body
   
   | Let (x, ty_opt, t, u) ->
       let ty_str = match ty_opt with
@@ -380,8 +386,7 @@ let rec pp_typed_term ?(cfg=default_config) ?(lvl=0) (tm: typed_term) : string =
       arrow ^ pp_typed_term ~cfg ~lvl body
   
   | TypedAll ((x, k), body, _) ->
-      let k_str = if cfg.show_kinds then ": " ^ pp_kind ~cfg k else "" in
-      "fun " ^ braces (pp_ident x ^ k_str) ^ " => " ^ pp_typed_term ~cfg ~lvl body
+      "fun " ^ pp_binder ~cfg (x, k) ^ " => " ^ pp_typed_term ~cfg ~lvl body
   
   | TypedLet (x, t, u, _) ->
       "let " ^ pp_ident x ^ " = " ^ pp_typed_term ~cfg ~lvl t ^ " in" ^

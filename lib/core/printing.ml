@@ -69,6 +69,9 @@ and pp_typ ?(nested=false) (t: typ) : string =
   | Ext t -> ext_type_to_string t
   | TVar v -> pp_var v
   | TMeta v -> "?" ^ pp_var v
+  | TApp (head, args) ->
+      pp_typ ~nested:true head
+      ^ parens (comma_sep (List.map (pp_typ ~nested:false) args))
   | Sgn (name, []) -> pp_sym name
   | Sgn (name, args) ->
       let args_str = comma_sep (List.map (pp_typ ~nested:false) args) in
@@ -396,6 +399,8 @@ let rec pp_ground_arg (arg: Mono_spec.ground_arg) : string =
   | Mono_spec.GroundSgn (name, []) -> Path.name name
   | Mono_spec.GroundSgn (name, args) ->
       Path.name name ^ parens (comma_sep (List.map pp_ground_arg args))
+  | Mono_spec.GroundApp (head, args) ->
+      pp_ground_arg head ^ parens (comma_sep (List.map pp_ground_arg args))
   | Mono_spec.GroundDest t ->
       "dest" ^ parens (pp_ground_arg t)
   | Mono_spec.GroundPromoted (_, ctor, []) -> "'" ^ Path.name ctor

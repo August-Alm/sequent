@@ -27,6 +27,7 @@ type mono_arg =
     MonoExt of ext_type                     (* External types like Int *)
   | MonoVar of Path.t * int                 (* Type variable: (definition path, param index) *)
   | MonoSgn of Path.t * mono_arg list       (* Applied type constructor *)
+  | MonoApp of mono_arg * mono_arg list     (* Type variable at arguments: built with mono_app *)
   | MonoDest of mono_arg                    (* Destination type *)
   | MonoPromoted of Path.t * Path.t * mono_arg list  (* Promoted constructor *)
   | MonoCall of Path.t * mono_arg list      (* Call of a promoted definition *)
@@ -36,6 +37,15 @@ type mono_arg =
 
 (** Where instantiations are collected: at a path, or at a ∀ type *)
 type 'a target = At of Path.t | AtForall of 'a
+
+(** A type at more arguments: once its variable is instantiated, the type
+    constructor takes them *)
+let mono_app (head: mono_arg) (args: mono_arg list): mono_arg =
+  match head, args with
+    _, [] -> head
+  | MonoSgn (name, first), _ -> MonoSgn (name, first @ args)
+  | MonoApp (h, first), _ -> MonoApp (h, first @ args)
+  | _ -> MonoApp (head, args)
 
 (** Flow constraint input *)
 type flow_input = 
@@ -120,6 +130,8 @@ let mono_arg_of_typ (tparam_map: (Path.t * int) Ident.tbl) (t: typ): mono_arg =
     | TMeta _ ->
         (* Metavariables shouldn't appear in well-typed programs *)
         failwith "Unexpected metavariable in monomorphization"
+    | TApp (head, args) ->
+        mono_app (convert bound head) (List.map (convert bound) args)
     | Sgn (name, args) ->
         MonoSgn (name, List.map (convert bound) args)
     | Arrow (t1, t2) ->
@@ -153,14 +165,8 @@ let typ_has_free_tvar (t: typ): bool gen =
   fun ctx ->
     let rec has_free t =
       match t with
-        Ext _ | TMeta _ | Base _ -> false
-      | TVar v -> Ident.find_opt v ctx.tparam_map = None
-      | Sgn (_, args) -> List.exists has_free args
-      | Arrow (a, b) -> has_free a || has_free b
-      | Forall (_, k, b) -> has_free k || has_free b
-      | PromotedCtor (_, _, args) -> List.exists has_free args
-      | PromotedFun (_, args) -> List.exists has_free args
-      | Dest t -> has_free t
+        TVar v -> Ident.find_opt v ctx.tparam_map = None
+      | _ -> List.exists has_free (parts t)
     in
     (has_free t, [])
 
@@ -527,6 +533,10 @@ let rec arg_to_edges (src: mono_arg) (dst: Path.t) (index: index): mono_edge lis
       [{ edge_src = (src_path, src_index); edge_dst = (dst, index); edge_type = Stable }]
   | MonoSgn (_, targs) -> 
       List.concat_map (fun arg -> inner_arg_to_edges arg dst index) targs
+  (* What the variable stands for is a part of the type as well *)
+  | MonoApp (head, targs) ->
+      List.concat_map (fun arg -> inner_arg_to_edges arg dst index)
+        (head :: targs)
   | MonoDest t -> arg_to_edges t dst index
   | MonoPromoted (_, _, targs) | MonoCall (_, targs) ->
       List.concat_map (fun arg -> inner_arg_to_edges arg dst index) targs
@@ -538,6 +548,9 @@ and inner_arg_to_edges (src: mono_arg) (dst: Path.t) (index: index): mono_edge l
   match src with
     MonoSgn (_, targs) ->
       List.concat_map (fun arg -> inner_arg_to_edges arg dst index) targs
+  | MonoApp (head, targs) ->
+      List.concat_map (fun arg -> inner_arg_to_edges arg dst index)
+        (head :: targs)
   | MonoExt _ -> []
   | MonoVar (src_path, src_index) ->
       [{ edge_src = (src_path, src_index); edge_dst = (dst, index); edge_type = Growing }]
@@ -553,6 +566,8 @@ let rec forget_vars (arg: mono_arg): mono_arg =
     MonoVar _ -> MonoBound (-1)
   | MonoExt _ | MonoRigid _ | MonoBound _ -> arg
   | MonoSgn (name, targs) -> MonoSgn (name, List.map forget_vars targs)
+  | MonoApp (head, targs) ->
+      MonoApp (forget_vars head, List.map forget_vars targs)
   | MonoPromoted (data, ctor, targs) ->
       MonoPromoted (data, ctor, List.map forget_vars targs)
   | MonoCall (f, targs) -> MonoCall (f, List.map forget_vars targs)
@@ -565,6 +580,9 @@ let rec overlap (a: mono_arg) (b: mono_arg): bool =
     List.length ts1 = List.length ts2 && List.for_all2 overlap ts1 ts2 in
   match a, b with
     MonoBound (-1), _ | _, MonoBound (-1) -> true
+  (* A forgotten variable at arguments can be any type at arguments *)
+  | MonoApp (MonoBound (-1), _), _ | _, MonoApp (MonoBound (-1), _) -> true
+  | MonoApp (h1, ts1), MonoApp (h2, ts2) -> overlap h1 h2 && all_overlap ts1 ts2
   (* A call can compute to anything of its kind *)
   | MonoCall _, _ | _, MonoCall _ -> true
   | MonoSgn (n1, ts1), MonoSgn (n2, ts2) ->
@@ -641,6 +659,7 @@ let find_growing_cycle (flows: flow list): node list option =
 type ground_arg =
     GroundExt of ext_type
   | GroundSgn of Path.t * ground_arg list
+  | GroundApp of ground_arg * ground_arg list
   | GroundDest of ground_arg
   | GroundPromoted of Path.t * Path.t * ground_arg list
   | GroundCall of Path.t * ground_arg list
@@ -661,6 +680,7 @@ let rec get_type_vars (arg: mono_arg): (Path.t * int) list =
   | MonoVar (path, idx) -> [(path, idx)]
   | MonoSgn (_, targs) | MonoPromoted (_, _, targs) | MonoCall (_, targs) ->
       List.concat_map get_type_vars targs
+  | MonoApp (head, targs) -> List.concat_map get_type_vars (head :: targs)
   | MonoDest t | MonoForall (_, t) -> get_type_vars t
   | MonoRigid _ | MonoBound _ -> []
 
@@ -677,6 +697,9 @@ let rec mono_arg_as_ground (arg: mono_arg): ground_arg option =
       Option.map (fun g -> GroundDest g) (mono_arg_as_ground t)
   | MonoSgn (name, targs) ->
       Option.map (fun gs -> GroundSgn (name, gs)) (all_ground targs)
+  | MonoApp (head, targs) ->
+      Option.bind (mono_arg_as_ground head) (fun h ->
+        Option.map (fun gs -> GroundApp (h, gs)) (all_ground targs))
   | MonoPromoted (data, ctor, targs) ->
       Option.map (fun gs -> GroundPromoted (data, ctor, gs)) (all_ground targs)
   | MonoCall (f, targs) ->
@@ -691,6 +714,8 @@ let rec ground_arg_as_mono (arg: ground_arg): mono_arg =
   match arg with
     GroundExt ext -> MonoExt ext
   | GroundSgn (name, args) -> MonoSgn (name, List.map ground_arg_as_mono args)
+  | GroundApp (head, args) ->
+      MonoApp (ground_arg_as_mono head, List.map ground_arg_as_mono args)
   | GroundDest t -> MonoDest (ground_arg_as_mono t)
   | GroundPromoted (data, ctor, args) ->
       MonoPromoted (data, ctor, List.map ground_arg_as_mono args)
@@ -732,6 +757,9 @@ let rec partially_instantiate (arg: mono_arg) (fact: ground_flow): mono_arg =
         MonoVar (path, index)
   | MonoSgn (name, targs) -> 
       MonoSgn (name, List.map (fun t -> partially_instantiate t fact) targs)
+  | MonoApp (head, targs) ->
+      mono_app (partially_instantiate head fact)
+        (List.map (fun t -> partially_instantiate t fact) targs)
   | MonoDest t ->
       MonoDest (partially_instantiate t fact)
   | MonoPromoted (data, ctor, targs) ->
