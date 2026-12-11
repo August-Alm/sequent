@@ -4506,4 +4506,750 @@ let use(b: box): int =
 let main: int = use(A.boxed(())) + use(B.boxed(())) + A.chosen(0 - 8) + B.chosen(0)
     |};
 
+  (* Test 185: A manifest type with a parameter is, without its argument, a
+    type of higher kind: here the hidden type of a package, next to a data
+    type. The definitions over it are fields as they are *)
+  run_test
+    ~name: "Manifest type with a parameter as the hidden type of a package"
+    ~expected: 22
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+signature STACK = sig
+  type lin t: type -> type
+  let empty{a}(u: unit): t(a)
+  let push{a}(x: a)(s: t(a)): t(a)
+  let size{a}(s: t(a)): int
+end
+
+module Counted: STACK = struct
+  type t(a: type) = tuple(list(a))(int)
+  let empty{a}(u: unit): t(a) = mk_tuple{list(a)}{int}(nil{a})(0)
+  let push{a}(x: a)(s: t(a)): t(a) =
+    match s with
+    { mk_tuple{_}{_}(xs)(n) => mk_tuple{list(a)}{int}(cons{a}(x)(xs))(n + 1)
+    }
+  let size{a}(s: t(a)): int =
+    match s with { mk_tuple{_}{_}(xs)(n) => n }
+end
+
+module Plain: STACK = struct
+  data lin t: type -> type where { st: {a} list(a) -> t(a) }
+  let empty{a}(u: unit): t(a) = st{a}(nil{a})
+  let push{a}(x: a)(s: t(a)): t(a) =
+    match s with { st{_}(xs) => st{a}(cons{a}(x)(xs)) }
+  let count{a}(xs: list(a)): int =
+    match xs with { nil{_} => 0; cons{_}(x)(rest) => 10 + count{a}(rest) }
+  let size{a}(s: t(a)): int =
+    match s with { st{_}(xs) => count{a}(xs) }
+end
+
+data stack: type where
+  { pack: {lin t: type -> type}
+      ({a} unit -> t(a)) -> ({a} a -> t(a) -> t(a)) -> ({a} t(a) -> int) -> stack
+  }
+
+let counted(u: unit): stack =
+  pack{Counted.t}(Counted.empty)(Counted.push)(Counted.size)
+
+let plain(u: unit): stack =
+  pack{Plain.t}(Plain.empty)(Plain.push)(Plain.size)
+
+let use(s: stack): int =
+  match s with
+  { pack{t}(empty)(push)(size) =>
+      size{int}(push{int}(1)(push{int}(2)(empty{int}(()))))
+  }
+
+let main: int = use(counted(())) + use(plain(()))
+    |};
+
+  (* Test 186: and where it is not sealed: an instance for a type of
+    functions, without a data type around them *)
+  run_test
+    ~name: "Manifest type with a parameter as an instance of higher kind"
+    ~expected: 42
+    {|
+module R = struct
+  type reader(a: type) = int -> a
+end
+
+code monad: (type -> type) -> type where
+  { return: {m: type -> type}{a} monad(m) -> a -> m(a)
+  ; bind: {m: type -> type}{a}{b} monad(m) -> m(a) -> (a -> m(b)) -> m(b)
+  }
+
+let reader_monad(u: unit): monad(R.reader) =
+  new
+  { return{m}{a}(x) => fun(e: int) => x
+  ; bind{m}{a}{b}(r)(f) => fun(e: int) => f(r(e))(e)
+  }
+
+let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
+  bind{m}{int}{int}(d)(mx)(fun(x: int) =>
+    bind{m}{int}{int}(d)(my)(fun(y: int) =>
+      return{m}{int}(d)(x + y)))
+
+let ask(u: unit): R.reader(int) = fun(e: int) => e
+
+let main: int = add{R.reader}(reader_monad(()))(ask(()))(ask(()))(21)
+    |};
+
+  (* Test 187: With some of its arguments it is a type of higher kind too.
+    again calls itself, so it is specialized at each of the two *)
+  run_test
+    ~name: "Manifest type at its first argument"
+    ~expected: 42
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module K = struct
+  type keyed(k: type)(a: type) = tuple(a)(k)
+end
+
+let again{g: type -> type}{a}(n: int)(x: g(a)): g(a) =
+  if(n == 0) then x else again{g}{a}(n - 1)(x)
+
+let main: int =
+  let p = again{K.keyed(bool)}{int}(3)(mk_tuple{int}{bool}(5)(true)) in
+  let q = again{K.keyed(int)}{int}(2)(mk_tuple{int}{int}(30)(7)) in
+  (match p with { mk_tuple{_}{_}(n)(b) => n })
+  + (match q with { mk_tuple{_}{_}(n)(m) => n + m })
+    |};
+
+  (* Test 188: Its body can bind a type variable, and its argument can be
+    one that is bound where it is applied *)
+  run_test
+    ~name: "Manifest type that binds a type variable, at a bound variable"
+    ~expected: 9
+    {|
+module P = struct
+  type const(a: type) = {b} b -> a
+end
+
+data box: type where
+  { pack: {t: type -> type} ({c} c -> t(c)) -> ({c} t(c) -> c) -> box
+  }
+
+let mk(u: unit): box =
+  pack{P.const}
+    (fun{c}(x: c) => fun{b}(y: b) => x)
+    (fun{c}(f: P.const(c)) => f{unit}(()))
+
+let use(b: box): int =
+  match b with
+  { pack{t}(put)(get) => get{int}(put{int}(9))
+  }
+
+let main: int = use(mk(()))
+    |};
+
+  (* Test 189: A parameter of higher kind takes a data type or a manifest
+    type *)
+  run_test
+    ~name: "Manifest type with a parameter of higher kind"
+    ~expected: 9
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module K = struct
+  type keyed(k: type)(a: type) = tuple(a)(k)
+end
+
+module H = struct
+  type ap(f: type -> type)(a: type) = f(a)
+end
+
+let same{g: type -> type}{a}(x: g(a)): g(a) = x
+
+let main: int =
+  (match same{H.ap(K.keyed(bool))}{int}(mk_tuple{int}{bool}(5)(true)) with
+   { mk_tuple{_}{_}(n)(b) => n })
+  + (match same{H.ap(list)}{int}(cons{int}(4)(nil{int})) with
+     { nil{_} => 0; cons{_}(x)(rest) => x })
+    |};
+
+  (* Test 190: As the argument of a data type, it is written where the
+    value is built; a match has it from the type of the value *)
+  run_test
+    ~name: "Manifest type as the argument of a data type of higher kind"
+    ~expected: 5
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module K = struct
+  type keyed(k: type)(a: type) = tuple(a)(k)
+end
+
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+let first(x: tagged(K.keyed(bool))): int =
+  match x with
+  { tag{g}(p) => match p with { mk_tuple{_}{_}(n)(b) => n }
+  }
+
+let main: int = first(tag{K.keyed(bool)}(mk_tuple{int}{bool}(5)(true)))
+    |};
+
+  (* Test 191: The type of a functor's argument is abstract in its body and
+    a manifest type once the functor is applied *)
+  run_test
+    ~name: "Functor that packs a type of its argument, a manifest type"
+    ~expected: 7
+    {|
+signature BOX = sig
+  type t: type -> type
+  let put{a}(x: a): t(a)
+  let get{a}(x: t(a)): a
+end
+
+data store: type where
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store
+  }
+
+module Pack = functor (B: BOX) => struct
+  let boxes(u: unit): store = pack{B.t}(B.put)(B.get)
+end
+
+module Id = struct
+  type t(a: type) = a
+  let put{a}(x: a): a = x
+  let get{a}(x: a): a = x
+end
+
+module P = Pack(Id)
+
+let use(s: store)(n: int): int =
+  match s with { pack{t}(put)(get) => get{int}(put{int}(n)) }
+
+let main: int = use(P.boxes(()))(7)
+    |};
+
+  (* Test 192: It is as linear as its body *)
+  run_test
+    ~name: "Linear manifest type as a hidden type bound with lin"
+    ~expected: 3
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+module L = struct
+  type held(a: type) = tuple(cell)(a)
+end
+
+data lin stock: type where
+  { pack: {lin t: type -> type} t(int) -> (t(int) -> int) -> stock
+  }
+
+let close(h: L.held(int)): int =
+  match h with
+  { mk_tuple{_}{_}(x)(n) => match x with { c(k) => k + n }
+  }
+
+let main: int =
+  match pack{L.held}(mk_tuple{cell}{int}(c(1))(2))(close) with
+  { pack{t}(x)(f) => f(x)
+  }
+    |};
+
+  run_reject_test
+    ~name: "Reject: linear manifest type hidden as an unrestricted one"
+    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type L.held"
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+module L = struct
+  type held(a: type) = tuple(cell)(a)
+end
+
+data lin stock: type where
+  { pack: {t: type -> type} t(int) -> (t(int) -> int) -> stock
+  }
+
+let close(h: L.held(int)): int =
+  match h with
+  { mk_tuple{_}{_}(x)(n) => match x with { c(k) => k + n }
+  }
+
+let main: int =
+  match pack{L.held}(mk_tuple{cell}{int}(c(1))(2))(close) with
+  { pack{t}(x)(f) => f(x)
+  }
+    |};
+
+  (* Test 194: and data at it is linear where its usage is compared with a
+    signature *)
+  run_reject_test
+    ~name: "Reject: data at a linear manifest type sealed as unrestricted"
+    ~expected: "the type t does not match its specification"
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+module L = struct
+  type held(a: type) = tuple(cell)(a)
+end
+
+data tagged: (type -> type) -> type where
+  { tag: {lin g: type -> type} int -> tagged(g)
+  }
+
+module M: sig
+  type t
+  let make(u: unit): t
+end = struct
+  type t = tagged(L.held)
+  let make(u: unit): t = tag{L.held}(5)
+end
+
+let main: int =
+  let x = M.make(()) in
+  0
+    |};
+
+  (* Test 195: Such a type is written, not found: g(int) = tuple(int)(bool)
+    has no solution that unification looks for *)
+  run_reject_test
+    ~name: "Reject: manifest type of higher kind that is not written"
+    ~expected: "unification failed"
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module K = struct
+  type keyed(k: type)(a: type) = tuple(a)(k)
+end
+
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+let main: int =
+  let x: tagged(K.keyed(bool)) = tag(mk_tuple{int}{bool}(5)(true)) in
+  0
+    |};
+
+  (* Test 196: Two of them are two types, whatever their bodies *)
+  run_reject_test
+    ~name: "Reject: two manifest types of higher kind with one body"
+    ~expected: "tagged(B.t) ≠ tagged(A.t)"
+    {|
+module A = struct
+  type t(a: type) = int
+end
+
+module B = struct
+  type t(a: type) = int
+end
+
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+let change(x: tagged(A.t)): tagged(B.t) = x
+
+let main: int =
+  match change(tag{A.t}(3)) with { tag{g}(n) => 0 }
+    |};
+
+  (* Test 197: Among the definitions of its own group an alias with all its
+    arguments is replaced as it is written; without them it is the manifest
+    type that it is after the group *)
+  run_test
+    ~name: "Alias without its argument next to its definition"
+    ~expected: 7
+    {|
+type id(a: type) = a
+
+data store: type where
+  { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store
+  }
+
+let boxes(u: unit): store =
+  pack{id}(fun{a}(x: a) => x)(fun{a}(x: a) => x)
+
+let main: int =
+  match boxes(()) with
+  { pack{t}(put)(get) => get{int}(put{int}(7))
+  }
+    |};
+
+  (* Test 198: A definition that is specialized applies its type parameter
+    under a bound variable; the manifest type binds one itself *)
+  run_test
+    ~name: "Manifest type that binds a variable in a specialized definition"
+    ~expected: 9
+    {|
+module P = struct
+  type const(a: type) = {b} b -> a
+end
+
+let lift{g: type -> type}(k: int)(mk: {c} c -> g(c))(n: int): g(int) =
+  if(k == 0) then mk{int}(n) else lift{g}(k - 1)(mk)(n)
+
+let konst{c}(x: c): P.const(c) = fun{b}(y: b) => x
+
+let main: int =
+  let f: P.const(int) = lift{P.const}(3)(konst)(9) in
+  f{unit}(())
+    |};
+
+  (* Test 199: and so does its argument. The type at it is a type argument
+    of same, which is specialized at it *)
+  run_test
+    ~name: "Manifest type that binds a variable at a type that binds one"
+    ~expected: 9
+    {|
+module P = struct
+  type const(a: type) = {b} b -> a
+end
+
+let same{a}(n: int)(x: a): a = if(n == 0) then x else same{a}(n - 1)(x)
+
+let keep{g: type -> type}(n: int)(x: g({d} d -> d)): g({d} d -> d) =
+  if(n == 0) then same{g({d} d -> d)}(1)(x) else keep{g}(n - 1)(x)
+
+let main: int =
+  let f: P.const({d} d -> d) =
+    keep{P.const}(2)(fun{b}(y: b) => fun{d}(x: d) => x) in
+  let h: {d} d -> d = f{unit}(()) in
+  h{int}(9)
+    |};
+
+  (* Test 200: A manifest type that only names another type is that type,
+    with or without its argument *)
+  run_test
+    ~name: "Manifest type that names a data type, without its argument"
+    ~expected: 4
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+module M = struct
+  type seq(a: type) = list(a)
+end
+
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+let as_list(x: tagged(M.seq)): tagged(list) = x
+
+let main: int =
+  match as_list(tag{M.seq}(cons{int}(4)(nil{int}))) with
+  { tag{g}(xs) =>
+      match xs with { nil{_} => 0; cons{_}(x)(rest) => x }
+  }
+    |};
+
+  (* Test 201: An instance for a type of functions, with no module around
+    the alias *)
+  run_test
+    ~name: "Alias of its group as an instance of higher kind"
+    ~expected: 42
+    {|
+type reader(a: type) = int -> a
+
+code monad: (type -> type) -> type where
+  { return: {m: type -> type}{a} monad(m) -> a -> m(a)
+  ; bind: {m: type -> type}{a}{b} monad(m) -> m(a) -> (a -> m(b)) -> m(b)
+  }
+
+let reader_monad(u: unit): monad(reader) =
+  new
+  { return{m}{a}(x) => fun(e: int) => x
+  ; bind{m}{a}{b}(r)(f) => fun(e: int) => f(r(e))(e)
+  }
+
+let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
+  bind{m}{int}{int}(d)(mx)(fun(x: int) =>
+    bind{m}{int}{int}(d)(my)(fun(y: int) =>
+      return{m}{int}(d)(x + y)))
+
+let ask(u: unit): reader(int) = fun(e: int) => e
+
+let main: int = add{reader}(reader_monad(()))(ask(()))(ask(()))(21)
+    |};
+
+  (* Test 202: The aliases of a group at some of their arguments, at each
+    other, under a name without parameters, and before their definition *)
+  run_test
+    ~name: "Aliases of one group without all their arguments"
+    ~expected: 18
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+let same{g: type -> type}{a}(x: g(a)): g(a) = x
+
+let early(x: tagged(late)): int =
+  match x with { tag{g}(n) => n }
+
+type keyed(k: type)(a: type) = tuple(a)(k)
+type ap(f: type -> type)(a: type) = f(a)
+type with_bool = keyed(bool)
+type late(a: type) = int
+
+let third(x: tagged(with_bool)): tagged(keyed(bool)) = x
+
+let main: int =
+  (match same{ap(keyed(bool))}{int}(mk_tuple{int}{bool}(5)(true)) with
+   { mk_tuple{_}{_}(n)(b) => n })
+  + (match same{ap(list)}{int}(cons{int}(4)(nil{int})) with
+     { nil{_} => 0; cons{_}(x)(rest) => x })
+  + (match third(tag{with_bool}(mk_tuple{int}{bool}(3)(true))) with
+     { tag{g}(p) => match p with { mk_tuple{_}{_}(n)(b) => n } })
+  + early(tag{late}(6))
+    |};
+
+  (* Test 203: An alias that only names another type is that type there
+    too *)
+  run_test
+    ~name: "Alias of its group that names a data type, without its argument"
+    ~expected: 4
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+type seq(a: type) = list(a)
+
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+let as_list(x: tagged(seq)): tagged(list) = x
+
+let main: int =
+  match as_list(tag{seq}(cons{int}(4)(nil{int}))) with
+  { tag{g}(xs) =>
+      match xs with { nil{_} => 0; cons{_}(x)(rest) => x }
+  }
+    |};
+
+  (* Test 204: A structure packs its own alias, which its signature does
+    not mention *)
+  run_test
+    ~name: "Sealed structure that packs an alias of its own"
+    ~expected: 2
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data stack: type where
+  { pack: {t: type -> type}
+      ({a} unit -> t(a)) -> ({a} a -> t(a) -> t(a)) -> ({a} t(a) -> int) -> stack
+  }
+
+module Counted: sig
+  let stack(u: unit): stack
+end = struct
+  type t(a: type) = tuple(list(a))(int)
+  let empty{a}(u: unit): t(a) = mk_tuple{list(a)}{int}(nil{a})(0)
+  let push{a}(x: a)(s: t(a)): t(a) =
+    match s with
+    { mk_tuple{_}{_}(xs)(n) => mk_tuple{list(a)}{int}(cons{a}(x)(xs))(n + 1)
+    }
+  let size{a}(s: t(a)): int =
+    match s with { mk_tuple{_}{_}(xs)(n) => n }
+  let stack(u: unit): stack = pack{t}(empty)(push)(size)
+end
+
+let use(s: stack): int =
+  match s with
+  { pack{t}(empty)(push)(size) =>
+      size{int}(push{int}(1)(push{int}(2)(empty{int}(()))))
+  }
+
+let main: int = use(Counted.stack(()))
+    |};
+
+  (* Test 205: A signature names its own alias without its argument, and
+    the structure that it seals names its own *)
+  run_test
+    ~name: "Alias without its argument in a signature"
+    ~expected: 5
+    {|
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+signature S = sig
+  type t(a: type) = int
+  let get(u: unit): tagged(t)
+end
+
+module M: S = struct
+  type t(a: type) = int
+  let get(u: unit): tagged(t) = tag{t}(5)
+end
+
+let main: int =
+  match M.get(()) with { tag{g}(n) => n }
+    |};
+
+  (* Test 206: The usage of an alias follows from the aliases of the group
+    that its body names, here one that is defined after it. Sealed as
+    linear, the type is accepted *)
+  run_test
+    ~name: "Data at a linear alias of the group, sealed as linear"
+    ~expected: 5
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+data tagged: (type -> type) -> type where
+  { tag: {lin g: type -> type} int -> tagged(g)
+  }
+
+module M: sig
+  type lin t
+  let make(u: unit): t
+  let close(x: t): int
+end = struct
+  type t = tagged(held)
+  type held(a: type) = tuple(cell)(a)
+  let make(u: unit): t = tag{held}(5)
+  let close(x: t): int = match x with { tag{g}(n) => n }
+end
+
+let main: int = M.close(M.make(()))
+    |};
+
+  run_reject_test
+    ~name: "Reject: data at a later linear alias sealed as unrestricted"
+    ~expected: "the type t does not match its specification"
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+data tagged: (type -> type) -> type where
+  { tag: {lin g: type -> type} int -> tagged(g)
+  }
+
+module M: sig
+  type t
+  let make(u: unit): t
+end = struct
+  type t = tagged(held)
+  type held(a: type) = tuple(cell)(a)
+  let make(u: unit): t = tag{held}(5)
+end
+
+let main: int =
+  let x = M.make(()) in
+  0
+    |};
+
+  run_reject_test
+    ~name: "Reject: data at an earlier linear alias sealed as unrestricted"
+    ~expected: "the type t does not match its specification"
+    {|
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+data tagged: (type -> type) -> type where
+  { tag: {lin g: type -> type} int -> tagged(g)
+  }
+
+module M: sig
+  type t
+  let make(u: unit): t
+end = struct
+  type held(a: type) = tuple(cell)(a)
+  type t = tagged(held)
+  let make(u: unit): t = tag{held}(5)
+end
+
+let main: int =
+  let x = M.make(()) in
+  0
+    |};
+
+  (* Test 209: An alias that names itself is rejected also where the name
+    would not be replaced *)
+  run_reject_test
+    ~name: "Reject: alias that names itself without its argument"
+    ~expected: "Type alias t is defined in terms of itself"
+    {|
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} int -> tagged(g)
+  }
+
+type t(a: type) = tagged(t)
+
+let main: int = 0
+    |};
+
   print_summary ()

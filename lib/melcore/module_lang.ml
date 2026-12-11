@@ -57,17 +57,31 @@ module Typing = struct
 
   (* Manifest types *)
 
-  (* A manifest type at arguments. Unless it only names another type, it
-    needs all its arguments. *)
-  let instantiate (name: Path.t) (def: def_type) (args: typ list) : typ =
-    let renames (vars: typ list) =
-      List.length vars = List.length def.params
-      && List.for_all2 (fun var (x, _) ->
-          match var with TVar y -> Ident.equal x y | _ -> false
-        ) vars def.params in
+  (* The type that a manifest type only names, at any arguments *)
+  let renamed (def: def_type) : Path.t option =
     match def.body with
-      Sgn (target, vars) when renames vars -> Sgn (target, args)
-    | _ ->
+      Sgn (target, vars)
+        when List.length vars = List.length def.params
+          && List.for_all2 (fun var (x, _) ->
+              match var with TVar y -> Ident.equal x y | _ -> false
+            ) vars def.params -> Some target
+    | _ -> None
+
+  (* Without all its arguments, a manifest type that does not name another
+    type stays a name: a type of higher kind *)
+  let unapplied (def: def_type) (args: typ list) : bool =
+    renamed def = None && List.length args < List.length def.params
+
+  (* Types name it as it is: no manifest type, or one of higher kind *)
+  let stays (manifest: def_type option) : bool =
+    match manifest with None -> true | Some def -> unapplied def []
+
+  (* A manifest type at arguments, which are all it takes unless it only
+    names another type *)
+  let instantiate (name: Path.t) (def: def_type) (args: typ list) : typ =
+    match renamed def with
+      Some target -> Sgn (target, args)
+    | None ->
         if List.length args <> List.length def.params then
           error ("The type " ^ Path.name name ^ " expects " ^
             string_of_int (List.length def.params) ^ " arguments, got " ^
@@ -84,8 +98,9 @@ module Typing = struct
       Sgn (name, args) ->
         let args = List.map go args in
         (match manifest name with
-          Some def -> go (instantiate name def args)
-        | None -> Sgn (name, args))
+          Some def when not (unapplied def args) ->
+            go (instantiate name def args)
+        | _ -> Sgn (name, args))
     | PromotedCtor (data, ctor, args) ->
         let args = List.map go args in
         (match manifest data with
@@ -120,21 +135,34 @@ module Typing = struct
     { name; data_sort = Common.Types.Data; usage; param_kinds = params
     ; type_args = []; xtors = [] }
 
+  (* The manifest types that a type can name without all their arguments,
+    as functions on types: see type_functions *)
+  let functions (normal: typ -> typ) (manifests: (Path.t * def_type) list) =
+    Path.of_list (List.filter_map (fun (path, def) ->
+      if unapplied def [] then Some (path, (def.params, normal def.body))
+      else None) manifests)
+
   (* The flat tables that the checker works on: every type and definition
     that the environment reaches. The definitions whose bodies are known are
-    registered for use in types. *)
+    registered for use in types, and the manifest types with parameters as
+    functions on types. Named without all its arguments, such a type is
+    like an abstract one. *)
   let context (env: Env.t) : tc_context =
     let normal = expand (manifest_in env) in
+    let manifests = ref [] in
     let (decs, abstract, sigs, defs) =
       Env.fold (fun path binding (decs, abstract, sigs, defs) ->
         match binding with
           Env.Type { kind = Declared dec; manifest = None } ->
             (map_dec normal dec :: decs, abstract, sigs, defs)
-        | Env.Type { kind = Abstract { params; usage }; manifest = None } ->
+        | Env.Type { kind = Abstract { params; usage }; manifest }
+            when stays manifest ->
+            Option.iter (fun def ->
+              manifests := (path, def) :: !manifests) manifest;
             (abstract_dec path params usage :: decs, path :: abstract,
              sigs, defs)
         (* A name for another type: no type mentions it *)
-        | Env.Type { manifest = Some _; _ } -> (decs, abstract, sigs, defs)
+        | Env.Type _ -> (decs, abstract, sigs, defs)
         | Env.Value v ->
             let defs = match v.definition with
                 Some def -> (path, map_def Fun.id Fun.id normal def) :: defs
@@ -146,6 +174,7 @@ module Typing = struct
     let is_abstract (d: dec) = List.exists (Path.equal d.name) abstract in
     Promote.register
       (List.filter (fun d -> not (is_abstract d)) decs) (Path.of_list defs);
+    type_functions := functions normal !manifests;
     make_tc_context ~abstract decs (Path.of_list sigs)
 
   (* The usage of the values of a type *)
@@ -154,7 +183,8 @@ module Typing = struct
       match binding with
         Env.Type { kind = Declared dec; manifest = None } ->
           Path.add path dec decs
-      | Env.Type { kind = Abstract { params; usage }; manifest = None } ->
+      | Env.Type { kind = Abstract { params; usage }; manifest }
+          when stays manifest ->
           Path.add path (abstract_dec path params usage) decs
       | _ -> decs
     ) env empty_context.decs in
@@ -328,16 +358,19 @@ let check_higher_kinds (decs: dec list)
 type program = term_def Mod.structure
 
 (** Check a program and lay it out flat. Sealing is gone then: a type is
-    what its implementation says. The table of definitions usable in types
-    is left filled for the flat program. *)
+    what its implementation says. The tables of definitions usable in types
+    and of functions on types are left filled for the flat program. *)
 let check (program: program) : dec list * typed_definitions =
   let (typed, _) = Mod_typing.type_structure Env.empty program in
   let flat =
     Link.link ~place:subst_paths_typed_def ~copy:copy_typed_def typed in
   let source = Link.link ~place:subst_paths_def ~copy:copy_def program in
-  let manifests = Path.of_list (List.filter_map (fun (path, decl) ->
-    Option.map (fun def -> (path, def)) decl.Mod.manifest) flat.types) in
-  let normal = Typing.expand (fun name -> Path.find_opt name manifests) in
+  let manifests = List.filter_map (fun (path, decl) ->
+    Option.map (fun def -> (path, def)) decl.Mod.manifest) flat.types in
+  let normal =
+    let table = Path.of_list manifests in
+    Typing.expand (fun name -> Path.find_opt name table) in
+  type_functions := Typing.functions normal manifests;
   let decs = List.filter_map (fun (_, (decl: Mod.type_decl)) ->
     match decl with
       { kind = Declared dec; manifest = None } ->

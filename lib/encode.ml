@@ -124,7 +124,9 @@ type encode_ctx =
   ; defs: MTm.typed_term_def Path.tbl  (* Definitions for direct call optimization *)
   }
 
-(** Build an encoding context from Melcore type declarations *)
+(** Build an encoding context from Melcore type declarations. The functions
+    on types of Melcore become those of Core: the name of one is encoded
+    like that of a data type. *)
 let make_encode_ctx ?(defs=Path.emptytbl) (melcore_decs: MTy.dec list) : encode_ctx =
   (* Get built-in declarations from Melcore's empty context *)
   let builtin_decs = MTy.empty_context.decs |> Path.to_list |> List.map snd in
@@ -139,6 +141,12 @@ let make_encode_ctx ?(defs=Path.emptytbl) (melcore_decs: MTy.dec list) : encode_
   let sorts = List.fold_left (fun tbl (dec: MTy.dec) ->
     Path.add dec.name dec.data_sort tbl
   ) empty_sorts melcore_decs in
+  let functions = Path.to_list !MTy.type_functions in
+  let sorts = List.fold_left (fun tbl (name, _) ->
+    Path.add name Data tbl) sorts functions in
+  CTy.type_functions := Path.of_list (List.map (fun (name, (params, body)) ->
+    (name, (List.map (fun (x, k) -> (x, encode_type sorts k)) params,
+            encode_type sorts body))) functions);
   let core_decs = List.map (encode_dec sorts) all_melcore_decs in
   let types = List.fold_left CTy.add_dec CTy.empty_context core_decs in
   { types = types; data_sorts = sorts; defs = defs }

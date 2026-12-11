@@ -165,7 +165,7 @@ let run(c: counter)(n: int): int =
   }
 ```
 
-A type variable of higher kind stands for a data type and takes arguments like one. This is a possible way to define the dictionary of a monad, and a definition for any monad:
+A type variable of higher kind stands for a data type, or for a type alias (`{Array.t}`, written and not inferred), and takes arguments like one. This is a possible way to define the dictionary of a monad, and a definition for any monad:
 
 ```
 code monad: (type -> type) -> type where

@@ -38,15 +38,6 @@ type mono_arg =
 (** Where instantiations are collected: at a path, or at a ∀ type *)
 type 'a target = At of Path.t | AtForall of 'a
 
-(** A type at more arguments: once its variable is instantiated, the type
-    constructor takes them *)
-let mono_app (head: mono_arg) (args: mono_arg list): mono_arg =
-  match head, args with
-    _, [] -> head
-  | MonoSgn (name, first), _ -> MonoSgn (name, first @ args)
-  | MonoApp (h, first), _ -> MonoApp (h, first @ args)
-  | _ -> MonoApp (head, args)
-
 (** Flow constraint input *)
 type flow_input = 
     Vector of mono_arg list   (* Concrete type arguments *)
@@ -114,9 +105,57 @@ let iter (lst: 'a list) (f: 'a -> unit gen): unit gen =
 (* Type to mono_arg conversion                                                *)
 (* ========================================================================= *)
 
+(** A type at more arguments, as app of the types: once its variable is
+    instantiated, the type constructor takes them, and a function on types
+    that then has all its arguments is its body at them *)
+let rec mono_app (head: mono_arg) (args: mono_arg list): mono_arg =
+  match head, args with
+    _, [] -> head
+  | MonoSgn (name, first), _ ->
+      let all = first @ args in
+      (match Path.find_opt name !type_functions with
+        Some (params, _) when List.length params = List.length all ->
+          (* The body at variables, which the arguments then replace *)
+          let holes = List.map (fun arg -> (Ident.fresh (), arg)) all in
+          let body =
+            app (Sgn (name, [])) (List.map (fun (v, _) -> TVar v) holes) in
+          fill holes 0 (mono_arg_of_typ Ident.emptytbl body)
+      | _ -> MonoSgn (name, all))
+  | MonoApp (h, first), _ -> MonoApp (h, first @ args)
+  | _ -> MonoApp (head, args)
+
+(** The argument with f applied to the arguments directly inside it, at
+    the number of ∀ types they are under *)
+and map_mono (f: int -> mono_arg -> mono_arg) (depth: int) (arg: mono_arg)
+    : mono_arg =
+  match arg with
+    MonoExt _ | MonoVar _ | MonoRigid _ | MonoBound _ -> arg
+  | MonoSgn (name, targs) -> MonoSgn (name, List.map (f depth) targs)
+  | MonoApp (head, targs) -> mono_app (f depth head) (List.map (f depth) targs)
+  | MonoDest t -> MonoDest (f depth t)
+  | MonoPromoted (data, ctor, targs) ->
+      MonoPromoted (data, ctor, List.map (f depth) targs)
+  | MonoCall (g, targs) -> MonoCall (g, List.map (f depth) targs)
+  | MonoForall (kind, body) -> MonoForall (kind, f (depth + 1) body)
+
+(** Each hole replaced by its argument, whose ∀ variables from outside are
+    further out under the ∀ types of the body *)
+and fill (holes: (Ident.t * mono_arg) list) (depth: int) (arg: mono_arg)
+    : mono_arg =
+  let rec lift from arg =
+    match arg with
+      MonoBound i when i >= from -> MonoBound (i + depth)
+    | _ -> map_mono lift from arg in
+  match arg with
+    MonoRigid v ->
+      (match List.find_opt (fun (hole, _) -> Ident.equal hole v) holes with
+        Some (_, by) -> if depth = 0 then by else lift 0 by
+      | None -> arg)
+  | _ -> map_mono (fill holes) depth arg
+
 (** Convert a Core type to a mono_arg, resolving type variables.
     [bound] holds the variables of the enclosing ∀ types, innermost first. *)
-let mono_arg_of_typ (tparam_map: (Path.t * int) Ident.tbl) (t: typ): mono_arg =
+and mono_arg_of_typ (tparam_map: (Path.t * int) Ident.tbl) (t: typ): mono_arg =
   let rec convert bound t =
     match t with
       Ext ext -> MonoExt ext
@@ -747,28 +786,11 @@ let flow_as_ground (flow: flow): ground_flow option =
 (** Partially instantiate a mono arg using a ground flow *)
 let rec partially_instantiate (arg: mono_arg) (fact: ground_flow): mono_arg =
   match arg with
-    MonoExt ext -> MonoExt ext
-  | MonoVar (path, index) ->
-      if fact.dst = At path then
-        match List.nth_opt fact.src index with
-          Some g -> ground_arg_as_mono g
-        | None -> MonoVar (path, index)
-      else
-        MonoVar (path, index)
-  | MonoSgn (name, targs) -> 
-      MonoSgn (name, List.map (fun t -> partially_instantiate t fact) targs)
-  | MonoApp (head, targs) ->
-      mono_app (partially_instantiate head fact)
-        (List.map (fun t -> partially_instantiate t fact) targs)
-  | MonoDest t ->
-      MonoDest (partially_instantiate t fact)
-  | MonoPromoted (data, ctor, targs) ->
-      MonoPromoted (data, ctor, List.map (fun t -> partially_instantiate t fact) targs)
-  | MonoCall (f, targs) ->
-      MonoCall (f, List.map (fun t -> partially_instantiate t fact) targs)
-  | MonoForall (kind, body) ->
-      MonoForall (kind, partially_instantiate body fact)
-  | MonoRigid _ | MonoBound _ -> arg
+    MonoVar (path, index) when fact.dst = At path ->
+      (match List.nth_opt fact.src index with
+        Some g -> ground_arg_as_mono g
+      | None -> arg)
+  | _ -> map_mono (fun _ t -> partially_instantiate t fact) 0 arg
 
 (** Instantiate a flow rule using known ground facts *)
 let rec instantiate_rule (rule: flow) (facts: ground_flow list): ground_flow list =

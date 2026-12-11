@@ -1495,4 +1495,94 @@ open Stdlib
 let main: int = Io.argv_int(2)
     |};
 
+  (* Test 65: The arrays are a sealed manifest type with a parameter. By
+    either of its names it is the hidden type of a package *)
+  run_test ~libs
+    ~name: "Array: the type of arrays as the hidden type of a package"
+    ~expected: 16
+    {|
+open Stdlib
+
+data arrays: type where
+  { pack: {lin t: type -> type}
+      ({a} int -> a -> t(a))
+      -> ({a} t(a) -> int -o Tuple.tuple(a)(t(a)))
+      -> ({a} t(a) -> unit)
+      -> arrays
+  }
+
+let std(u: unit): arrays = pack{Array.t}(Array.make)(Array.get)(Array.free)
+let named(u: unit): arrays = pack{array}(Array.make)(Array.get)(Array.free)
+
+let use(p: arrays)(n: int): int =
+  match p with
+  { pack{t}(make)(get)(free) =>
+      let arr = make{int}(3)(n) in
+      let (x, arr) = get{int}(arr)(1) in
+      let _ = free{int}(arr) in
+      x
+  }
+
+let main: int = use(std(()))(7) + use(named(()))(9)
+    |};
+
+  (* Test 66: and so are the dictionaries that a functor gives *)
+  run_test ~libs
+    ~name: "Dict: the type of dictionaries as the hidden type of a package"
+    ~expected: 42
+    {|
+open Stdlib
+
+module IntDict = Dict(Int)
+
+data dicts: type where
+  { pack: {lin t: type -> type}
+      ({a} unit -> t(a))
+      -> ({a} t(a) -> int -o a -o t(a))
+      -> ({a} t(a) -> int -o Tuple.tuple(Option.option(a))(t(a)))
+      -> ({a} t(a) -> unit)
+      -> dicts
+  }
+
+let std(u: unit): dicts =
+  pack{IntDict.t}(fun{a}(u: unit) => IntDict.make{a}())
+    (IntDict.add)(IntDict.find)(IntDict.free)
+
+let or_zero(o: option(int)): int =
+  match o with
+  { Option.none => 0
+  ; Option.some(x) => x
+  }
+
+let use(p: dicts): int =
+  match p with
+  { pack{t}(make)(add)(find)(free) =>
+      let d = make{int}(()) in
+      let d = add{int}(d)(3)(40) in
+      let d = add{int}(d)(4)(2) in
+      let (x, d) = find{int}(d)(3) in
+      let (y, d) = find{int}(d)(4) in
+      let (z, d) = find{int}(d)(5) in
+      let _ = free{int}(d) in
+      or_zero(x) + or_zero(y) + or_zero(z)
+  }
+
+let main: int = use(std(()))
+    |};
+
+  (* Test 67: The arrays are linear: the hidden type is bound with lin *)
+  run_reject_test ~libs
+    ~name: "Reject: the type of arrays hidden as an unrestricted type"
+    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type Stdlib.Array.t"
+    {|
+open Stdlib
+
+data arrays: type where
+  { pack: {t: type -> type} ({a} int -> a -> t(a)) -> ({a} t(a) -> unit) -> arrays }
+
+let main: int =
+  match pack{Array.t}(Array.make)(Array.free) with
+  { pack{t}(make)(free) => 0 }
+    |};
+
   print_summary ()

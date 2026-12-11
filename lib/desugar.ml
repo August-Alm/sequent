@@ -35,7 +35,7 @@ type conv_ctx =
   { type_vars: Ident.t StringMap.t
   ; term_vars: Ident.t StringMap.t
   ; type_symbols: (Path.t * data_sort * MT.dec Lazy.t) StringMap.t
-  ; type_aliases: (type_args * ast_typ) StringMap.t  (* type aliases with parameters *)
+  ; type_aliases: (type_args * ast_typ * Path.t) StringMap.t  (* the aliases of the group: parameters, body, path as a manifest type *)
   ; xtor_symbols: (Path.t * MT.xtor * data_sort) StringMap.t  (* dec_path, xtor, data_sort *)
   ; term_symbols: Path.t StringMap.t
   ; modules: Path.t StringMap.t
@@ -78,8 +78,9 @@ let add_xtor_symbol ctx name dec_path xtor pol =
 let add_term_symbol ctx name path =
   { ctx with term_symbols = StringMap.add name path ctx.term_symbols }
 
-let add_type_alias ctx name params ty =
-  { ctx with type_aliases = StringMap.add name (params, ty) ctx.type_aliases }
+let add_type_alias ctx name params ty path =
+  { ctx with
+    type_aliases = StringMap.add name (params, ty, path) ctx.type_aliases }
 
 let lookup_type_var ctx name = StringMap.find_opt name ctx.type_vars
 let lookup_type_alias ctx name = StringMap.find_opt name ctx.type_aliases
@@ -261,7 +262,7 @@ let check_aliases_acyclic (ctx: conv_ctx) : unit =
   let rec visit (expanding: string list) (name: string) =
     match lookup_type_alias ctx name with
       None -> ()
-    | Some (params, body) ->
+    | Some (params, body, _) ->
         if List.mem name expanding then
           failwith ("Type alias " ^ name ^ " is defined in terms of itself");
         List.iter (visit (name :: expanding))
@@ -270,6 +271,18 @@ let check_aliases_acyclic (ctx: conv_ctx) : unit =
   StringMap.iter (fun name _ -> visit [] name) ctx.type_aliases
 
 (* ===== TYPE CONVERSION ===== *)
+
+(* Type parameters as binders, and the context with them in scope *)
+let type_params_of_ast (ctx: conv_ctx) (params: type_args)
+    : (Ident.t * MT.typ) list * conv_ctx =
+  let params, ctx =
+    List.fold_left (fun (acc, ctx) (x, k_opt) ->
+      let k = match k_opt with Some k -> kind_of_ast_ctx ctx k | None -> default_kind in
+      let x_id = Ident.mk x in
+      ((x_id, k) :: acc, add_type_var ctx x x_id)
+    ) ([], ctx) params
+  in
+  (List.rev params, ctx)
 
 let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
   match ty with
@@ -283,9 +296,8 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
       | _ ->
           (* Check if it's a type alias *)
           (match lookup_type_alias ctx x with
-            Some ([], aliased_ty) -> typ_of_ast ctx aliased_ty
-          | Some (params, _) -> 
-              failwith ("Type alias " ^ x ^ " expects " ^ string_of_int (List.length params) ^ " arguments")
+            Some ([], aliased_ty, _) -> typ_of_ast ctx aliased_ty
+          | Some alias -> alias_name ctx alias []
           | None ->
               (* Check if it's a type symbol (data/codata) *)
               (match type_of_name ctx x [] with
@@ -327,11 +339,13 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
             AST_TyVar name ->
               (* Check if it's a type alias first *)
               (match lookup_type_alias ctx name with
-                Some (params, body) ->
-                  if List.length params <> List.length all_args then
+                Some ((params, body, _) as alias) ->
+                  if List.length params < List.length all_args then
                     failwith ("Type alias " ^ name ^ " expects " ^ 
                               string_of_int (List.length params) ^ " arguments, got " ^
                               string_of_int (List.length all_args))
+                  else if List.length all_args < List.length params then
+                    alias_name ctx alias (List.map (typ_of_ast ctx) all_args)
                   else
                     (* Substitute parameters with arguments in the alias body *)
                     let param_names = List.map fst params in
@@ -370,6 +384,16 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
       let ctx' = add_type_var ctx x x_id in
       MT.Forall (x_id, k, typ_of_ast ctx' t)
 
+(* An alias of the group without all its arguments: the type of higher kind
+  that it is as a manifest type *)
+and alias_name (ctx: conv_ctx) ((params, body, path): type_args * ast_typ * Path.t)
+    (args: MT.typ list) : MT.typ =
+  let (params, inner) = type_params_of_ast ctx params in
+  let def = { Melcore.Module_lang.Lang.params; body = typ_of_ast inner body } in
+  match Typing.renamed def with
+    Some target -> MT.Sgn (target, args)
+  | None -> MT.Sgn (path, args)
+
 (* ===== SIGNATURE BUILDING ===== *)
 
 (* Build all type signatures at once, handling mutual recursion properly.
@@ -387,7 +411,7 @@ let collect_type_symbols (ctx: conv_ctx) (tdefs: ast_type_def list) : conv_ctx =
   let ctx = List.fold_left (fun ctx tdef ->
     match tdef with
       AST_TyAlias (name, params, ty) ->
-        add_type_alias ctx name params ty
+        add_type_alias ctx name params ty (Path.of_string name)
     | AST_TyData dec ->
         let path = Path.of_string dec.name in
         (* Create placeholder with empty params - will be replaced in build_signatures *)
@@ -960,18 +984,6 @@ let collect_term_symbols (ctx: conv_ctx) (names: string list) : conv_ctx =
     add_term_symbol ctx name (Path.of_string name)
   ) ctx names
 
-(* Type parameters as binders, and the context with them in scope *)
-let type_params_of_ast (ctx: conv_ctx) (params: type_args)
-    : (Ident.t * MT.typ) list * conv_ctx =
-  let params, ctx =
-    List.fold_left (fun (acc, ctx) (x, k_opt) ->
-      let k = match k_opt with Some k -> kind_of_ast_ctx ctx k | None -> default_kind in
-      let x_id = Ident.mk x in
-      ((x_id, k) :: acc, add_type_var ctx x x_id)
-    ) ([], ctx) params
-  in
-  (List.rev params, ctx)
-
 (* What a definition declares, and the context with its parameters in scope *)
 let interface_of_ast (ctx: conv_ctx) (spec: ast_val_spec)
     : Trm.def_sig * conv_ctx =
@@ -1049,18 +1061,33 @@ let type_decls (ctx: conv_ctx) (tdefs: ast_type_def list)
           { Mod.kind = Abstract { params = sgn.param_kinds; usage }
           ; manifest = None })
   ) tdefs in
-  (* The usage of an alias depends on the types that it mentions *)
+  (* The usage of an alias depends on the types that it mentions. An alias
+    of the group that it names without all its arguments is declared first:
+    none mentions itself. *)
   let env = Env.add_signature
     (List.map (fun (id, decl) -> Mod.Type_sig (id, decl)) declared) ctx.env in
+  let rec declare (env, aliases) name =
+    match lookup_type_alias ctx name with
+      Some (params, body, path) when not (List.mem_assoc name aliases) ->
+        let (env, aliases) = List.fold_left declare (env, aliases)
+          (free_names (List.map fst params) body) in
+        let (params, ctx) = type_params_of_ast ctx params in
+        let def = { Melcore.Module_lang.Lang.params; body = typ_of_ast ctx body } in
+        let decl =
+          { Mod.kind = Typing.deftype_kind env def; manifest = Some def } in
+        (Env.add_signature [Mod.Type_sig (binder path, decl)] env,
+         (name, (binder path, decl)) :: aliases)
+    | _ -> (env, aliases)
+  in
+  let (_, aliases) = List.fold_left (fun acc tdef ->
+    match tdef with
+      AST_TyAlias (name, _, _) -> declare acc name
+    | _ -> acc) (env, []) tdefs in
   let rec go declared tdefs =
     match tdefs, declared with
       [], _ -> []
-    | AST_TyAlias (name, params, body) :: rest, _ ->
-        let (params, ctx) = type_params_of_ast ctx params in
-        let def = { Melcore.Module_lang.Lang.params; body = typ_of_ast ctx body } in
-        (Ident.mk name,
-         { Mod.kind = Typing.deftype_kind env def; manifest = Some def })
-        :: go declared rest
+    | AST_TyAlias (name, _, _) :: rest, _ ->
+        List.assoc name aliases :: go declared rest
     | _ :: rest, decl :: declared -> decl :: go declared rest
     | _ :: _, [] -> failwith "A type of the group has no declaration"
   in

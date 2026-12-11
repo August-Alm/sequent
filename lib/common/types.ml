@@ -115,14 +115,6 @@ module TypeSystem(Base: BASE) = struct
 
   let as_typ = fun pol -> Base pol
 
-  (* A type at more arguments: a declared type takes them itself *)
-  let app (head: typ) (args: typ list) : typ =
-    match head, args with
-      _, [] -> head
-    | Sgn (name, first), _ -> Sgn (name, first @ args)
-    | TApp (h, first), _ -> TApp (h, first @ args)
-    | _ -> TApp (head, args)
-
   (* The bound of a type variable of this kind: the usage where the kind ends *)
   let rec kind_usage (k: typ) : use =
     match k with
@@ -147,7 +139,7 @@ module TypeSystem(Base: BASE) = struct
 
   type chiral_typ = typ Base.chiral
 
-  (* The types directly inside a type, and the type with f applied to them *)
+  (* The types directly inside a type *)
   let parts (t: typ) : typ list =
     match t with
       Base _ | Ext _ | TVar _ | TMeta _ -> []
@@ -155,17 +147,6 @@ module TypeSystem(Base: BASE) = struct
     | Arrow (t1, t2) | Forall (_, t1, t2) -> [t1; t2]
     | Sgn (_, args) | PromotedCtor (_, _, args) | PromotedFun (_, args) -> args
     | Dest t' -> [t']
-
-  let map_parts (f: typ -> typ) (t: typ) : typ =
-    match t with
-      Base _ | Ext _ | TVar _ | TMeta _ -> t
-    | TApp (head, args) -> app (f head) (List.map f args)
-    | Arrow (t1, t2) -> Arrow (f t1, f t2)
-    | Forall (x, k, body) -> Forall (x, f k, f body)
-    | Sgn (name, args) -> Sgn (name, List.map f args)
-    | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map f args)
-    | PromotedFun (g, args) -> PromotedFun (g, List.map f args)
-    | Dest t' -> Dest (f t')
 
   let strip_chirality = Base.strip_chirality
 
@@ -336,27 +317,6 @@ module TypeSystem(Base: BASE) = struct
     ; xtors = List.map (subst_paths_xtor sub) d.xtors
     }
 
-  let rec apply_subst sbs t =
-    match t with
-      TMeta v ->
-        (match Ident.find_opt v sbs with
-          Some t' -> apply_subst sbs t'
-        | None -> t)
-    | TVar v ->
-        (* Also resolve TVars if mapped (for pattern-bound type vars) *)
-        (match Ident.find_opt v sbs with
-          Some t' -> apply_subst sbs t'
-        | None -> t)
-    | TApp (head, args) ->
-        app (apply_subst sbs head) (List.map (apply_subst sbs) args)
-    | Arrow (t1, t2) -> Arrow (apply_subst sbs t1, apply_subst sbs t2)
-    | Sgn (name, args) -> Sgn (name, List.map (apply_subst sbs) args)
-    | PromotedCtor (data_name, ctor_name, args) ->
-        PromotedCtor (data_name, ctor_name, List.map (apply_subst sbs) args)
-    | PromotedFun (f, args) -> PromotedFun (f, List.map (apply_subst sbs) args)
-    | Dest t' -> Dest (apply_subst sbs t')
-    | _ -> t
-
   (* With ~calls:false, an occurrence in an argument of a call does not count *)
   let rec occurs ?(calls=true) v t =
     let occurs = occurs ~calls in
@@ -371,6 +331,12 @@ module TypeSystem(Base: BASE) = struct
     | PromotedFun (_, args) -> calls && List.exists (occurs v) args
     | Dest t' -> occurs v t'
     | _ -> false
+
+  (* The manifest types with parameters, by name: parameters and body. The
+    name of one without all its arguments is a type of higher kind. As for
+    Promoted, the table is global: substitution has no context. *)
+  let type_functions : ((Ident.t * typ) list * typ) Path.tbl ref =
+    ref Path.emptytbl
 
   let rec apply_fresh_subst sbs t =
     match t with
@@ -400,6 +366,55 @@ module TypeSystem(Base: BASE) = struct
           Forall (x, apply_fresh_subst sbs k, apply_fresh_subst sbs body)
     | Dest t' -> Dest (apply_fresh_subst sbs t')
     | _ -> t
+
+  (* A type at more arguments. A declared type takes them itself, and a
+    manifest type that then has all its arguments is its body at them. *)
+  and app (head: typ) (args: typ list) : typ =
+    match head, args with
+      _, [] -> head
+    | Sgn (name, first), _ ->
+        let all = first @ args in
+        (match Path.find_opt name !type_functions with
+          Some (params, body) when List.length params = List.length all ->
+            let sbs = List.fold_left2 (fun sbs (x, _) arg ->
+              Ident.add x arg sbs) Ident.emptytbl params all in
+            apply_fresh_subst sbs body
+        | _ -> Sgn (name, all))
+    | TApp (h, first), _ -> TApp (h, first @ args)
+    | _ -> TApp (head, args)
+
+  let rec apply_subst sbs t =
+    match t with
+      TMeta v ->
+        (match Ident.find_opt v sbs with
+          Some t' -> apply_subst sbs t'
+        | None -> t)
+    | TVar v ->
+        (* Also resolve TVars if mapped (for pattern-bound type vars) *)
+        (match Ident.find_opt v sbs with
+          Some t' -> apply_subst sbs t'
+        | None -> t)
+    | TApp (head, args) ->
+        app (apply_subst sbs head) (List.map (apply_subst sbs) args)
+    | Arrow (t1, t2) -> Arrow (apply_subst sbs t1, apply_subst sbs t2)
+    | Sgn (name, args) -> Sgn (name, List.map (apply_subst sbs) args)
+    | PromotedCtor (data_name, ctor_name, args) ->
+        PromotedCtor (data_name, ctor_name, List.map (apply_subst sbs) args)
+    | PromotedFun (f, args) -> PromotedFun (f, List.map (apply_subst sbs) args)
+    | Dest t' -> Dest (apply_subst sbs t')
+    | _ -> t
+
+  (* The type with f applied to the types directly inside it *)
+  let map_parts (f: typ -> typ) (t: typ) : typ =
+    match t with
+      Base _ | Ext _ | TVar _ | TMeta _ -> t
+    | TApp (head, args) -> app (f head) (List.map f args)
+    | Arrow (t1, t2) -> Arrow (f t1, f t2)
+    | Forall (x, k, body) -> Forall (x, f k, f body)
+    | Sgn (name, args) -> Sgn (name, List.map f args)
+    | PromotedCtor (d, c, args) -> PromotedCtor (d, c, List.map f args)
+    | PromotedFun (g, args) -> PromotedFun (g, List.map f args)
+    | Dest t' -> Dest (f t')
 
   let rec of_kind (Promoted.Kind (name, args)) : typ =
     Sgn (name, List.map of_kind args)

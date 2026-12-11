@@ -501,13 +501,23 @@ let rec infer_typ (ctx: context) (subs: subst) (tm: term)
   match tm with
     Var x -> let* ct = lookup_var ctx x in Ok (ct, subs)
   | Lit _ -> Ok (Prd (Ext Int), subs)
-  | Ctor (dec, xtor_name, _ty_args, term_args) ->
+  | Ctor (dec, xtor_name, ty_args, term_args) ->
       (* dec is already instantiated - just find the xtor and use its types directly *)
       (match find_xtor dec xtor_name with
         None -> Error (UnboundXtor (dec.name, xtor_name))
       | Some xtor ->
-          (* Freshen existentials for this usage *)
-          let inst_args, inst_main = freshen_xtor_existentials xtor in
+          (* With type arguments for all the parameters of the declared
+            constructor, its types at them: what it hides may be a type that
+            unification does not find. Else what it hides is found. *)
+          let declared = Option.bind (Path.find_opt dec.name ctx.types.decs)
+            (fun declared -> find_xtor declared xtor_name) in
+          let inst_args, inst_main = match declared with
+              Some x when ty_args <> [] && List.length ty_args
+                  = List.length (x.quantified @ x.existentials) ->
+                let params = x.quantified @ x.existentials in
+                (List.map (instantiate_chiral params ty_args) x.argument_types,
+                 instantiate_typ params ty_args x.main)
+            | _ -> freshen_xtor_existentials xtor in
           (* Check term arguments *)
           let* subs' = check_xtor_args ctx xtor_name inst_args term_args
             (fun c tm -> infer_typ c subs tm) subs in
