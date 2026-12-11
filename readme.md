@@ -146,7 +146,7 @@ let pass{lin a}(x: a): a = x
 
 let admit(p: permit)(t: ticket): int = redeem(pass(t))
 
-let main: int = admit(granted)(issue(42))
+let main(): int = admit(granted)(issue(42))
 ```
 
 The type checker rejects `redeem(t) + redeem(t)` (used more than once), a function that ignores its ticket (never used), a function that returns its permit (erased variable used), and `pass(t)` if `a` is declared without `lin`.
@@ -212,7 +212,7 @@ let put_into(d: dest(int)): state(int)(unit) =
     return! fill(d)(z)
   }
 
-let main: int =
+let main(): int =
   let init = alloc{int}() in
   let r =
     update init with
@@ -261,9 +261,13 @@ let twice(p: (module RUNNER))(e: int): int =
   })(e)
 
 let choose(n: int): (module RUNNER) =
-  if(n == 0) then (module Reader: RUNNER) else (module Identity: RUNNER)
+  if(n == 0) then
+    (module Reader: RUNNER)
+  else
+    (module Identity: RUNNER)
 
-let main: int = twice(choose(0))(21) + twice(choose(1))(0)
+let main(): int =
+  twice(choose(0))(21) + twice(choose(1))(0)
 ```
 
 Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back in a pair with its length, and `Io.print` ends it. With `&greeting` as the argument, the `let` takes that pair apart: it stands for `let (n, greeting) = Str.length(greeting) in`. This is `examples/hello.mc`:
@@ -273,7 +277,7 @@ open Stdlib
 
 --- Prints a greeting. The result of main, which the program prints at its
 --- end, is the number of bytes of the greeting.
-let main: int =
+let main(): int =
   let greeting = "Hello, world!\n" in
   let n = Str.length(&greeting) in
   let _ = Io.print(greeting) in
@@ -337,7 +341,7 @@ end
 --- myprogram.mc
 open Library
 
-let main: int = twice(21)
+let main(): int = twice(21)
 ```
 
 Every file is type-checked, but only the definitions that `main` reaches are compiled, so an unused part of a library costs nothing in the executable.
@@ -352,7 +356,7 @@ $ dune exec bin/compile.exe -- --link mc/stdlib.mc myprogram.mc build/myprogram
 --- myprogram.mc
 open Stdlib
 
-let main: int = Nat.to_int(Nat.add(Nat.of_int(40))(Nat.of_int(2)))
+let main(): int = Nat.to_int(Nat.add(Nat.of_int(40))(Nat.of_int(2)))
 ```
 
 ### Run Tests
