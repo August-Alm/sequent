@@ -177,8 +177,10 @@ module Typing = struct
     type_functions := functions normal !manifests;
     make_tc_context ~abstract decs (Path.of_list sigs)
 
-  (* The usage of the values of a type *)
-  let usage_in (env: Env.t) (t: typ) : use =
+  (* The usage of the values of a type. A type variable is unrestricted
+    unless it is bound with a kind that says otherwise. *)
+  let usage_in ?(bounds: (Ident.t * typ) list = []) (env: Env.t) (t: typ)
+      : use =
     let decs = Env.fold (fun path binding decs ->
       match binding with
         Env.Type { kind = Declared dec; manifest = None } ->
@@ -188,7 +190,15 @@ module Typing = struct
           Path.add path (abstract_dec path params usage) decs
       | _ -> decs
     ) env empty_context.decs in
-    typ_usage decs (fun _ -> Unr) (expand (manifest_in env) t)
+    let bound v =
+      match List.find_opt (fun (x, _) -> Ident.equal x v) bounds with
+        Some (_, k) -> kind_usage k
+      | None -> Unr in
+    typ_usage decs bound (expand (manifest_in env) t)
+
+  (* The type of a value where it is mentioned *)
+  let mention (env: Env.t) (s: def_sig) : typ =
+    reference_type (usage_in ~bounds:s.type_params env) s
 
   (* What a manifest type is known by where its definition is hidden *)
   let deftype_kind (env: Env.t) (def: def_type) : kind =

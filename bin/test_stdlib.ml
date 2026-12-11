@@ -1578,11 +1578,64 @@ let main: int = use(std(()))
 open Stdlib
 
 data arrays: type where
-  { pack: {t: type -> type} ({a} int -> a -> t(a)) -> ({a} t(a) -> unit) -> arrays }
+  { pack: {t: type -> type} ({a} int -> a -> t(a)) -> ({a} t(a) -> unit) -> arrays
+  }
 
 let main: int =
   match pack{Array.t}(Array.make)(Array.free) with
-  { pack{t}(make)(free) => 0 }
+  { pack{t}(make)(free) => 0
+  }
+    |};
+
+  (* Test 68: Modules of the library as values, at signatures of the
+    program: the arrays, and the dictionaries that a functor gives *)
+  run_test ~libs
+    ~name: "Modules of the library as values"
+    ~expected: 49
+    {|
+open Stdlib
+
+module IntDict = Dict(Int)
+
+signature ARRAYS = sig
+  type lin t: type -> type
+  let make{a}(n: int)(init: a): t(a)
+  let get{a}(arr: t(a))(i: int): Tuple.tuple(a)(t(a))
+  let free{a}(arr: t(a)): unit
+end
+
+signature TABLE = sig
+  type lin t: type -> type
+  let make{a}(): t(a)
+  let add{a}(d: t(a))(k: int)(v: a): t(a)
+  let find{a}(d: t(a))(k: int): Tuple.tuple(Option.option(a))(t(a))
+  let free{a}(d: t(a)): unit
+end
+
+let first(p: (module ARRAYS)): int =
+  let module A = (val p: ARRAYS) in
+  let arr = A.make{int}(3)(7) in
+  let (x, arr) = A.get{int}(arr)(1) in
+  let _ = A.free{int}(arr) in
+  x
+
+let or_zero(o: option(int)): int =
+  match o with
+  { Option.none => 0
+  ; Option.some(x) => x
+  }
+
+let lookup(p: (module TABLE)): int =
+  let module T = (val p: TABLE) in
+  let d = T.make{int}() in
+  let d = T.add{int}(d)(3)(40) in
+  let d = T.add{int}(d)(4)(2) in
+  let (x, d) = T.find{int}(d)(3) in
+  let (y, d) = T.find{int}(d)(4) in
+  let _ = T.free{int}(d) in
+  or_zero(x) + or_zero(y)
+
+let main: int = first((module Array: ARRAYS)) + lookup((module IntDict: TABLE))
     |};
 
   print_summary ()

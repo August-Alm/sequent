@@ -493,6 +493,19 @@ let sig_of_def (def: term_def) : def_sig =
   ; return_type = def.return_type
   }
 
+(* The type of a definition where it is mentioned: ∀a1..an. t1 -> ... -> tm
+  -> ret. Applied to some arguments, the definition holds them: that
+  function is one-shot (-o) if one of them is linear, as usage says. *)
+let reference_type (usage: typ -> use) (def: def_sig) : typ =
+  let rec arrows holds_linear = function
+      [] -> def.return_type
+    | (_, arg_ty) :: rest ->
+        arrow_sgn (if holds_linear then Lin else Unr) arg_ty
+          (arrows (holds_linear || usage arg_ty = Lin) rest)
+  in
+  List.fold_right (fun (v, k) acc -> Forall (v, k, acc)) def.type_params
+    (arrows false def.term_params)
+
 (* A term with var applied to its variables, where they are bound and where
   they are used, path to the names it mentions (definitions, types and
   xtors) and ty to its types *)
@@ -1136,23 +1149,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
 
   | Sym p ->
       let* (def: def_sig) = lookup_def ctx p in
-      (* Build polymorphic type: ∀a1..an. t1 -> ... -> tm -> ret. Applied to
-        some arguments, the definition holds them: that function is one-shot
-        (-o) if one of them is linear, as its own type parameters say. *)
+      (* Linear is what its own type parameters say *)
       let def_ctx = extend_tyvars ctx def.type_params in
-      let rec arrows holds_linear = function
-          [] -> def.return_type
-        | (_, arg_ty) :: rest ->
-            let linear = usage_of def_ctx sbs arg_ty = Lin in
-            arrow_sgn (if holds_linear then Lin else Unr) arg_ty
-              (arrows (holds_linear || linear) rest)
-      in
-      let base_ty = arrows false def.term_params in
-      let ty =
-        List.fold_right (fun (v, k) acc ->
-          Forall (v, k, acc)
-        ) def.type_params base_ty
-      in
+      let ty = reference_type (usage_of def_ctx sbs) def in
       Ok (TypedSym (p, ty), ty, sbs)
 
   | App _ ->

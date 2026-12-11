@@ -21,15 +21,17 @@ module FTm = Focused.Terms
 
 module Prim = Common.Types.Prim
 
-(** Context for transformation - holds type declarations and kinding context *)
+(** Context for transformation - holds type declarations and kinding context,
+    and what monomorphization made of the types of a declaration *)
 type focus_ctx = 
   { decs: CTy.dec Path.tbl
   ; ty_ctx: CTy.context
+  ; translate: CTy.typ -> CTy.typ
   }
 
-let make_focus_ctx (decs: CTy.dec Path.tbl) : focus_ctx =
+let make_focus_ctx ?(translate = Fun.id) (decs: CTy.dec Path.tbl) : focus_ctx =
   let ty_ctx = List.fold_left (fun ctx (_path, dec) -> CTy.add_dec ctx dec) CTy.empty_context (Path.to_list decs) in
-  { decs; ty_ctx }
+  { decs; ty_ctx; translate }
 
 (* ========================================================================= *)
 (* Substitution                                                              *)
@@ -151,7 +153,9 @@ let polarity_of (ctx: focus_ctx) (t: CTy.typ) : CB.polarity option =
 let is_negative (ctx: focus_ctx) (t: CTy.typ) : bool =
   polarity_of ctx t = Some CB.Neg
 
-let get_dec_from_type (decs: CTy.dec Path.tbl) (ty: CTy.typ) : CTy.dec option =
+(* The declaration of a type at its arguments. The terms carry theirs as
+  monomorphization left them; this one has its fields translated here. *)
+let get_dec_from_type (ctx: focus_ctx) (ty: CTy.typ) : CTy.dec option =
   match ty with
     CTy.Sgn (s, type_args) ->
       let base_dec = 
@@ -159,9 +163,14 @@ let get_dec_from_type (decs: CTy.dec Path.tbl) (ty: CTy.typ) : CTy.dec option =
         else if Path.equal s Prim.lolli_sym then Some CTy.lolli_dec
         else if Path.equal s Prim.raise_sym then Some CTy.raise_dec
         else if Path.equal s Prim.lower_sym then Some CTy.lower_dec
-        else Path.find_opt s decs
+        else Path.find_opt s ctx.decs
       in
-      Option.map (fun d -> CTy.instantiate_dec d type_args) base_dec
+      Option.map (fun d ->
+        let dec = CTy.instantiate_dec d type_args in
+        { dec with xtors = List.map (fun (x: CTy.xtor) ->
+            { x with argument_types =
+                List.map (CTy.chiral_map ctx.translate) x.argument_types }
+          ) dec.xtors }) base_dec
   | _ -> None
 
 (* ========================================================================= *)
@@ -420,7 +429,7 @@ module Transform = struct
         (* MuLhsPos: producer (data type focus)
           For data types: LetMatch (eta-branches with k) (transformCommand s)
           For primitives: inline k at the cut point *)
-        (match get_dec_from_type ctx.decs ty with
+        (match get_dec_from_type ctx ty with
           Some dec ->
             let branches = List.map (fun (xtor: CTy.xtor) ->
               let ps = fresh_params xtor.argument_types in
@@ -468,7 +477,7 @@ module Transform = struct
         (* MuRhsNeg (consumer, codata type focus) 
           For codata: LetComatch (eta-branches with k) (transformCommand s)
           For primitives: inline k at the cut point *)
-        (match get_dec_from_type ctx.decs ty with
+        (match get_dec_from_type ctx ty with
           Some dec ->
             let branches = List.map (fun (xtor: CTy.xtor) ->
               let ps = fresh_params xtor.argument_types in
@@ -670,7 +679,7 @@ module Transform = struct
 
     (* CutPos (Variable x) (Variable y) - eta expand *)
     | CTm.Cut (CTy.Sgn _ as ty, CTm.Var x, CTm.Var y) ->
-        (match get_dec_from_type ctx.decs ty with
+        (match get_dec_from_type ctx ty with
           Some dec when dec.data_sort = Data ->
             (* Positive: CutMatch x [branches: CutCtor n freshNames y] *)
             Target.CutMatch (dec, Sub.apply h x,
@@ -738,7 +747,7 @@ module Transform = struct
       For data (positive): LetMatch with branches containing r, continuation is s
       For codata (negative): LetComatch with branches containing s, continuation is r *)
     | CTm.Cut (ty, CTm.MuPrd (_, x, s), CTm.MuCns (_, a, r)) ->
-        (match get_dec_from_type ctx.decs ty with
+        (match get_dec_from_type ctx ty with
           Some dec when dec.data_sort = Data ->
             (* Positive: LetMatch (branches: LetCtor ps z (transform r [a->z])) (transform s [x->fresh]) *)
             let x' = Ident.fresh () in
@@ -899,8 +908,9 @@ module Transform = struct
               Target.CutInstantiate (a', k_ty, body_ty, lhs_v),
               rhs_v)))
 
-  let transform (decs: CTy.dec Path.tbl) (cmd: CTm.command) : Target.command =
-    let ctx = make_focus_ctx decs in
+  let transform ?translate (decs: CTy.dec Path.tbl) (cmd: CTm.command)
+      : Target.command =
+    let ctx = make_focus_ctx ?translate decs in
     transform_command ctx cmd Sub.empty
 end
 
@@ -1042,9 +1052,10 @@ module Collapse = struct
     | Target.Ret (ty, x) -> FTm.Ret (focus_type ty, x)
     | Target.End -> FTm.End
 
-  let focus_command (decs: CTy.dec Path.tbl) (cmd: CTm.command) : FTm.command =
+  let focus_command ?translate (decs: CTy.dec Path.tbl) (cmd: CTm.command)
+      : FTm.command =
     let ctx = make_focus_ctx decs in
-    collapse_command ctx false (Transform.transform decs cmd)
+    collapse_command ctx false (Transform.transform ?translate decs cmd)
 end
 
 (* ========================================================================= *)
@@ -1053,11 +1064,12 @@ end
 
 let focus_command = Collapse.focus_command
 
-let focus_def (decs: CTy.dec Path.tbl) (def: CTm.definition) : FTm.definition =
+let focus_def ?translate (decs: CTy.dec Path.tbl) (def: CTm.definition)
+    : FTm.definition =
   let ctx = make_focus_ctx decs in
   { path = def.path
   ; term_params = List.map (fun (a, k_ty) -> (a, collapse_chiral ctx k_ty)) def.term_params
-  ; body = focus_command decs def.body
+  ; body = focus_command ?translate decs def.body
   }
 
 let focus_decs (decs: CTy.dec Path.tbl) : FTy.dec Path.tbl =

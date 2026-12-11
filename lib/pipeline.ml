@@ -187,11 +187,13 @@ module CoreStage = struct
         ) types_ctx.decs mono_defs.new_declarations
       in
       let focused_decs = Focus.focus_decs decs_with_new in
-      let focused_main = Focus.focus_def decs_with_new mono_defs.main in
+      let translate = mono_defs.translate in
+      let focused_main =
+        Focus.focus_def ~translate decs_with_new mono_defs.main in
       let closed_main = FReturn.close_main focused_main in
       let focused_defs =
         List.fold_left (fun acc (def: CTerms.definition) ->
-          let focused_def = Focus.focus_def decs_with_new def in
+          let focused_def = Focus.focus_def ~translate decs_with_new def in
           Path.add focused_def.path focused_def acc
         ) Path.emptytbl mono_defs.definitions in
       Ok (focused_decs, closed_main, focused_defs)

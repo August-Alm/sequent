@@ -227,4 +227,5 @@ let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
         ; definitions = transformed_defs
         ; new_declarations = all_new_decs
         ; mono_infos
+        ; translate = Mono_transform.translate_known !(ctx.for_decs)
         }

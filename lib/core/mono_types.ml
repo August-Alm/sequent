@@ -49,6 +49,7 @@ type mono_result =
   ; definitions: Terms.definition list
   ; new_declarations: dec list
   ; mono_infos: mono_info Path.tbl      (* keyed by original definition path *)
+  ; translate: typ -> typ               (* each ∀ type as its For-codata *)
   }
 
 (* ========================================================================= *)

@@ -117,6 +117,29 @@ and translate_typ (ctx: transform_ctx) (ty: typ): typ =
     Forall (a, k, body) -> Sgn ((for_dec ctx a k body).name, [])
   | _ -> map_parts (translate_typ ctx) ty
 
+(** As translate_typ with the For-codata that there are, for a type that
+    may mention some already: Focus instantiates declarations itself. A ∀
+    type that no term has stays. *)
+let translate_known (for_decs: (Mono_spec.ground_arg * dec) list)
+    : typ -> typ =
+  let original (name: Path.t) = List.find_map (fun (key, (dec: dec)) ->
+    if Path.equal dec.name name then Some (ground_arg_to_typ key) else None
+  ) for_decs in
+  let rec plain ty =
+    match ty with
+      Sgn (name, []) -> Option.value (original name) ~default:ty
+    | _ -> map_parts plain ty in
+  let rec go ty =
+    match ty with
+      Forall _ ->
+        (* An unknown is of a data kind: such a type is not looked up *)
+        (match List.assoc_opt (typ_to_ground_arg (plain ty)) for_decs with
+          Some dec -> Sgn (dec.name, [])
+        | None -> ty
+        | exception Failure _ -> ty)
+    | _ -> map_parts go ty in
+  go
+
 (* ========================================================================= *)
 (* Hidden Type Parameters                                                    *)
 (* ========================================================================= *)

@@ -77,6 +77,13 @@
           }
         },
         {
+          "match": "(?<![.\\w'(])(val)\\s+([a-z_][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.other.melcore" },
+            "2": { "name": "entity.name.function.melcore" }
+          }
+        },
+        {
           "match": "(?<![.\\w'])(data|code|type)\\s+(?:(lin|unr|era)\\s+)?(?!(?:where|end|let|in)(?![\\w']))([a-z_][A-Za-z0-9_']*)",
           "captures": {
             "1": { "name": "storage.type.melcore" },
@@ -110,7 +117,7 @@
         },
         {
           "name": "storage.type.melcore",
-          "match": "(?<![.\\w'])(?:data|code|type|module|signature|functor|struct|sig)(?![\\w'])"
+          "match": "(?<![.\\w'])(?:data|code|type|module|signature|functor|struct|sig|val)(?![\\w'])"
         },
         {
           "name": "storage.modifier.melcore",

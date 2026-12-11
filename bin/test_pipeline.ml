@@ -4586,7 +4586,7 @@ code monad: (type -> type) -> type where
   ; bind: {m: type -> type}{a}{b} monad(m) -> m(a) -> (a -> m(b)) -> m(b)
   }
 
-let reader_monad(u: unit): monad(R.reader) =
+let reader_monad: monad(R.reader) =
   new
   { return{m}{a}(x) => fun(e: int) => x
   ; bind{m}{a}{b}(r)(f) => fun(e: int) => f(r(e))(e)
@@ -4597,9 +4597,9 @@ let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
     bind{m}{int}{int}(d)(my)(fun(y: int) =>
       return{m}{int}(d)(x + y)))
 
-let ask(u: unit): R.reader(int) = fun(e: int) => e
+let ask(): R.reader(int) = fun(e: int) => e
 
-let main: int = add{R.reader}(reader_monad(()))(ask(()))(ask(()))(21)
+let main: int = add{R.reader}(reader_monad)(ask())(ask())(21)
     |};
 
   (* Test 187: With some of its arguments it is a type of higher kind too.
@@ -4640,7 +4640,7 @@ data box: type where
   { pack: {t: type -> type} ({c} c -> t(c)) -> ({c} t(c) -> c) -> box
   }
 
-let mk(u: unit): box =
+let mk(): box =
   pack{P.const}
     (fun{c}(x: c) => fun{b}(y: b) => x)
     (fun{c}(f: P.const(c)) => f{unit}(()))
@@ -4650,7 +4650,7 @@ let use(b: box): int =
   { pack{t}(put)(get) => get{int}(put{int}(9))
   }
 
-let main: int = use(mk(()))
+let main: int = use(mk())
     |};
 
   (* Test 189: A parameter of higher kind takes a data type or a manifest
@@ -4832,14 +4832,14 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type t
-  let make(u: unit): t
+  let make(): t
 end = struct
   type t = tagged(L.held)
-  let make(u: unit): t = tag{L.held}(5)
+  let make(): t = tag{L.held}(5)
 end
 
 let main: int =
-  let x = M.make(()) in
+  let x = M.make() in
   0
     |};
 
@@ -4902,11 +4902,11 @@ data store: type where
   { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store
   }
 
-let boxes(u: unit): store =
+let boxes(): store =
   pack{id}(fun{a}(x: a) => x)(fun{a}(x: a) => x)
 
 let main: int =
-  match boxes(()) with
+  match boxes() with
   { pack{t}(put)(get) => get{int}(put{int}(7))
   }
     |};
@@ -4928,7 +4928,7 @@ let konst{c}(x: c): P.const(c) = fun{b}(y: b) => x
 
 let main: int =
   let f: P.const(int) = lift{P.const}(3)(konst)(9) in
-  f{unit}(())
+  f{unit}()
     |};
 
   (* Test 199: and so does its argument. The type at it is a type argument
@@ -5005,9 +5005,9 @@ let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
     bind{m}{int}{int}(d)(my)(fun(y: int) =>
       return{m}{int}(d)(x + y)))
 
-let ask(u: unit): reader(int) = fun(e: int) => e
+let ask(): reader(int) = fun(e: int) => e
 
-let main: int = add{reader}(reader_monad(()))(ask(()))(ask(()))(21)
+let main: int = add{reader}(reader_monad(()))(ask())(ask())(21)
     |};
 
   (* Test 202: The aliases of a group at some of their arguments, at each
@@ -5098,7 +5098,7 @@ data stack: type where
   }
 
 module Counted: sig
-  let stack(u: unit): stack
+  let stack(): stack
 end = struct
   type t(a: type) = tuple(list(a))(int)
   let empty{a}(u: unit): t(a) = mk_tuple{list(a)}{int}(nil{a})(0)
@@ -5108,7 +5108,7 @@ end = struct
     }
   let size{a}(s: t(a)): int =
     match s with { mk_tuple{_}{_}(xs)(n) => n }
-  let stack(u: unit): stack = pack{t}(empty)(push)(size)
+  let stack(): stack = pack{t}(empty)(push)(size)
 end
 
 let use(s: stack): int =
@@ -5132,16 +5132,16 @@ data tagged: (type -> type) -> type where
 
 signature S = sig
   type t(a: type) = int
-  let get(u: unit): tagged(t)
+  let get(): tagged(t)
 end
 
 module M: S = struct
   type t(a: type) = int
-  let get(u: unit): tagged(t) = tag{t}(5)
+  let get(): tagged(t) = tag{t}(5)
 end
 
 let main: int =
-  match M.get(()) with { tag{g}(n) => n }
+  match M.get() with { tag{g}(n) => n }
     |};
 
   (* Test 206: The usage of an alias follows from the aliases of the group
@@ -5165,16 +5165,16 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type lin t
-  let make(u: unit): t
+  let make(): t
   let close(x: t): int
 end = struct
   type t = tagged(held)
   type held(a: type) = tuple(cell)(a)
-  let make(u: unit): t = tag{held}(5)
+  let make(): t = tag{held}(5)
   let close(x: t): int = match x with { tag{g}(n) => n }
 end
 
-let main: int = M.close(M.make(()))
+let main: int = M.close(M.make())
     |};
 
   run_reject_test
@@ -5195,15 +5195,15 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type t
-  let make(u: unit): t
+  let make(): t
 end = struct
   type t = tagged(held)
   type held(a: type) = tuple(cell)(a)
-  let make(u: unit): t = tag{held}(5)
+  let make(): t = tag{held}(5)
 end
 
 let main: int =
-  let x = M.make(()) in
+  let x = M.make() in
   0
     |};
 
@@ -5225,15 +5225,15 @@ data tagged: (type -> type) -> type where
 
 module M: sig
   type t
-  let make(u: unit): t
+  let make(): t
 end = struct
   type held(a: type) = tuple(cell)(a)
   type t = tagged(held)
-  let make(u: unit): t = tag{held}(5)
+  let make(): t = tag{held}(5)
 end
 
 let main: int =
-  let x = M.make(()) in
+  let x = M.make() in
   0
     |};
 
@@ -5250,6 +5250,1206 @@ data tagged: (type -> type) -> type where
 type t(a: type) = tagged(t)
 
 let main: int = 0
+    |};
+
+  (* ===== Modules as values ===== *)
+
+  (* Test 210: (module M: S) is a value of the type (module S), and
+    let module X = (val t: S) in u opens such a value. Two sealed modules,
+    one chosen when the program runs *)
+  run_test
+    ~name: "Module as a value: chosen at run time, opened and used"
+    ~expected: 23
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let step(c: t): t
+  let read(c: t): int
+end
+
+module Ones: COUNTER = struct
+  type t = int
+  let init(): int = 0
+  let step(c: int): int = c + 1
+  let read(c: int): int = c
+end
+
+data pair: type where
+  { mk: int -> int -> pair
+  }
+
+module Tens: COUNTER = struct
+  type t = pair
+  let init(): pair = mk(0)(0)
+  let step(c: pair): pair = match c with { mk(a)(b) => mk(a + 10)(b + 1) }
+  let read(c: pair): int = match c with { mk(a)(b) => a }
+end
+
+let choose(n: int): (module COUNTER) =
+  if(n == 0) then (module Ones: COUNTER) else (module Tens: COUNTER)
+
+let run(c: (module COUNTER))(n: int): int =
+  let module C = (val c: COUNTER) in
+  let go: C.t = C.step(C.step(C.init())) in
+  if(n == 0) then C.read(C.step(go)) else C.read(go)
+
+let main: int = run(choose(0))(0) + run(choose(1))(1)
+    |};
+
+  (* Test 211: A functor packs a module of its body, whose type is that of
+    the parameter. One value has a type parameter. The modules of two
+    applications are in one list *)
+  run_test
+    ~name: "Module as a value: packed in a functor body"
+    ~expected: 34
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+signature BASE = sig
+  type t
+  let zero(): t
+  let next(x: t): t
+  let value(x: t): int
+end
+
+signature STEPPER = sig
+  type t
+  let start(): t
+  let twice(x: t): t
+  let pick{a}(x: t)(y: a)(z: a): a
+  let value(x: t): int
+end
+
+module Make = functor (B: BASE) => struct
+  module Body = struct
+    type t = B.t
+    let start(): B.t = B.zero()
+    let twice(x: B.t): B.t = B.next(B.next(x))
+    let pick{a}(x: B.t)(y: a)(z: a): a = if(B.value(x) == 0) then y else z
+    let value(x: B.t): int = B.value(x)
+  end
+  let stepper(): (module STEPPER) = (module Body: STEPPER)
+end
+
+module Ones: BASE = struct
+  type t = int
+  let zero(): int = 0
+  let next(x: int): int = x + 1
+  let value(x: int): int = x
+end
+
+module Fives: BASE = struct
+  type t = int
+  let zero(): int = 1
+  let next(x: int): int = x + 5
+  let value(x: int): int = x
+end
+
+module A = Make(Ones)
+module B = Make(Fives)
+
+let use(s: (module STEPPER)): int =
+  let module S = (val s: STEPPER) in
+  let x = S.start() in
+  S.pick{int}(x)(1)(5) + S.value(S.twice(x)) * (S.pick{int}(x)(0)(1) * 4 + 1) / 2
+
+let sum(xs: list((module STEPPER))): int =
+  match xs with
+  { nil{_} => 0
+  ; cons{_}(s)(rest) => use(s) + sum(rest)
+  }
+
+let main: int =
+  sum(cons{(module STEPPER)}(A.stepper())
+    (cons{(module STEPPER)}(B.stepper())(nil{(module STEPPER)})))
+    |};
+
+  (* Test 212: A value with parameters is passed as a function that calls
+    it, so -> and -o are those of the signature: add of Plain is int -> int
+    -> int, add of the signature t -> int -o t, since t is linear *)
+  run_test
+    ~name: "Module as a value: not sealed, at a signature with a linear type"
+    ~expected: 25
+    {|
+signature CELL = sig
+  type lin t
+  let make(n: int): t
+  let add(x: t)(n: int): t
+  let close(x: t)(n: int): int
+end
+
+module Plain = struct
+  type t = int
+  let make(n: int): int = n
+  let add(x: int)(n: int): int = x + n
+  let close(x: int)(n: int): int = x * n
+end
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+module Boxed = struct
+  type t = cell
+  let make(n: int): cell = c(n)
+  let add(x: cell)(n: int): cell = match x with { c(k) => c(k + n) }
+  let close(x: cell)(n: int): int = match x with { c(k) => k * n + 1 }
+end
+
+let run(p: (module CELL)): int =
+  let module C = (val p: CELL) in
+  let later = C.add(C.make(1)) in
+  C.close(later(5))(2)
+
+let main: int = run((module Plain: CELL)) + run((module Boxed: CELL))
+    |};
+
+  (* Test 213: S with type t = a is the signature at a type: the module is
+    a dictionary for that type. O.t is then that type, also outside the
+    term that opens O *)
+  run_test
+    ~name: "Module as a value: a signature at a type, as a dictionary"
+    ~expected: 12
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+signature ORDERED = sig
+  type t
+  let less(x: t)(y: t): bool
+end
+
+module IntOrder = struct
+  type t = int
+  let less(x: int)(y: int): bool = x < y
+end
+
+module Backwards = struct
+  type t = int
+  let less(x: int)(y: int): bool = y < x
+end
+
+data flag: type where
+  { off: flag
+  ; on: flag
+  }
+
+module FlagOrder = struct
+  type t = flag
+  let less(x: flag)(y: flag): bool =
+    match x with
+    { off => match y with { off => false; on => true }
+    ; on => false
+    }
+end
+
+let largest{a}(ord: (module ORDERED with type t = a))(x: a)(xs: list(a)): a =
+  let module O = (val ord: ORDERED with type t = a) in
+  match xs with
+  { nil{_} => x
+  ; cons{_}(y)(rest) =>
+      if(O.less(x)(y)) then largest{a}(ord)(y)(rest)
+      else largest{a}(ord)(x)(rest)
+  }
+
+let numbers(): list(int) = cons{int}(7)(cons{int}(1)(cons{int}(4)(nil{int})))
+
+let smaller{a}(ord: (module ORDERED with type t = a))(x: a)(y: a): a =
+  let z =
+    let module O = (val ord: ORDERED with type t = a) in
+    let least: O.t = if(O.less(x)(y)) then x else y in
+    least in
+  z
+
+let main: int =
+  largest{int}((module IntOrder: ORDERED with type t = int))(3)(numbers())
+  + largest{int}((module Backwards: ORDERED with type t = int))(3)(numbers())
+  + smaller{int}((module IntOrder: ORDERED with type t = int))(1)(2)
+  + (match largest{flag}((module FlagOrder: ORDERED with type t = flag))(off)
+       (cons{flag}(on)(nil{flag})) with
+     { off => 0; on => 3 })
+    |};
+
+  (* Test 214: A manifest type of the signature is what it stands for, in
+    the values and where the module is opened *)
+  run_test
+    ~name: "Module as a value: signature with manifest types"
+    ~expected: 7
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+signature BAG = sig
+  type t
+  type many = list(t)
+  type tagged(a: type) = tuple(t)(a)
+  let one(n: int): t
+  let all(n: int): many
+  let tag(x: t)(n: int): tagged(int)
+  let weigh(x: t): int
+end
+
+module Ints: BAG = struct
+  type t = int
+  type many = list(int)
+  type tagged(a: type) = tuple(int)(a)
+  let one(n: int): int = n
+  let all(n: int): list(int) = cons{int}(n)(cons{int}(n)(nil{int}))
+  let tag(x: int)(n: int): tuple(int)(int) = mk_tuple{int}{int}(x)(n)
+  let weigh(x: int): int = x
+end
+
+let count{a}(xs: list(a)): int =
+  match xs with { nil{_} => 0; cons{_}(x)(rest) => 1 + count{a}(rest) }
+
+let run(b: (module BAG)): int =
+  let module B = (val b: BAG) in
+  let xs: B.many = B.all(5) in
+  let p: B.tagged(int) = B.tag(B.one(1))(4) in
+  let ys: list(B.t) = cons{B.t}(B.one(0))(xs) in
+  count{B.t}(ys) + (match p with { mk_tuple{_}{_}(x)(n) => B.weigh(x) * 0 + n })
+
+let main: int = run((module Ints: BAG))
+    |};
+
+  (* Test 215: A linear abstract type of higher kind. The type of the
+    module is an alias behind a seal, or a data type *)
+  run_test
+    ~name: "Module as a value: linear abstract type of higher kind"
+    ~expected: 22
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+signature STACK = sig
+  type lin t: type -> type
+  let empty{a}(): t(a)
+  let push{a}(x: a)(s: t(a)): t(a)
+  let size{a}(s: t(a)): int
+end
+
+module Counted: STACK = struct
+  type t(a: type) = tuple(list(a))(int)
+  let empty{a}(): t(a) = mk_tuple{list(a)}{int}(nil{a})(0)
+  let push{a}(x: a)(s: t(a)): t(a) =
+    match s with
+    { mk_tuple{_}{_}(xs)(n) => mk_tuple{list(a)}{int}(cons{a}(x)(xs))(n + 1)
+    }
+  let size{a}(s: t(a)): int =
+    match s with { mk_tuple{_}{_}(xs)(n) => n }
+end
+
+module Plain = struct
+  data lin t: type -> type where
+    { st: {a} list(a) -> t(a)
+    }
+  let empty{a}(): t(a) = st{a}(nil{a})
+  let push{a}(x: a)(s: t(a)): t(a) =
+    match s with { st{_}(xs) => st{a}(cons{a}(x)(xs)) }
+  let count{a}(xs: list(a)): int =
+    match xs with { nil{_} => 0; cons{_}(x)(rest) => 10 + count{a}(rest) }
+  let size{a}(s: t(a)): int =
+    match s with { st{_}(xs) => count{a}(xs) }
+end
+
+let use(s: (module STACK)): int =
+  let module S = (val s: STACK) in
+  S.size{int}(S.push{int}(1)(S.push{int}(2)(S.empty{int}())))
+
+let main: int = use((module Counted: STACK)) + use((module Plain: STACK))
+    |};
+
+  (* Test 216: A module that is opened from a value is packed again, at a
+    signature with fewer values. A second module of the same name is
+    opened inside *)
+  run_test
+    ~name: "Module as a value: packed again, and a name opened twice"
+    ~expected: 6
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let step(c: t): t
+  let read(c: t): int
+end
+
+signature READER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module Twos: COUNTER = struct
+  type t = int
+  let init(): int = 2
+  let step(c: int): int = c + 2
+  let read(c: int): int = c
+end
+
+let reader(c: (module COUNTER)): (module READER) =
+  let module C = (val c: COUNTER) in
+  (module C: READER)
+
+let main: int =
+  let c = (module Twos: COUNTER) in
+  let module C = (val c: COUNTER) in
+  let outer = C.read(C.step(C.init())) in
+  let module C = (val reader(c): READER) in
+  outer + C.read(C.init())
+    |};
+
+  (* Test 217: Values without parameters are in the module that is a value
+    as they are when it is made. The signature says {a} where the module
+    says {lin a}: the function that calls the value is of the signature *)
+  run_test
+    ~name: "Module as a value: constants, and the bounds of type parameters"
+    ~expected: 14
+    {|
+signature CONSTS = sig
+  type t
+  let origin: t
+  let five: int
+  let same{a}(x: a): a
+  let hold{lin a}(x: a)(n: int): a
+  let read(x: t): int
+end
+
+module M = struct
+  type t = int
+  let origin: int = 8
+  let five: int = 5
+  let same{lin a}(x: a): a = x
+  let hold{lin a}(x: a)(n: int): a = x
+  let read(x: int): int = x
+end
+
+let run(p: (module CONSTS)): int =
+  let module C = (val p: CONSTS) in
+  C.same{int}(C.five) + C.read(C.same{C.t}(C.origin)) + C.hold{int}(1)(2)
+
+let main: int = run((module M: CONSTS))
+    |};
+
+  (* Test 218: The type of such values in the signature of another module,
+    a functor that packs its parameter, and a module that stands for
+    another one *)
+  run_test
+    ~name: "Module as a value: in a signature, of a parameter, of a module alias"
+    ~expected: 5
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module Ones: COUNTER = struct
+  type t = int
+  let init(): int = 1
+  let read(c: int): int = c
+end
+
+module Twos = struct
+  type t = int
+  let init(): int = 2
+  let read(c: int): int = c
+end
+
+module Shelf: sig
+  let ones(): (module COUNTER)
+end = struct
+  let ones(): (module COUNTER) = (module Ones: COUNTER)
+end
+
+module Wrap = functor (X: COUNTER) => struct
+  let it(): (module COUNTER) = (module X: COUNTER)
+end
+
+module Inner = struct
+  module Deep = Twos
+end
+
+module Other = Inner.Deep
+module W = Wrap(Twos)
+
+let run(c: (module COUNTER)): int =
+  let module C = (val c: COUNTER) in
+  C.read(C.init())
+
+let main: int =
+  run(Shelf.ones()) + run(W.it()) + run((module Other: COUNTER))
+    |};
+
+  (* Test 219: A signature at one of its two abstract types, at both in
+    either order, and at a type of higher kind *)
+  run_test
+    ~name: "Module as a value: a signature at some of its types"
+    ~expected: 48
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+signature MAP = sig
+  type key
+  type t
+  let empty(): t
+  let add(m: t)(k: key)(v: int): t
+  let find(m: t)(k: key): int
+end
+
+data entry: type where
+  { none: entry
+  ; some: int -> int -> entry -> entry
+  }
+
+module IntMap = struct
+  type key = int
+  type t = entry
+  let empty(): entry = none
+  let add(m: entry)(k: int)(v: int): entry = some(k)(v)(m)
+  let find(m: entry)(k: int): int =
+    match m with
+    { none => 0
+    ; some(k2)(v)(rest) => if(k == k2) then v else find(rest)(k)
+    }
+end
+
+let lookup{k}(p: (module MAP with type key = k))(a: k)(b: k): int =
+  let module M = (val p: MAP with type key = k) in
+  let m = M.add(M.add(M.empty())(a)(40))(b)(2) in
+  M.find(m)(a) + M.find(m)(b)
+
+let first(p: (module MAP with type t = entry with type key = int)): int =
+  let module M = (val p: MAP with type key = int with type t = entry) in
+  match M.add(M.empty())(1)(2) with
+  { none => 0
+  ; some(k)(v)(rest) => k + v
+  }
+
+signature SEQ = sig
+  type t: type -> type
+  let single{a}(x: a): t(a)
+  let length{a}(xs: t(a)): int
+end
+
+module Lists = struct
+  type t(a: type) = list(a)
+  let single{a}(x: a): list(a) = cons{a}(x)(nil{a})
+  let length{a}(xs: list(a)): int =
+    match xs with { nil{_} => 0; cons{_}(x)(rest) => 1 + length{a}(rest) }
+end
+
+let grow(p: (module SEQ with type t = list)): int =
+  let module S = (val p: SEQ with type t = list) in
+  S.length{int}(cons{int}(1)(cons{int}(2)(S.single{int}(3))))
+
+let main: int =
+  lookup{int}((module IntMap: MAP with type key = int))(1)(2)
+  + first((module IntMap: MAP with type key = int with type t = entry))
+  + grow((module Lists: SEQ with type t = list))
+    |};
+
+  (* Test 220: do on a module that is opened from a value: a monad that is
+    chosen when the program runs. The carriers are a type of functions and
+    the identity, with no data type around them *)
+  run_test
+    ~name: "Module as a value: a monad chosen at run time, with do"
+    ~expected: 242
+    {|
+signature RUNNER = sig
+  type m: type -> type
+  let return{a}(x: a): m(a)
+  let bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
+  let ask: m(int)
+  let run(x: m(int))(e: int): int
+end
+
+module Reader = struct
+  type m(a: type) = int -> a
+  let return{a}(x: a): int -> a = fun(e: int) => x
+  let bind{a}{b}(x: int -> a)(f: a -> int -> b): int -> b =
+    fun(e: int) => f(x(e))(e)
+  let ask: int -> int = fun(e: int) => e
+  let run(x: int -> int)(e: int): int = x(e)
+end
+
+module Identity = struct
+  type m(a: type) = a
+  let return{a}(x: a): a = x
+  let bind{a}{b}(x: a)(f: a -> b): b = f(x)
+  let ask: int = 100
+  let run(x: int)(e: int): int = x
+end
+
+let twice(p: (module RUNNER))(e: int): int =
+  let module M = (val p: RUNNER) in
+  M.run(do M {
+    let! a = M.ask in
+    let! b = M.ask in
+    return! a + b
+  })(e)
+
+let choose(n: int): (module RUNNER) =
+  if(n == 0) then (module Reader: RUNNER) else (module Identity: RUNNER)
+
+let main: int = twice(choose(0))(21) + twice(choose(1))(0)
+    |};
+
+  (* Test 221: A signature inside a module: the type of its modules as
+    values is a type of that module. A definition outside has a value of
+    it without a name for the type *)
+  run_test
+    ~name: "Module as a value: signature inside a module"
+    ~expected: 9
+    {|
+module Shapes = struct
+  signature SHAPE = sig
+    type t
+    let make(n: int): t
+    let area(s: t): int
+  end
+
+  module Square: SHAPE = struct
+    type t = int
+    let make(n: int): int = n
+    let area(s: int): int = s * s
+  end
+
+  let square(): (module SHAPE) = (module Square: SHAPE)
+
+  let area_of(s: (module SHAPE))(n: int): int =
+    let module S = (val s: SHAPE) in
+    S.area(S.make(n))
+end
+
+let main: int =
+  let s = Shapes.square() in
+  Shapes.area_of(s)(3)
+    |};
+
+  (* Test 222: At a linear type such a value is linear, like data at a
+    linear type: where an alias for its type is declared, and where it is
+    the first parameter of a value of another signature *)
+  run_test
+    ~name: "Module as a value: at a linear type"
+    ~expected: 6
+    {|
+data lin cell: type where
+  { c: int -> cell
+  }
+
+signature HOLDER = sig
+  type lin t
+  let read(x: t): int
+end
+
+module Cells = struct
+  type t = cell
+  let read(x: cell): int = match x with { c(n) => n }
+end
+
+type holder = (module HOLDER with type t = cell)
+
+signature USER = sig
+  let use(h: holder)(x: cell): int
+end
+
+module U = struct
+  let use(h: holder)(x: cell): int =
+    let module H = (val h: HOLDER with type t = cell) in
+    H.read(x)
+end
+
+let main: int =
+  let h: holder = (module Cells: HOLDER with type t = cell) in
+  let module V = (val (module U: USER): USER) in
+  V.use(h)(c(6))
+    |};
+
+  (* Test 223: An abstract type of an opened module is known in the term
+    that opens it only *)
+  run_reject_test
+    ~name: "Reject: type of an opened module leaves its term"
+    ~expected: "mentions type variable t, which is bound by a pattern"
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module Ones: COUNTER = struct
+  type t = int
+  let init(): int = 0
+  let read(c: int): int = c
+end
+
+let main: int =
+  let x =
+    let module C = (val (module Ones: COUNTER): COUNTER) in
+    C.init() in
+  0
+    |};
+
+  run_reject_test
+    ~name: "Reject: value of a linear type of an opened module used twice"
+    ~expected: "linear variable x must be used exactly once"
+    {|
+signature CELL = sig
+  type lin t
+  let make(n: int): t
+  let close(x: t): int
+end
+
+module Plain = struct
+  type t = int
+  let make(n: int): int = n
+  let close(x: int): int = x
+end
+
+let run(p: (module CELL)): int =
+  let module C = (val p: CELL) in
+  let x = C.make(1) in
+  C.close(x) + C.close(x)
+
+let main: int = run((module Plain: CELL))
+    |};
+
+  run_reject_test
+    ~name: "Reject: value of an opened module that holds a linear value, used twice"
+    ~expected: "linear variable later must be used exactly once"
+    {|
+signature CELL = sig
+  type lin t
+  let make(n: int): t
+  let add(x: t)(n: int): t
+  let close(x: t): int
+end
+
+module Plain = struct
+  type t = int
+  let make(n: int): int = n
+  let add(x: int)(n: int): int = x + n
+  let close(x: int): int = x
+end
+
+let run(p: (module CELL)): int =
+  let module C = (val p: CELL) in
+  let later = C.add(C.make(1)) in
+  C.close(later(5)) + C.close(later(6))
+
+let main: int = run((module Plain: CELL))
+    |};
+
+  (* Test 226: The types of the module are those that the signature is
+    said to be at *)
+  run_reject_test
+    ~name: "Reject: module at another type than its own"
+    ~expected: "(module ORDERED with type t)(bool)"
+    {|
+signature ORDERED = sig
+  type t
+  let less(x: t)(y: t): bool
+end
+
+module IntOrder = struct
+  type t = int
+  let less(x: int)(y: int): bool = x < y
+end
+
+let main: int =
+  let o = (module IntOrder: ORDERED with type t = bool) in
+  0
+    |};
+
+  run_reject_test
+    ~name: "Reject: signature says {lin a}, module says {a}"
+    ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type a"
+    {|
+signature ID = sig
+  let same{lin a}(x: a): a
+end
+
+module M = struct
+  let same{a}(x: a): a = x
+end
+
+let main: int =
+  let module I = (val (module M: ID): ID) in
+  I.same{int}(3)
+    |};
+
+  run_reject_test
+    ~name: "Reject: linear type of a module for an unrestricted abstract type"
+    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type cell"
+    {|
+data lin cell: type where
+  { c: int -> cell
+  }
+
+signature HOLDER = sig
+  type t
+  let read(x: t): int
+end
+
+module Cells = struct
+  type t = cell
+  let read(x: cell): int = match x with { c(n) => n }
+end
+
+let main: int =
+  let h = (module Cells: HOLDER) in
+  0
+    |};
+
+  run_reject_test
+    ~name: "Reject: module without a value of the signature"
+    ~expected: "(module M: COUNTER): the module M has no value step"
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let step(c: t): t
+end
+
+module M = struct
+  type t = int
+  let init(): int = 0
+end
+
+let main: int =
+  let p = (module M: COUNTER) in
+  0
+    |};
+
+  run_reject_test
+    ~name: "Reject: module without a type of the signature"
+    ~expected: "(module M: COUNTER): the module M has no type t"
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+end
+
+module M = struct
+  let t: int = 0
+  let init(): int = 0
+end
+
+let main: int =
+  let p = (module M: COUNTER) in
+  0
+    |};
+
+  run_reject_test
+    ~name: "Reject: value of a module at another type than the signature says"
+    ~expected: "int -> int ≠ int -> bool"
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module M = struct
+  type t = int
+  let init(): int = 0
+  let read(c: int): bool = true
+end
+
+let main: int =
+  let p = (module M: COUNTER) in
+  0
+    |};
+
+  (* Test 232: A signature with a data type is one for modules, not the
+    type of a value: the data type would be local to the term that opens
+    the module. It is looked at only when it is used so *)
+  run_reject_test
+    ~name: "Reject: signature with a data type as the type of a value"
+    ~expected: "The signature SHAPES is not the type of a value: it declares the type shape"
+    {|
+signature SHAPES = sig
+  data shape: type where { circle: int -> shape }
+  let area(s: shape): int
+end
+
+module M: SHAPES = struct
+  data shape: type where { circle: int -> shape }
+  let area(s: shape): int = match s with { circle(r) => r }
+end
+
+let pack(): (module SHAPES) = (module M: SHAPES)
+
+let main: int = 0
+    |};
+
+  run_reject_test
+    ~name: "Reject: signature of a functor as the type of a value"
+    ~expected: "The signature MAKER is not the type of a value: it is the signature of a functor"
+    {|
+signature BASE = sig
+  type t
+end
+
+signature MAKER = functor (B: BASE) -> sig
+  let id(x: B.t): B.t
+end
+
+let run(p: (module MAKER)): int = 0
+
+let main: int = 0
+    |};
+
+  run_reject_test
+    ~name: "Reject: signature with a module as the type of a value"
+    ~expected: "The signature NESTED is not the type of a value: it has the module Inner"
+    {|
+signature NESTED = sig
+  module Inner: sig
+    let one: int
+  end
+end
+
+let run(p: (module NESTED)): int = 0
+
+let main: int = 0
+    |};
+
+  run_reject_test
+    ~name: "Reject: signature whose value names its manifest type without arguments"
+    ~expected: "The signature S is not the type of a value: it mentions its type t without all the arguments"
+    {|
+data tagged: (type -> type) -> type where
+  { tag: {g: type -> type} g(int) -> tagged(g)
+  }
+
+signature S = sig
+  type t(a: type) = int
+  let get(): tagged(t)
+end
+
+module M: S = struct
+  type t(a: type) = int
+  let get(): tagged(t) = tag{t}(5)
+end
+
+let main: int =
+  let p = (module M: S) in
+  0
+    |};
+
+  (* Test 236: An opened module has what its signature says, also if a
+    module of its name around it has more *)
+  run_reject_test
+    ~name: "Reject: value that the signature of an opened module does not have"
+    ~expected: "The module C is opened from a value"
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module C = struct
+  type t = int
+  let init(): int = 0
+  let read(c: int): int = c
+  let extra(): int = 5
+end
+
+let main: int =
+  let module C = (val (module C: COUNTER): COUNTER) in
+  C.read(C.init()) + C.extra()
+    |};
+
+  run_reject_test
+    ~name: "Reject: value of an opened module after another of its name is opened"
+    ~expected: "The module C is opened from a value"
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let step(c: t): t
+  let read(c: t): int
+end
+
+signature READER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module Twos = struct
+  type t = int
+  let init(): int = 2
+  let step(c: int): int = c + 2
+  let read(c: int): int = c
+end
+
+let main: int =
+  let module C = (val (module Twos: COUNTER): COUNTER) in
+  let module C = (val (module Twos: READER): READER) in
+  C.read(C.step(C.init()))
+    |};
+
+  run_reject_test
+    ~name: "Reject: type of an opened module after another of its name is opened"
+    ~expected: "The module C is opened from a value"
+    {|
+signature COUNTER = sig
+  type t
+  type same = t
+  let init(): t
+  let read(c: t): int
+end
+
+signature READER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module Twos = struct
+  type t = int
+  type same = int
+  let init(): int = 2
+  let read(c: int): int = c
+end
+
+let main: int =
+  let module C = (val (module Twos: COUNTER): COUNTER) in
+  let module C = (val (module Twos: READER): READER) in
+  let x: C.same = C.init() in
+  C.read(x)
+    |};
+
+  run_reject_test
+    ~name: "Reject: signature at a type that is not one of its abstract types"
+    ~expected: "The signature COUNTER has no abstract type many"
+    {|
+signature COUNTER = sig
+  type t
+  type many = t
+  let init(): t
+end
+
+let run(p: (module COUNTER with type many = int)): int = 0
+
+let main: int = 0
+    |};
+
+  (* Test 240: The types of two signatures are two types, whatever the
+    signatures say *)
+  run_reject_test
+    ~name: "Reject: module of one signature opened as one of another"
+    ~expected: "(module COUNTER) ≠ (module READER)"
+    {|
+signature COUNTER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+signature READER = sig
+  type t
+  let init(): t
+  let read(c: t): int
+end
+
+module M = struct
+  type t = int
+  let init(): int = 0
+  let read(c: int): int = c
+end
+
+let main: int =
+  let module C = (val (module M: READER): COUNTER) in
+  C.read(C.init())
+    |};
+
+  (* Test 241: and each application of a functor has its own, for a
+    signature of its body *)
+  run_reject_test
+    ~name: "Reject: module as a value of one application of a functor in another"
+    ~expected: "B.(module COUNTER) ≠ A.(module COUNTER)"
+    {|
+signature BASE = sig
+  let start: int
+end
+
+module Make = functor (B: BASE) => struct
+  signature COUNTER = sig
+    type t
+    let init(): t
+    let read(c: t): int
+  end
+
+  module Here = struct
+    type t = int
+    let init(): int = B.start
+    let read(c: int): int = c
+  end
+
+  let it(): (module COUNTER) = (module Here: COUNTER)
+
+  let run(c: (module COUNTER)): int =
+    let module C = (val c: COUNTER) in
+    C.read(C.init())
+end
+
+module One = struct
+  let start: int = 1
+end
+
+module Two = struct
+  let start: int = 2
+end
+
+module A = Make(One)
+module B = Make(Two)
+
+let main: int = A.run(A.it()) + B.run(A.it())
+    |};
+
+  run_reject_test
+    ~name: "Reject: module as a value of a signature that is not in scope"
+    ~expected: "Unbound signature: NOPE"
+    {|
+module M = struct
+  let x: int = 1
+end
+
+let main: int =
+  let p = (module M: NOPE) in
+  0
+    |};
+
+  (* Test 243: A fault that these values met and that did not need them: a
+    data type with a field of a ∀ type, bound by a let with another let
+    before its match. Focus then takes the declaration of the type itself,
+    with the ∀ type and not what monomorphization made of it *)
+  run_test
+    ~name: "Field of a ∀ type in a value that a let binds"
+    ~expected: 24
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data box: type where
+  { pack: ({a} a -> a) -> box
+  }
+
+let main: int =
+  let p: box = (let v: box = pack(fun{a}(x: a) => x) in v) in
+  let y = some{int}(21) in
+  match p with
+  { pack(f) => match y with { none{_} => f{int}(3); some{_}(k) => f{int}(3) + k }
+  }
+    |};
+
+  (* Test 244: the same with a type parameter of the data type in the ∀
+    type *)
+  run_test
+    ~name: "Field of a ∀ type over a type parameter in a value that a let binds"
+    ~expected: 24
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data box: (type -> type) -> type where
+  { pack: {m: type -> type} ({a} a -> m(a)) -> box(m)
+  }
+
+let main: int =
+  let p: box(option) =
+    (let v: box(option) = pack{option}(fun{a}(x: a) => some{a}(x)) in v) in
+  let y = some{int}(21) in
+  match p with
+  { pack{m}(f) =>
+      match f{int}(3) with
+      { none{_} => 0
+      ; some{_}(n) => match y with { none{_} => n; some{_}(k) => n + k }
+      }
+  }
+    |};
+
+  (* Test 245: with a type parameter that is a ∀ type itself *)
+  run_test
+    ~name: "Field of a ∀ type over a ∀ type in a value that a let binds"
+    ~expected: 24
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data box: type -> type where
+  { pack: {t} ({b} b -> t) -> box(t)
+  }
+
+let main: int =
+  let p: box({c} c -> c) =
+    (let v: box({c} c -> c) =
+       pack{{c} c -> c}(fun{b}(y: b) => fun{c}(x: c) => x) in v) in
+  let y = some{int}(21) in
+  match p with
+  { pack{t}(f) =>
+      let g: {c} c -> c = f{unit}(()) in
+      match y with { none{_} => g{int}(3); some{_}(k) => g{int}(3) + k }
+  }
+    |};
+
+  (* Test 246: and with a type that the constructor hides *)
+  run_test
+    ~name: "Field of a ∀ type over a hidden type in a value that a let binds"
+    ~expected: 24
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data box: type where
+  { pack: {m: type -> type} ({a} a -> m(a)) -> ({a} m(a) -> a -> a) -> box
+  }
+
+let get{a}(o: option(a))(d: a): a =
+  match o with { none{_} => d; some{_}(x) => x }
+
+let main: int =
+  let p: box =
+    (let v: box = pack{option}(fun{a}(x: a) => some{a}(x))
+       (fun{a}(o: option(a))(d: a) => get{a}(o)(d)) in v) in
+  let y = some{int}(21) in
+  match p with
+  { pack{m}(f)(g) =>
+      match y with { none{_} => 0; some{_}(k) => g{int}(f{int}(3))(0) + k }
+  }
     |};
 
   print_summary ()

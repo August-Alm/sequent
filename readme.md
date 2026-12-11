@@ -14,7 +14,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 - **Data kinds** similar to Haskell's DataKinds extension: both (nice enough) data types and functions between them are automatically promoted to the kind level.
 - **Destination** types for functional style destination-passing.
 - **Linear types** in QTT style.
-- **Generative modules** in ML style (including functors).
+- **Generative modules** in ML style (including functors), and modules as values.
 - **Integers, floats and booleans** with `+ - * / %`, `==`, `<`, `&&`, `||` (both operands are evaluated), `not(c)` and `if(c) then .. else ..`
 
 
@@ -222,6 +222,48 @@ let main: int =
     }
   in
   finalize(r)
+```
+
+A module can be a value. `(module M: S)` is the module `M` as a value of the type `(module S)`, for a named signature `S`, and `let module X = (val t: S) in u` opens such a value in `u`, where alone its abstract types are known. `(module S with type t = a)` is the signature at a type, which makes a module a dictionary for that type. Here the monad of a `do` block is chosen when the program runs. Neither carrier is behind a data type:
+
+```
+signature RUNNER = sig
+  type m: type -> type
+  let return{a}(x: a): m(a)
+  let bind{a}{b}(x: m(a))(f: a -> m(b)): m(b)
+  let ask: m(int)
+  let run(x: m(int))(e: int): int
+end
+
+module Reader = struct
+  type m(a: type) = int -> a
+  let return{a}(x: a): int -> a = fun(e: int) => x
+  let bind{a}{b}(x: int -> a)(f: a -> int -> b): int -> b =
+    fun(e: int) => f(x(e))(e)
+  let ask: int -> int = fun(e: int) => e
+  let run(x: int -> int)(e: int): int = x(e)
+end
+
+module Identity = struct
+  type m(a: type) = a
+  let return{a}(x: a): a = x
+  let bind{a}{b}(x: a)(f: a -> b): b = f(x)
+  let ask: int = 100
+  let run(x: int)(e: int): int = x
+end
+
+let twice(p: (module RUNNER))(e: int): int =
+  let module M = (val p: RUNNER) in
+  M.run(do M {
+    let! a = M.ask in
+    let! b = M.ask in
+    return! a + b
+  })(e)
+
+let choose(n: int): (module RUNNER) =
+  if(n == 0) then (module Reader: RUNNER) else (module Identity: RUNNER)
+
+let main: int = twice(choose(0))(21) + twice(choose(1))(0)
 ```
 
 Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back in a pair with its length, and `Io.print` ends it. With `&greeting` as the argument, the `let` takes that pair apart: it stands for `let (n, greeting) = Str.length(greeting) in`. This is `examples/hello.mc`:

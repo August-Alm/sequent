@@ -8,7 +8,7 @@
 %token KW_LIN KW_UNR KW_ERA
 %token KW_IF KW_THEN KW_ELSE KW_TRUE KW_FALSE KW_NOT
 %token KW_ALLOC KW_FILL KW_UPDATE KW_COMPOSE KW_FINALIZE
-%token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE KW_FUNCTOR KW_OPEN KW_INCLUDE
+%token KW_MODULE KW_STRUCT KW_SIG KW_SIGNATURE KW_FUNCTOR KW_OPEN KW_INCLUDE KW_VAL
 %token KW_EXTERN
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
@@ -96,6 +96,14 @@ typ_app:
 typ_atom:
   | x = name { AST_TyVar x }
   | LPAREN t = typ RPAREN { t }
+  | LPAREN KW_MODULE p = package RPAREN { AST_TyPackage p }
+
+(* The signature of a module that is a value: S, or S with type t = a *)
+package:
+  | s = IDENT types = list(with_type) { (s, types) }
+
+with_type:
+  | KW_WITH KW_TYPE t = IDENT EQUAL ty = typ { (t, ty) }
 
 (* ===== TERMS ===== *)
 
@@ -109,6 +117,9 @@ expr:
     { AST_Let (x, None, t, u) }
   | KW_LET x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
     { AST_Let (x, Some ty, t, u) }
+  (* let module X = (val t: S) in u *)
+  | KW_LET KW_MODULE x = IDENT EQUAL LPAREN KW_VAL t = expr COLON p = package RPAREN KW_IN u = expr
+    { AST_Unpack (x, t, p, u) }
   (* let c(x)(y) = t in u: a match with the one clause c(x)(y) => u *)
   | KW_LET c = name LPAREN x = IDENT RPAREN xs = term_binders EQUAL t = expr KW_IN u = expr
     { AST_Match (t, [(c, [], x :: xs, u)]) }
@@ -180,6 +191,8 @@ expr_atom:
   | AMP x = IDENT { AST_Lent x }
   | LPAREN RPAREN { AST_Unit }
   | LPAREN e = expr RPAREN { e }
+  (* The module M as a value: (module M: S) *)
+  | LPAREN KW_MODULE m = name COLON p = package RPAREN { AST_Pack (m, p) }
   (* Unfold: let (di) = d @ ctor{ai} in t *)
   | KW_LET LPAREN dvars = separated_list(COMMA, IDENT) RPAREN EQUAL 
     d = expr AT ctor = name ty_args = type_applications KW_IN body = expr
@@ -307,7 +320,7 @@ specification:
     { AST_SpecType (AST_TyAbstract (name, Common.Uses.Unr, k)) }
   | KW_TYPE KW_ERA name = IDENT k = abstract_kind
     { AST_SpecType (AST_TyAbstract (name, Common.Uses.Era, k)) }
-  | KW_LET name = IDENT ty_args = type_args tm_args = term_def_args COLON ret = typ
+  | KW_VAL name = IDENT ty_args = type_args tm_args = term_def_args COLON ret = typ
     { AST_SpecVal
         { name = name
         ; type_args = ty_args

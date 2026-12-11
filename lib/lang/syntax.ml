@@ -23,6 +23,12 @@ type ast_typ =
   (* a -> b (Unr) or a -o b (Lin): the usage of the function values *)
   | AST_TyFun of Common.Uses.use * ast_typ * ast_typ
   | AST_TyAll of (string * ast_kind option) * ast_typ
+  (* (module S): the modules of the signature S as values *)
+  | AST_TyPackage of ast_package
+
+(* S with type t = a with type u = b: a signature, and what some of its
+  abstract types are *)
+and ast_package = string * (string * ast_typ) list
 
 type ast =
   (* () *)
@@ -49,6 +55,10 @@ type ast =
   | AST_Lam of Common.Uses.use * type_args * term_args * ast
   (* let x = t in u or let x: a = t in u *)
   | AST_Let of string * (ast_typ option) * ast * ast
+  (* (module M: S): the module M as a value *)
+  | AST_Pack of string * ast_package
+  (* let module X = (val t: S) in u: the module that the value t is *)
+  | AST_Unpack of string * ast * ast_package * ast
   (* do M { t }: let! and return! in t are those of the module M *)
   | AST_Do of string * ast
   (* let! x = t in u or let! x: a = t in u, for M.bind(t)(fun x => u) *)
@@ -120,7 +130,7 @@ type ast_type_def =
 
 (*
   what a definition declares, as a signature specifies it:
-    let f {a0: k0} ... {aM: kM} (x0: t0) ... (xN: tN) : ty
+    val f {a0: k0} ... {aM: kM} (x0: t0) ... (xN: tN) : ty
 *)
 type ast_val_spec =
   { name: string
@@ -264,14 +274,20 @@ let rec typ_to_string = function
     t1_str ^ (if u = Common.Uses.Lin then " -o " else " -> ") ^ typ_to_string t2
   | AST_TyAll (binder, t) ->
     type_arg_to_string binder ^ " " ^ typ_to_string t
+  | AST_TyPackage p -> "(module " ^ package_to_string p ^ ")"
+
+and package_to_string ((s, types): ast_package) =
+  String.concat "" (s :: List.map (fun (t, ty) ->
+    " with type " ^ t ^ " = " ^ typ_to_string ty) types)
 
 and typ_app_base_to_string = function
     AST_TyVar x -> x
-  | AST_TyApp _ as t -> typ_to_string t
+  | (AST_TyApp _ | AST_TyPackage _) as t -> typ_to_string t
   | t -> "(" ^ typ_to_string t ^ ")"
 
 and typ_atom_to_string = function
     AST_TyVar x -> x
+  | AST_TyPackage _ as t -> typ_to_string t
   | t -> "(" ^ typ_to_string t ^ ")"
 
 (* Convert term to string *)
@@ -304,6 +320,10 @@ let rec ast_to_string (lvl: int) = function
     in
     "let " ^ x ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
     ident lvl ^ ast_to_string lvl u
+  | AST_Pack (m, p) -> "(module " ^ m ^ ": " ^ package_to_string p ^ ")"
+  | AST_Unpack (x, t, p, u) ->
+    "let module " ^ x ^ " = (val " ^ ast_to_string lvl t ^ ": " ^
+    package_to_string p ^ ") in" ^ ident lvl ^ ast_to_string lvl u
   | AST_Do (m, t) ->
     "do " ^ m ^ " { " ^ ast_to_string lvl t ^ " }"
   | AST_LetBang (x, ty_opt, t, u) ->
@@ -361,7 +381,7 @@ let rec ast_to_string (lvl: int) = function
 
 and ast_app_to_string (lvl: int) = function
     AST_Lit _ | AST_String _ | AST_Var _ | AST_Lent _ | AST_Binop _ | AST_Unop _ | AST_App _ | AST_Ins _ | AST_Xtor _
-  | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ as t ->
+  | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ | AST_Pack _ as t ->
       ast_to_string lvl t
   | t -> "(" ^ ast_to_string lvl t ^ ")"
 
@@ -407,18 +427,21 @@ let type_def_to_string = function
   | AST_TyAbstract (name, usage, kind) ->
     "type " ^ usage_to_string usage ^ name ^ ": " ^ kind_to_string kind
 
-(* Convert what a definition declares to string *)
-let val_spec_to_string (spec: ast_val_spec) =
+(* Convert what a definition declares to string, after its first word *)
+let declared_to_string (spec: ast_val_spec) =
   let ty_args_str = String.concat "" (List.map type_arg_to_string spec.type_args) in
   let tm_args_str = String.concat "" (List.map (fun (x, ty) ->
     "(" ^ x ^ ": " ^ typ_to_string ty ^ ")") spec.term_args)
   in
-  "let " ^ spec.name ^ ty_args_str ^ tm_args_str ^
+  spec.name ^ ty_args_str ^ tm_args_str ^
   ": " ^ typ_to_string spec.return_type
+
+let val_spec_to_string (spec: ast_val_spec) =
+  "val " ^ declared_to_string spec
 
 (* Convert term definition to string *)
 let term_def_to_string def =
-  val_spec_to_string (spec_of_def def) ^
+  "let " ^ declared_to_string (spec_of_def def) ^
   " =" ^ ident 1 ^ ast_to_string 1 def.body
 
 let rec modtype_to_string = function

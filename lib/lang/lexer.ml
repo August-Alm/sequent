@@ -43,6 +43,7 @@ let keywords = [
   ("compose", KW_COMPOSE);
   ("finalize", KW_FINALIZE);
   ("module", KW_MODULE);
+  ("val", KW_VAL);
   ("struct", KW_STRUCT);
   ("sig", KW_SIG);
   ("signature", KW_SIGNATURE);
