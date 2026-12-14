@@ -23,17 +23,23 @@ let contains (text: string) (part: string) : bool =
 let check (str: term structure) =
   Toy.Mod_typing.type_structure Toy.Env.empty str
 
+(* What the reports say *)
+let messages (reports: Common.Diagnostic.t list) : string =
+  String.concat "; "
+    (List.map (fun (d: Common.Diagnostic.t) -> d.message) reports)
+
 let accept (name: string) (str: unit -> term structure) =
   match check (str ()) with
     _ -> ()
-  | exception Error message -> fail name message
+  | exception Error reports -> fail name (messages reports)
 
 (* Rejected, with a message that contains the expected text *)
 let reject (name: string) (expected: string) (str: unit -> term structure) =
   match check (str ()) with
     _ -> fail name "accepted"
-  | exception Error message ->
-      if not (contains message expected) then fail name message
+  | exception Error reports ->
+      if not (contains (messages reports) expected) then
+        fail name (messages reports)
 
 (* Builders *)
 
@@ -180,7 +186,7 @@ let typed_output () =
       (match List.rev str with
         Value_str (_, { body_type = Int; _ }) :: _ -> ()
       | _ -> fail "typed output" "the last definition has no body type int")
-  | exception Error message -> fail "typed output" message
+  | exception Error reports -> fail "typed output" (messages reports)
 
 (* Env.fold reaches M.x and M.y, and M.y has the type typeof(M.x) *)
 let reachable_paths () =
@@ -195,7 +201,7 @@ let reachable_paths () =
       ) env [] in
       if List.sort compare found <> ["M.x"; "M.y: typeof M.x"; "z"] then
         fail "reachable paths" (String.concat ", " found)
-  | exception Error message -> fail "reachable paths" message
+  | exception Error reports -> fail "reachable paths" (messages reports)
 
 (* Linked, each definition is under its path and mentions paths. A definition
   that is a copy shows as one. *)
@@ -217,7 +223,7 @@ let linked (name: string) (str: term structure) (expected: string list) =
             ^ (if tm.params = [] then "" else " (copy)")
           ) values in
       if found <> expected then fail name (String.concat "; " found)
-  | exception Error message -> fail name message
+  | exception Error reports -> fail name (messages reports)
 
 (* M = struct
      enum color { red }; type c = color; r: color = red

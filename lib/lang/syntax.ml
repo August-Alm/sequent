@@ -17,7 +17,17 @@ type ast_kind =
   | AST_KApp of string * ast_kind list
   | AST_KBound of Common.Uses.use * ast_kind
 
-type ast_typ =
+type span = Common.Diagnostic.span
+
+(* A part of the source with its place *)
+type 'a located = { node: 'a; span: span }
+
+(* A name where it is bound *)
+type binder = string located
+
+type ast_typ = ast_typ_node located
+
+and ast_typ_node =
     AST_TyVar of string
   | AST_TyApp of ast_typ * (ast_typ list)
   (* a -> b (Unr) or a -o b (Lin): the usage of the function values *)
@@ -30,7 +40,9 @@ type ast_typ =
   abstract types are *)
 and ast_package = string * (string * ast_typ) list
 
-type ast =
+type ast = ast_node located
+
+and ast_node =
   (* () *)
     AST_Unit
   (* n, true, false *)
@@ -54,7 +66,7 @@ type ast =
   (* (fun {a: k} x (y: a) => t), or with =o for a one-shot function (Lin) *)
   | AST_Lam of Common.Uses.use * type_args * term_args * ast
   (* let x = t in u or let x: a = t in u *)
-  | AST_Let of string * (ast_typ option) * ast * ast
+  | AST_Let of binder * (ast_typ option) * ast * ast
   (* (module M: S): the module M as a value *)
   | AST_Pack of string * ast_package
   (* let module X = (val t: S) in u: the module that the value t is *)
@@ -62,7 +74,7 @@ type ast =
   (* do M { t }: let! and return! in t are those of the module M *)
   | AST_Do of string * ast
   (* let! x = t in u or let! x: a = t in u, for M.bind(t)(fun x => u) *)
-  | AST_LetBang of string * (ast_typ option) * ast * ast
+  | AST_LetBang of binder * (ast_typ option) * ast * ast
   (* return! t, for M.return(t) *)
   | AST_ReturnBang of ast
   (* match t with clauses *)
@@ -91,11 +103,12 @@ type ast =
   | AST_Extern of string
 
 and type_args = (string * (ast_kind option)) list
-and term_args = (string * (ast_typ option)) list
+and term_args = (binder * (ast_typ option)) list
 
 and ast_clause =
-  (* xtor{ai's}(xi's) => t; type binders and term binders (as identifiers), and body *)
-  string * (string list) * (string list) * ast
+  (* xtor{ai's}(xi's) => t; the place of the pattern, type binders and term
+    binders (as identifiers), and body *)
+  span * string * (string list) * (string list) * ast
 
 (* xtor: {a0: k0} ... {aM: kM} t0 -> .. -> tN *)
 type ast_xtor =
@@ -134,6 +147,7 @@ type ast_type_def =
 *)
 type ast_val_spec =
   { name: string
+  ; name_span: span
   ; type_args: type_args
   ; term_args: (string * ast_typ) list
   ; return_type: ast_typ
@@ -146,6 +160,7 @@ type ast_val_spec =
 *)
 type ast_term_def =
   { name: string
+  ; name_span: span
   ; type_args: type_args
   ; term_args: (string * ast_typ) list
   ; return_type: ast_typ
@@ -154,6 +169,7 @@ type ast_term_def =
 
 let spec_of_def (def: ast_term_def) : ast_val_spec =
   { name = def.name
+  ; name_span = def.name_span
   ; type_args = def.type_args
   ; term_args = def.term_args
   ; return_type = def.return_type
@@ -191,7 +207,9 @@ and ast_spec =
 
   ...
 *)
-type ast_item =
+type ast_item = ast_item_node located
+
+and ast_item_node =
     AST_Type of ast_type_def
   | AST_Term of ast_term_def
   (* module X = m *)
@@ -220,10 +238,12 @@ and ast_module =
 type ast_defs = ast_item list
 
 let type_defs (defs: ast_defs) : ast_type_def list =
-  List.filter_map (function AST_Type td -> Some td | _ -> None) defs
+  List.filter_map (fun (item: ast_item) ->
+    match item.node with AST_Type td -> Some td | _ -> None) defs
 
 let term_defs (defs: ast_defs) : ast_term_def list =
-  List.filter_map (function AST_Term tm -> Some tm | _ -> None) defs
+  List.filter_map (fun (item: ast_item) ->
+    match item.node with AST_Term tm -> Some tm | _ -> None) defs
 
 (* ===== TO_STRING FUNCTIONS ===== *)
 
@@ -260,14 +280,15 @@ let type_arg_to_string (x, k_opt) =
   | Some k -> "{" ^ bound ^ x ^ ": " ^ kind_to_string k ^ "}"
 
 (* Convert type to string *)
-let rec typ_to_string = function
+let rec typ_to_string (ty: ast_typ) =
+  match ty.node with
     AST_TyVar x -> x
   | AST_TyApp (t, args) ->
     let t_str = typ_app_base_to_string t in
     let args_str = List.map (fun arg -> "(" ^ typ_to_string arg ^ ")") args in
     t_str ^ String.concat "" args_str
   | AST_TyFun (u, t1, t2) ->
-    let t1_str = match t1 with
+    let t1_str = match t1.node with
         AST_TyFun _ -> "(" ^ typ_to_string t1 ^ ")"
       | _ -> typ_to_string t1
     in
@@ -280,18 +301,21 @@ and package_to_string ((s, types): ast_package) =
   String.concat "" (s :: List.map (fun (t, ty) ->
     " with type " ^ t ^ " = " ^ typ_to_string ty) types)
 
-and typ_app_base_to_string = function
+and typ_app_base_to_string (t: ast_typ) =
+  match t.node with
     AST_TyVar x -> x
-  | (AST_TyApp _ | AST_TyPackage _) as t -> typ_to_string t
-  | t -> "(" ^ typ_to_string t ^ ")"
+  | AST_TyApp _ | AST_TyPackage _ -> typ_to_string t
+  | _ -> "(" ^ typ_to_string t ^ ")"
 
-and typ_atom_to_string = function
+and typ_atom_to_string (t: ast_typ) =
+  match t.node with
     AST_TyVar x -> x
-  | AST_TyPackage _ as t -> typ_to_string t
-  | t -> "(" ^ typ_to_string t ^ ")"
+  | AST_TyPackage _ -> typ_to_string t
+  | _ -> "(" ^ typ_to_string t ^ ")"
 
 (* Convert term to string *)
-let rec ast_to_string (lvl: int) = function
+let rec ast_to_string (lvl: int) (trm: ast) =
+  match trm.node with
     AST_Unit -> "()"
   | AST_Lit v -> Common.External.ext_value_to_string v
   | AST_String s -> "\"" ^ String.escaped s ^ "\""
@@ -318,7 +342,7 @@ let rec ast_to_string (lvl: int) = function
     let ty_str = match ty_opt with
         None -> "" | Some ty -> ": " ^ typ_to_string ty
     in
-    "let " ^ x ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
+    "let " ^ x.node ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
     ident lvl ^ ast_to_string lvl u
   | AST_Pack (m, p) -> "(module " ^ m ^ ": " ^ package_to_string p ^ ")"
   | AST_Unpack (x, t, p, u) ->
@@ -330,7 +354,7 @@ let rec ast_to_string (lvl: int) = function
     let ty_str = match ty_opt with
         None -> "" | Some ty -> ": " ^ typ_to_string ty
     in
-    "let! " ^ x ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
+    "let! " ^ x.node ^ ty_str ^ " = " ^ ast_to_string lvl t ^ " in" ^
     ident lvl ^ ast_to_string lvl u
   | AST_ReturnBang t ->
     "return! " ^ ast_to_string lvl t
@@ -379,18 +403,19 @@ let rec ast_to_string (lvl: int) = function
     "finalize(" ^ ast_to_string lvl t ^ ")"
   | AST_Extern symbol -> "\"" ^ symbol ^ "\""
 
-and ast_app_to_string (lvl: int) = function
+and ast_app_to_string (lvl: int) (t: ast) =
+  match t.node with
     AST_Lit _ | AST_String _ | AST_Var _ | AST_Lent _ | AST_Binop _ | AST_Unop _ | AST_App _ | AST_Ins _ | AST_Xtor _
-  | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ | AST_Pack _ as t ->
+  | AST_Alloc _ | AST_Fill _ | AST_Compose _ | AST_Finalize _ | AST_Pack _ ->
       ast_to_string lvl t
-  | t -> "(" ^ ast_to_string lvl t ^ ")"
+  | _ -> "(" ^ ast_to_string lvl t ^ ")"
 
-and term_arg_to_string (x, ty_opt) =
+and term_arg_to_string ((x: binder), ty_opt) =
   match ty_opt with
-    None -> x
-  | Some ty -> "(" ^ x ^ ": " ^ typ_to_string ty ^ ")"
+    None -> x.node
+  | Some ty -> "(" ^ x.node ^ ": " ^ typ_to_string ty ^ ")"
 
-and clause_to_string (lvl: int) (xtor, ty_binders, tm_binders, body) =
+and clause_to_string (lvl: int) (_, xtor, ty_binders, tm_binders, body) =
   let ty_binders_str = String.concat "" (List.map (fun x -> "{" ^ x ^ "}") ty_binders) in
   let tm_binders_str = String.concat "" (List.map (fun x -> "(" ^ x ^ ")") tm_binders) in
   xtor ^ ty_binders_str ^ tm_binders_str ^ " => " ^ ast_to_string lvl body
@@ -471,7 +496,8 @@ let rec defs_to_string (defs: ast_defs) =
         module_to_string body
     | AST_Apply (m, arg) -> module_to_string m ^ "(" ^ arg ^ ")"
   in
-  let item_to_string = function
+  let item_to_string (item: ast_item) =
+    match item.node with
       AST_Type td -> type_def_to_string td
     | AST_Term tm -> term_def_to_string tm
     | AST_Module (name, AST_Seal (m, s)) ->

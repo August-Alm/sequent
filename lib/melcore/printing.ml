@@ -324,8 +324,12 @@ let rec pp_term ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
       "extern \"" ^ f.symbol ^ "\"" ^
       String.concat "" (List.map (fun a -> parens (pp_term ~cfg ~lvl a)) args)
 
+  | At (_, t) -> pp_term ~cfg ~lvl t
+
+  | Invalid _ -> "<invalid>"
+
 and pp_term_app ?(cfg=default_config) ?(lvl=0) (tm: term) : string =
-  match tm with
+  match bare tm with
     Lit _ | Var _ | Sym _ | Binop _ | Unop _ | App _ | Ins _ 
   | Ctor _ | Dtor _ | Alloc _ | Fill _ | Compose _ | Finalize _
   | Take _ | Put _ | Abort _ | Cast _ | Extern _ ->
@@ -337,7 +341,7 @@ and pp_branch ?(cfg=default_config) ?(lvl=0) ((xtor, ty_vars, tm_vars, body): br
   let ty_vars_str = List.map (fun x -> braces (pp_ident x)) ty_vars in
   let tm_vars_str = List.map (fun x -> parens (pp_ident x)) tm_vars in
   (* For multi-line bodies like Match/New, put on new line with extra indentation *)
-  let body_str = match body with
+  let body_str = match bare body with
       Match _ | New _ ->
         let body_lvl = lvl + cfg.indent_size in
         indent body_lvl ^ pp_term ~cfg ~lvl:body_lvl body
@@ -572,84 +576,133 @@ let pp_kind_error ?(cfg=default_config) (err: Types.MelcoreTypes.kind_error) : s
 
 let kind_error_to_string = pp_kind_error ~cfg:default_config
 
-(** Pretty-print a type check error *)
-let pp_check_error ?(cfg=default_config) (err: check_error) : string =
+(** Why a type is expected, as a note *)
+let reason_to_string (why: reason) : string =
+  match why with
+    Result_declared -> "the definition declares this result type"
+  | Annotated -> "an annotation gives this type"
+  | Operand name -> "this is an operand of `" ^ name ^ "`"
+  | Condition -> "this is the condition of an `if`"
+  | Branches -> "all branches have the same type"
+  | Argument (Some f, i) -> Printf.sprintf "this is argument %d of `%s`" i f
+  | Argument (None, i) -> Printf.sprintf "this is argument %d of the call" i
+  | Returned name -> "this is what `" ^ name ^ "` returns"
+
+(** What a type check error reports: its code, what it says, where it is
+    if it knows, and what may help. result_at is where the definition
+    declares its result type. *)
+let rec check_error_diagnostic ?(cfg=default_config) ?result_at
+    (err: check_error) : Common.Diagnostic.t =
+  let report ?labels ?notes ?help code message =
+    Common.Diagnostic.make ?labels ?notes ?help ~code message in
   match err with
-    UnboundVariable v ->
-      "unbound variable: " ^ pp_ident v
+    Located (span, e) ->
+      Common.Diagnostic.locate span (check_error_diagnostic ~cfg ?result_at e)
+  | Reported d -> d
+  | UnboundVariable v ->
+      report "E0301" ("unbound variable: " ^ pp_ident v)
   | UnboundSymbol s ->
-      "unbound symbol: " ^ pp_path s
+      report "E0301" ("unbound symbol: " ^ pp_path s)
   | UnboundDeclaration s ->
-      "unbound declaration: " ^ pp_path s
+      report "E0301" ("unbound declaration: " ^ pp_path s)
   | UnboundXtor (dec, xtor) ->
-      "unbound constructor " ^ pp_xtor_name xtor ^ " in " ^ pp_path dec
-  | TypeMismatch { expected; actual } ->
-      "type mismatch: expected " ^ pp_typ ~cfg expected ^
-      ", got " ^ pp_typ ~cfg actual
+      report "E0302"
+        ("unbound constructor " ^ pp_xtor_name xtor ^ " in " ^ pp_path dec)
+  | TypeMismatch { expected; actual; why } ->
+      let message = "type mismatch: expected " ^ pp_typ ~cfg expected ^
+        ", found " ^ pp_typ ~cfg actual in
+      (match why, result_at with
+        Result_declared, Some span ->
+          report ~labels:[(span, "the declared result type")] "E0308" message
+      | _ -> report ~notes:[reason_to_string why] "E0308" message)
   | ExpectedFun t ->
-      "expected function type, got " ^ pp_typ ~cfg t
+      report "E0310" ("expected function type, got " ^ pp_typ ~cfg t)
+  | TooManyArguments { callee; takes; given; typ } ->
+      let what = match callee with
+          Some f -> "`" ^ f ^ "`" | None -> "what is called" in
+      if takes = 0 then
+        report "E0314"
+          (what ^ " is not a function: its type is " ^ pp_typ ~cfg typ)
+      else
+        report "E0314"
+          ~notes:[Printf.sprintf "after %d argument%s the result has type %s"
+            takes (if takes = 1 then "" else "s") (pp_typ ~cfg typ)]
+          (Printf.sprintf "too many arguments: %s takes %d, but %d are passed"
+            what takes given)
   | ExpectedForall t ->
-      "expected forall type, got " ^ pp_typ ~cfg t
+      report "E0311" ("expected forall type, got " ^ pp_typ ~cfg t)
   | ExpectedData t ->
-      "expected data type, got " ^ pp_typ ~cfg t
+      report "E0312" ("expected data type, got " ^ pp_typ ~cfg t)
   | ExpectedCodata t ->
-      "expected codata type, got " ^ pp_typ ~cfg t
+      report "E0313" ("expected codata type, got " ^ pp_typ ~cfg t)
   | XtorArityMismatch { xtor; expected; got } ->
-      "constructor " ^ pp_xtor_name xtor ^
-      " expects " ^ string_of_int expected ^ " arguments, got " ^ string_of_int got
+      report "E0320" ("constructor " ^ pp_xtor_name xtor ^
+        " expects " ^ string_of_int expected ^ " arguments, got " ^
+        string_of_int got)
   | TypeArgArityMismatch { xtor; expected; got } ->
-      "constructor " ^ pp_xtor_name xtor ^
-      " expects " ^ string_of_int expected ^ " type arguments, got " ^ string_of_int got
+      report "E0321" ("constructor " ^ pp_xtor_name xtor ^
+        " expects " ^ string_of_int expected ^ " type arguments, got " ^
+        string_of_int got)
   | NonExhaustive { dec; missing } ->
-      "non-exhaustive pattern match on " ^ pp_path dec ^
-      ": missing " ^ String.concat ", " (List.map pp_xtor_name missing)
+      report "E0330" ("non-exhaustive pattern match on " ^ pp_path dec ^
+        ": missing " ^ String.concat ", " (List.map pp_xtor_name missing))
   | UnificationFailed (t1, t2) ->
-      "unification failed: " ^ pp_typ ~cfg t1 ^ " ≠ " ^ pp_typ ~cfg t2
+      report "E0309"
+        ("type mismatch: " ^ pp_typ ~cfg t1 ^ " ≠ " ^ pp_typ ~cfg t2)
   | StuckMatch { xtor; left; right } ->
       let waits_for = Types.MelcoreTypes.waits_for in
-      let hint = match waits_for left, waits_for right with
+      let help = match waits_for left, waits_for right with
           Some v, _ | None, Some v ->
-            "; match on a value whose type is indexed by " ^ pp_ident v ^ " first"
-        | None, None -> "" in
-      "cannot tell whether " ^ pp_xtor_name xtor ^ " applies: " ^
-      pp_typ ~cfg left ^ " = " ^ pp_typ ~cfg right ^ " is undecided" ^ hint
+            Some ("match on a value whose type is indexed by " ^ pp_ident v ^
+              " first")
+        | None, None -> None in
+      report ?help "E0331" ("cannot tell whether " ^ pp_xtor_name xtor ^
+        " applies: " ^ pp_typ ~cfg left ^ " = " ^ pp_typ ~cfg right ^
+        " is undecided")
   | EscapingTypeVar { var; typ } ->
-      "inferred type " ^ pp_typ ~cfg typ ^ " mentions type variable " ^
-      pp_ident var ^ ", which is bound by a pattern and unknown outside \
-      its branch; add a type annotation"
+      report ~help:"add a type annotation" "E0340"
+        ("inferred type " ^ pp_typ ~cfg typ ^ " mentions type variable " ^
+        pp_ident var ^ ", which is bound by a pattern and unknown outside \
+        its branch")
   | EscapingBoundVar { var; typ } ->
-      "type " ^ pp_typ ~cfg typ ^ " would have to be known outside of the \
-      function that takes " ^ pp_ident var ^ " as a type argument"
+      report "E0341"
+        ("type " ^ pp_typ ~cfg typ ^ " would have to be known outside of the \
+        function that takes " ^ pp_ident var ^ " as a type argument")
   | RefinedTypeEscapes { var; refined; typ } ->
-      "inferred type " ^ pp_typ ~cfg typ ^ " relies on " ^ pp_ident var ^
-      " = " ^ pp_typ ~cfg refined ^ ", which only holds in one branch of a \
-      match; add a type annotation"
+      report ~help:"add a type annotation" "E0342"
+        ("inferred type " ^ pp_typ ~cfg typ ^ " relies on " ^ pp_ident var ^
+        " = " ^ pp_typ ~cfg refined ^ ", which only holds in one branch of a \
+        match")
   | UnresolvedType t ->
-      "cannot infer type " ^ pp_typ ~cfg t ^
-      "; add a type annotation or a type argument"
+      report ~help:"add a type annotation or a type argument" "E0350"
+        ("cannot infer type " ^ pp_typ ~cfg t)
   | KindError ke ->
-      "kind error: " ^ pp_kind_error ~cfg ke
+      report "E0360" ("kind error: " ^ pp_kind_error ~cfg ke)
   | UsageMismatch { var; declared = Common.Uses.Era; _ } ->
-      "erased variable " ^ pp_ident var ^ " must not be used"
-  | UsageMismatch { var; uses; _ } ->
-      "linear variable " ^ pp_ident var ^ " must be used exactly once, but is " ^
-      (if uses = Common.Uses.Era then "never used"
-       else "used more than once, not on every path, \
-             or captured by an unrestricted object")
+      report "E0403" ("erased variable " ^ pp_ident var ^ " must not be used")
+  | UsageMismatch { var; uses = Common.Uses.Era; _ } ->
+      report "E0402" ("linear variable " ^ pp_ident var ^
+        " must be used exactly once, but is never used")
+  | UsageMismatch { var; _ } ->
+      report "E0401" ("linear variable " ^ pp_ident var ^
+        " must be used exactly once, but is used more than once, not on \
+        every path, or captured by an unrestricted object")
   | LinearField { dec; xtor } ->
-      "data type " ^ pp_path dec ^ " is not linear, but constructor " ^
-      pp_xtor_name xtor ^ " has a field of linear type; declare it with `data lin`"
+      report ~help:"declare it with `data lin`" "E0410"
+        ("data type " ^ pp_path dec ^ " is not linear, but constructor " ^
+        pp_xtor_name xtor ^ " has a field of linear type")
   | UsageInstance { param; bound; arg; usage } ->
       let word = function
           Common.Uses.Era -> "erased"
         | Common.Uses.Lin -> "linear"
         | Common.Uses.Unr -> "unrestricted" in
-      "type parameter " ^ pp_ident param ^ " is " ^ word bound ^
-      " and cannot be instantiated with the " ^ word usage ^ " type " ^
-      pp_typ ~cfg arg
+      report "E0411" ("type parameter " ^ pp_ident param ^ " is " ^
+        word bound ^ " and cannot be instantiated with the " ^ word usage ^
+        " type " ^ pp_typ ~cfg arg)
   | LinearConstant t ->
-      "a definition without parameters cannot have the linear type " ^
-      pp_typ ~cfg t ^ ": it runs wherever it is mentioned; write `let f(): ..` \
-      and call it as `f()`"
+      report ~help:"write `let f(): ..` and call it as `f()`" "E0412"
+        ("a definition without parameters cannot have the linear type " ^
+        pp_typ ~cfg t ^ ": it runs wherever it is mentioned")
 
-let check_error_to_string = pp_check_error ~cfg:default_config
+let check_error_to_string (err: check_error) : string =
+  (check_error_diagnostic err).message

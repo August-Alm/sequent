@@ -13,6 +13,7 @@ module APrint = Axil.Printing
 module FTerms = Focused.Terms
 module ATerms = Axil.Terms
 module ACode = Aarch64.Code
+module Diagnostic = Common.Diagnostic
 
 let test_count = ref 0
 let pass_count = ref 0
@@ -30,10 +31,11 @@ let undefined_labels (code: ACode.code) : string list =
         when l <> "cleanup" && not (List.mem l defined) -> Some l
     | _ -> None) code
 
-(** The program of the library files, the earlier files and the source, in
-    that order. The library files and what is included are read from disk,
-    relative to where the suite runs. *)
-let to_melcore (libs: string list) (before: string list) (source: string) =
+(** The files of a test, in their order, and what reads one: the library
+    files, the earlier files and the source. The library files and what is
+    included are read from disk, relative to where the suite runs. *)
+let sources (libs: string list) (before: string list) (source: string)
+    : string list * (string -> (string, string) result) =
   let files = List.mapi (fun i input ->
     (Printf.sprintf "file %d" (i + 1), input)) (before @ [source]) in
   let read file = match List.assoc_opt file files with
@@ -41,7 +43,20 @@ let to_melcore (libs: string list) (before: string list) (source: string) =
     | None ->
         (try Ok (In_channel.with_open_bin file In_channel.input_all)
          with Sys_error msg -> Error msg) in
-  Pipe.LangStage.files_to_melcore ~read (libs @ List.map fst files)
+  (libs @ List.map fst files, read)
+
+(** The program of those files *)
+let to_melcore (libs: string list) (before: string list) (source: string) =
+  let (files, read) = sources libs before source in
+  Pipe.LangStage.files_to_melcore ~read files
+
+(** The reports as the compiler prints them, with the lines of the files of
+    the test *)
+let render (libs: string list) (before: string list) (source: string)
+    (reports: Diagnostic.t list) : string =
+  let (_, read) = sources libs before source in
+  Diagnostic.render_all ~source:(fun file -> Result.to_option (read file))
+    reports
 
 let print_header (name: string) (libs: string list) (before: string list)
     (source: string) =
@@ -54,12 +69,13 @@ let print_header (name: string) (libs: string list) (before: string list)
   print_endline "Source:";
   Printf.printf "%s\n\n" source
 
-(** A program through all stages: the value that the abstract machine
-    computes, what the program wrote, and its files by name, or what went
-    wrong on the way. It is run with the arguments, its name first. *)
+(** A program through all stages: what the compiler reports if it rejects
+    the program; else the value that the abstract machine computes, what
+    the program wrote, and its files by name, or how the run stopped. It is
+    run with the arguments, its name first. *)
 let run_stages ?(trace=false) ?(print_asm=false) ?arguments
     (libs: string list) (before: string list) (source: string)
-    : (int * string * (string * string) list, string) result =
+    : (int * string * (string * string) list, string) result Pipe.checked =
     (* Stage 1: Parse and desugar *)
     let* program = to_melcore libs before source in
     print_endline "1. Parse + Desugar: OK";
@@ -177,7 +193,9 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
     print_endline "11. Compile to Aarch64: OK";
     let* () = match undefined_labels asm_code with
         [] -> Ok ()
-      | labels -> Error ("undefined labels: " ^ String.concat ", " labels)
+      | labels ->
+          Error [Diagnostic.internal ~stage:"Emit"
+            ("undefined labels: " ^ String.concat ", " labels)]
     in
 
     (* Print generated Aarch64 code *)
@@ -187,9 +205,9 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
     end;
 
     (* Stage 12: Evaluate using Aarch64 semantics *)
-    let* result =
+    let result =
       Pipe.EmitStage.eval ~trace ~max_steps:50000 ?arguments asm_code in
-    print_endline "12. Aarch64 eval: OK";
+    if Result.is_ok result then print_endline "12. Aarch64 eval: OK";
 
     Ok result
 
@@ -204,7 +222,7 @@ let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ?output
 
   print_newline ();
   (match result with
-    Ok (actual, written, left) ->
+    Ok (Ok (actual, written, left)) ->
       Printf.printf "Result: %d\n" actual;
       if written <> "" then Printf.printf "Output: %S\n" written;
       List.iter (fun (file, holds) ->
@@ -222,7 +240,9 @@ let run_test ?(trace=false) ?(print_asm=false) ?(libs=[]) ?(before=[]) ?output
           Printf.printf "PASS ✓ (expected %d)\n" expected;
           incr pass_count)
 
-  | Error msg -> Printf.printf "FAIL ✗: %s\n" msg);
+  | Ok (Error msg) -> Printf.printf "FAIL ✗: %s\n" msg
+  | Error reports ->
+      Printf.printf "FAIL ✗:\n%s\n" (render libs before source reports));
   print_newline ()
 
 let contains (s: string) (sub: string) : bool =
@@ -231,9 +251,13 @@ let contains (s: string) (sub: string) : bool =
     i + n <= String.length s && (String.sub s i n = sub || go (i + 1)) in
   go 0
 
-(** The source must be rejected, at the latest by the Axil type-check,
-    with an error message that contains [expected]. *)
-let run_reject_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
+(** The source must be rejected, at the latest by the Axil type-check. The
+    first report has the code; the reports after it, if any, have the codes
+    of [more]. With [line], the first report is at that line of the source.
+    What the compiler prints contains each text of [shows] and none of
+    [lacks]: that is for the tests of the reports themselves. *)
+let run_reject_test ?(libs=[]) ?(before=[]) ?line ?(more=[]) ?(shows=[])
+    ?(lacks=[]) ~name ~code (source: string) =
   print_header name libs before source;
   let result =
     let* program = to_melcore libs before source in
@@ -254,14 +278,36 @@ let run_reject_test ?(libs=[]) ?(before=[]) ~name ~expected (source: string) =
     let* _ = Pipe.AxilStage.type_check axil_decs axil_main axil_defs in
     Ok ()
   in
+  let file = Printf.sprintf "file %d" (List.length before + 1) in
   (match result with
-    Error msg when contains msg expected ->
-      Printf.printf "PASS ✓ (rejected: %s)\n" msg;
-      incr pass_count
-  | Error msg ->
-      Printf.printf "FAIL ✗ (expected an error containing \"%s\"): %s\n" expected msg
+    Error reports ->
+      let printed = render libs before source reports in
+      let codes = List.map (fun (d: Diagnostic.t) -> d.code) reports in
+      let at_line = match line, reports with
+          None, _ -> true
+        | Some n, { span = Some span; _ } :: _ ->
+            span.file = file && span.first.line = n
+        | Some _, _ -> false in
+      let missing = List.filter (fun text -> not (contains printed text)) shows in
+      let unwanted = List.filter (contains printed) lacks in
+      if codes <> code :: more then
+        Printf.printf "FAIL ✗ (expected the errors %s):\n%s\n"
+          (String.concat ", " (code :: more)) printed
+      else if not at_line then
+        Printf.printf "FAIL ✗ (expected the error at line %d):\n%s\n"
+          (Option.get line) printed
+      else if missing <> [] then
+        Printf.printf "FAIL ✗ (expected the report to show \"%s\"):\n%s\n"
+          (List.hd missing) printed
+      else if unwanted <> [] then
+        Printf.printf "FAIL ✗ (expected the report not to show \"%s\"):\n%s\n"
+          (List.hd unwanted) printed
+      else begin
+        Printf.printf "PASS ✓ (rejected)\n%s\n" printed;
+        incr pass_count
+      end
   | Ok () ->
-      Printf.printf "FAIL ✗ (accepted, expected an error containing \"%s\")\n" expected);
+      Printf.printf "FAIL ✗ (accepted, expected the error %s)\n" code);
   print_newline ()
 
 (** The source must pass every stage, and the abstract machine must then
@@ -272,15 +318,41 @@ let run_fail_test ?(libs=[]) ?(before=[]) ?arguments ~name ~expected
   let result = run_stages ?arguments libs before source in
   print_newline ();
   (match result with
-    Error msg when contains msg "Assembly evaluation error"
+    Ok (Error msg) when contains msg "Assembly evaluation error"
         && contains msg expected ->
       Printf.printf "PASS ✓ (stopped: %s)\n" msg;
       incr pass_count
-  | Error msg ->
+  | Ok (Error msg) ->
       Printf.printf "FAIL ✗ (expected the run to stop with \"%s\"): %s\n" expected msg
-  | Ok (actual, _, _) ->
+  | Error reports ->
+      Printf.printf "FAIL ✗ (expected the run to stop with \"%s\"):\n%s\n"
+        expected (render libs before source reports)
+  | Ok (Ok (actual, _, _)) ->
       Printf.printf "FAIL ✗ (result %d, expected the run to stop with \"%s\")\n"
         actual expected);
+  print_newline ()
+
+(** What a stage raises that is no report is a fault of the compiler: it is
+    reported as one, with the stage and the definition it was working on *)
+let run_fault_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let result = Pipe.stage "Focus" (fun () ->
+    Pipe.for_definition "Focus" (Path.of_string "f") (fun () ->
+      failwith "no such case")) in
+  let outside = Pipe.stage "Emit" (fun () -> failwith "no such case") in
+  (match result, outside with
+    Error [({ blame = Compiler; code = "E0900"; definition = Some "f"; _ }
+            as report)],
+    Error [{ blame = Compiler; code = "E0900"; definition = None; _ }]
+      when contains (Diagnostic.render report)
+        "internal error[E0900]: Focus: Failure(\"no such case\")\n --> in f" ->
+      Printf.printf "PASS ✓\n%s\n" (Diagnostic.render report);
+      incr pass_count
+  | Error reports, _ ->
+      Printf.printf "FAIL ✗:\n%s\n" (Diagnostic.render_all reports)
+  | Ok (), _ -> Printf.printf "FAIL ✗ (no report)\n");
   print_newline ()
 
 let print_summary () =

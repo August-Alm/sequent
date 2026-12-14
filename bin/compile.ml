@@ -37,7 +37,7 @@ let read_file (path: string) : string =
   s
 
 let compile_sources (files: string list) (output_name: string)
-    : (string, string) result =
+    : string Pipe.checked =
   
   (* Stage 1: Parse and desugar *)
   let read file = try Ok (read_file file) with Sys_error msg -> Error msg in
@@ -89,6 +89,15 @@ let write_file (path: string) (content: string) : unit =
   output_string oc content;
   close_out oc
 
+(** What is wrong with the program, each report with the lines of the
+    source that it is about, and how many there are *)
+let print_failure (reports: Common.Diagnostic.t list) : unit =
+  let source file = try Some (read_file file) with Sys_error _ -> None in
+  let n = List.length reports in
+  Printf.eprintf "%s\n\nCompilation failed: %d error%s\n"
+    (Common.Diagnostic.render_all ~source reports) n
+    (if n = 1 then "" else "s")
+
 (** Create directory if it doesn't exist (including parents) *)
 let ensure_dir (path: string) : unit =
   let dir = Filename.dirname path in
@@ -132,8 +141,8 @@ let () =
     let output_name = Filename.basename base_name in
     
     match compile_sources src_files output_name with
-      Error msg ->
-        Printf.eprintf "Compilation failed:\n%s\n" msg;
+      Error reports ->
+        print_failure reports;
         exit 1
     | Ok asm_string ->
         ensure_dir asm_file;
@@ -164,7 +173,7 @@ let () =
         with Sys_error msg ->
           Printf.eprintf "Error writing %s: %s\n" asm_file msg;
           exit 1)
-    | Error msg ->
-        Printf.eprintf "Compilation failed:\n%s\n" msg;
+    | Error reports ->
+        print_failure reports;
         exit 1
   end

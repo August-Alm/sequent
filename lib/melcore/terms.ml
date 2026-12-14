@@ -15,6 +15,7 @@ let unify t1 t2 sbs = unify_with (fun _ _ -> false) t1 t2 sbs
 
 type var = Ident.t
 type sym = Path.t
+type span = Common.Diagnostic.span
 
 type term =
   (* n, true, false *)
@@ -74,10 +75,23 @@ type term =
   | Cast of (typ option) * term
   (* The C function called with ints and floats *)
   | Extern of c_function * term list
+  (* t, which is at this place of the source. An error in t is there,
+    unless a part of t around the error has a place of its own. *)
+  | At of span * term
+  (* What could not be made a term, with the report of that *)
+  | Invalid of Common.Diagnostic.t
 
 and branch =
-  (* xtor(ti's) => t; type and term arguments, and return *)
+  (* xtor(ti's) => t; type and term arguments, and return. The place of t
+    is that of the pattern. *)
   sym * var list * var list * term
+
+(* The term without the places around it *)
+let rec bare (tm: term) : term =
+  match tm with At (_, t) -> bare t | _ -> tm
+
+let place (tm: term) : span option =
+  match tm with At (span, _) -> Some span | _ -> None
 
 (* Typed terms: AST with type annotations *)
 type typed_term =
@@ -464,12 +478,23 @@ type def_sig =
   ; return_type: typ
   }
 
+(* Where a definition is in the source: its name with the modules around
+  it, and the places of the name, of the types of its parameters and of the
+  result type *)
+type origin =
+  { shown: string
+  ; name_at: span
+  ; params_at: (var * span) list
+  ; result_at: span
+  }
+
 type term_def =
   { name: sym
   ; type_params: (var * typ) list  (* type parameters with their kinds *)
   ; term_params: (var * typ) list  (* term parameters with their types *)
   ; return_type: typ
   ; body: term
+  ; origin: origin option
   }
 
 type typed_term_def =
@@ -478,6 +503,7 @@ type typed_term_def =
   ; term_params: (var * typ) list
   ; return_type: typ
   ; body: typed_term
+  ; origin: origin option
   }
 
 let normalize_def (def: typed_term_def) : typed_term_def =
@@ -545,6 +571,8 @@ let rec map_term (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   | Abort (ann, t) -> Abort (Option.map ty ann, go t)
   | Cast (ann, t) -> Cast (Option.map ty ann, go t)
   | Extern (name, args) -> Extern (name, List.map go args)
+  | At (span, t) -> At (span, go t)
+  | Invalid _ -> tm
 
 let rec map_typed_term (var: var -> var) (path: Path.t -> Path.t)
     (ty: typ -> typ) (tm: typed_term) : typed_term =
@@ -602,6 +630,7 @@ let map_def (var: var -> var) (path: Path.t -> Path.t) (ty: typ -> typ)
   ; term_params = params def.term_params
   ; return_type = ty def.return_type
   ; body = map_term var path ty def.body
+  ; origin = def.origin
   }
 
 let map_typed_def (var: var -> var) (path: Path.t -> Path.t)
@@ -612,6 +641,7 @@ let map_typed_def (var: var -> var) (path: Path.t -> Path.t)
   ; term_params = params def.term_params
   ; return_type = ty def.return_type
   ; body = map_typed_term var path ty def.body
+  ; origin = def.origin
   }
 
 (* Paths for identifiers in the names of definitions, types and xtors *)
@@ -673,13 +703,27 @@ let make_tc_context ?(abstract: Path.t list = []) (type_defs: dec list)
 (* Type Checking Errors                                                      *)
 (* ========================================================================= *)
 
+(* Why a term is expected to have a type *)
+type reason =
+    Result_declared               (* the definition declares its result *)
+  | Annotated                     (* an annotation says so *)
+  | Operand of string             (* of the operator of that name *)
+  | Condition                     (* of an if *)
+  | Branches                      (* another branch has that type *)
+  | Argument of string option * int  (* of what is called, counted from 1 *)
+  | Returned of string            (* by the destructor of that name *)
+
 type check_error =
     UnboundVariable of var
   | UnboundSymbol of sym
   | UnboundDeclaration of sym
   | UnboundXtor of sym * sym
-  | TypeMismatch of { expected: typ; actual: typ }
+  | TypeMismatch of { expected: typ; actual: typ; why: reason }
   | ExpectedFun of typ
+  (* A call passes more arguments than what it calls takes: after takes of
+    them, the result is of a type that is no function *)
+  | TooManyArguments of
+      { callee: string option; takes: int; given: int; typ: typ }
   | ExpectedForall of typ
   | ExpectedData of typ
   | ExpectedCodata of typ
@@ -698,8 +742,22 @@ type check_error =
   | LinearField of { dec: sym; xtor: sym }
   | UsageInstance of { param: var; bound: use; arg: typ; usage: use }
   | LinearConstant of typ
+  (* An error at a place of the source *)
+  | Located of span * check_error
+  (* An error that was found before checking *)
+  | Reported of Common.Diagnostic.t
 
 let ( let* ) = Result.bind
+
+(* An error is at the innermost place around it *)
+let locate (span: span) (e: check_error) : check_error =
+  match e with Located _ | Reported _ -> e | _ -> Located (span, e)
+
+(* What goes wrong in r is at the place of the term, if it has one *)
+let at_place (tm: term) (r: ('a, check_error) result)
+    : ('a, check_error) result =
+  match place tm with
+    Some span -> Result.map_error (locate span) r | None -> r
 
 (* ========================================================================= *)
 (* Context Helpers                                                           *)
@@ -771,6 +829,14 @@ let unify_or_error
       | None ->
           let shown t = normal_form (apply_subst sbs t) in
           Error (UnificationFailed (shown t1, shown t2))
+
+(** A term of the actual type is where the expected type is needed *)
+let expect ~(why: reason) (expected: typ) (actual: typ) (sbs: subst)
+    : (subst, check_error) result =
+  match unify_or_error expected actual sbs with
+    Error (UnificationFailed (expected, actual)) ->
+      Error (TypeMismatch { expected; actual; why })
+  | result -> result
 
 (* ========================================================================= *)
 (* Type Extraction Helpers                                                   *)
@@ -1092,18 +1158,31 @@ let instantiate (sbs: subst) (tm: typed_term) (ty: typ) : typed_term * typ =
   let (at, ty) = instantiation sbs ty in
   (at tm, ty)
 
+(** What a call calls, if it has a name *)
+let rec callee_name (tm: term) : string option =
+  match bare tm with
+    Sym p -> Some (Path.name p)
+  | Var x -> Some (Ident.name x)
+  | Ins (t, _) -> callee_name t
+  | _ -> None
+
 (** Infer the type of a term, returning (typed_term, type, substitution) *)
 let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
     : (typed_term * typ * subst, check_error) result =
   match tm with
     Lit v -> Ok (TypedLit v, Ext (type_of v), sbs)
 
+  | At (span, t) -> Result.map_error (locate span) (infer ctx sbs t)
+
+  | Invalid report -> Error (Reported report)
+
   | Binop (op, t, u) ->
+      let why = Operand (binop_to_string op) in
       (match float_operator op with
         None ->
           let (left, right, result) = binop_type op in
-          let* (t', _, sbs) = check ctx sbs t (Ext left) in
-          let* (u', _, sbs) = check ctx sbs u (Ext right) in
+          let* (t', _, sbs) = check ~why ctx sbs t (Ext left) in
+          let* (u', _, sbs) = check ~why ctx sbs u (Ext right) in
           Ok (TypedBinop (op, t', u'), Ext result, sbs)
       (* The operator on floats if one of the operands is a float *)
       | Some float_op ->
@@ -1113,34 +1192,38 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
             match apply_subst sbs ty with Ext Float -> true | _ -> false in
           let op = if is_float t_ty || is_float u_ty then float_op else op in
           let (left, right, result) = binop_type op in
-          let* sbs = unify_or_error (Ext left) t_ty sbs in
-          let* sbs = unify_or_error (Ext right) u_ty sbs in
+          let* sbs = at_place t (expect ~why (Ext left) t_ty sbs) in
+          let* sbs = at_place u (expect ~why (Ext right) u_ty sbs) in
           Ok (TypedBinop (op, t', u'), Ext result, sbs))
 
   | Unop (op, t) ->
       let (operand, result) = unop_type op in
-      let* (t', _, sbs) = check ctx sbs t (Ext operand) in
+      let* (t', _, sbs) =
+        check ~why:(Operand (unop_to_string op)) ctx sbs t (Ext operand) in
       Ok (TypedUnop (op, t'), Ext result, sbs)
 
   (* An argument is a float or else an int *)
   | Extern (f, args) ->
-      let rec words sbs = function
+      let rec words sbs i = function
           [] -> Ok ([], sbs)
         | t :: rest ->
             let* (t', ty, sbs) = infer ctx sbs t in
             let* sbs = match apply_subst sbs ty with
                 Ext Float -> Ok sbs
-              | _ -> unify_or_error (Ext Int) ty sbs in
-            let* (rest', sbs) = words sbs rest in
+              | _ ->
+                  at_place t (expect ~why:(Argument (Some f.symbol, i))
+                    (Ext Int) ty sbs) in
+            let* (rest', sbs) = words sbs (i + 1) rest in
             Ok (t' :: rest', sbs)
       in
-      let* (args', sbs) = words sbs args in
+      let* (args', sbs) = words sbs 1 args in
       Ok (TypedExtern (f, args'), Ext f.result, sbs)
 
   | If (cond, then_branch, else_branch) ->
-      let* (cond', _, sbs) = check ctx sbs cond (Ext Bool) in
+      let* (cond', _, sbs) = check ~why:Condition ctx sbs cond (Ext Bool) in
       let* (then', then_ty, sbs) = infer ctx sbs then_branch in
-      let* (else', _, sbs) = check ctx sbs else_branch then_ty in
+      let* (else', _, sbs) =
+        check ~why:Branches ctx sbs else_branch then_ty in
       Ok (TypedIf (cond', then', else', then_ty), then_ty, sbs)
 
   | Var x ->
@@ -1160,32 +1243,39 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
         | _ -> (tm, args) in
       let (head, args) = spine tm [] in
       let* (head', head_ty, sbs) = infer ctx sbs head in
+      let callee = callee_name head in
+      let given = List.length args in
       (* A group is a run of arguments whose expected types the function
-        type gives: they are checked together, see check_args *)
-      let apply (f', sbs) group =
+        type gives: they are checked together, see check_args. first is
+        which argument of the call it starts with. *)
+      let apply (f', sbs) first group =
         let* (args', sbs) = check_args ctx sbs
+          ~why:(fun i -> Argument (callee, first + i))
           (List.map (fun (_, _, dom, _) -> dom) group)
           (List.map (fun (_, arg, _, _) -> arg) group) in
         Ok (List.fold_left2 (fun f' (at, _, _, cod) arg' ->
           TypedApp (at f', arg', cod)) f' group args', sbs) in
-      let rec go f' f_ty sbs group = function
+      let rec go f' f_ty sbs first group = function
           [] ->
-            let* (f', sbs) = apply (f', sbs) (List.rev group) in
+            let* (f', sbs) = apply (f', sbs) first (List.rev group) in
             Ok (f', f_ty, sbs)
         | arg :: rest as args ->
             let (at, ty) = instantiation sbs f_ty in
             (match as_arrow (apply_subst sbs ty) with
               Some (_, dom, cod) ->
-                go f' cod sbs ((at, arg, dom, cod) :: group) rest
+                go f' cod sbs first ((at, arg, dom, cod) :: group) rest
             (* The arguments so far may tell what the function is *)
             | None when group <> [] ->
-                let* (f', sbs) = apply (f', sbs) (List.rev group) in
-                go f' f_ty sbs [] args
+                let* (f', sbs) = apply (f', sbs) first (List.rev group) in
+                go f' f_ty sbs (first + List.length group) [] args
             | None ->
-                let* (dom, cod, sbs) = expect_fun sbs ty in
-                go f' cod sbs [(at, arg, dom, cod)] rest)
+                let* (dom, cod, sbs) = Result.map_error (function
+                    ExpectedFun typ ->
+                      TooManyArguments { callee; takes = first - 1; given; typ }
+                  | e -> e) (expect_fun sbs ty) in
+                go f' cod sbs first [(at, arg, dom, cod)] rest)
       in
-      go head' head_ty sbs [] args
+      go head' head_ty sbs 1 [] args
 
   | Ins (t, ty_arg) ->
       let* (t', t_ty, sbs) = infer ctx sbs t in
@@ -1231,7 +1321,8 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let* (dec, type_args) = expect_data ctx sbs scrut_ty in
       let result_ty = fresh_meta () in
       let* (typed_branches, sbs) =
-        infer_match_branches ctx sbs dec type_args branches result_ty
+        infer_match_branches ~why:Branches ctx sbs dec type_args branches
+          result_ty
       in
       (* GADT-aware exhaustiveness check using common/types.ml *)
       let covered = List.map (fun (xtor_name, _, _, _) -> xtor_name) branches in
@@ -1283,7 +1374,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
             let inst_args, inst_main = instantiate_ctor xtor type_args in
             let* () = check_type_args type_args in
             let* () = check_ctor_instance ctx sbs xtor type_args inst_main in
-            let* (typed_args, sbs) = check_args ctx sbs inst_args term_args in
+            let* (typed_args, sbs) = check_args ctx sbs
+              ~why:(fun i -> Argument (Some (Path.basename xtor_name), i + 1))
+              inst_args term_args in
             Ok (TypedCtor (dec_name, xtor_name, type_args, typed_args, inst_main), inst_main, sbs))
 
   | Dtor (dec_name, xtor_name, type_args, term_args) ->
@@ -1324,7 +1417,10 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
                 ; expected = List.length expected_term_types
                 ; got = List.length term_args })
             else
-              let* (typed_args, sbs) = check_args ctx sbs expected_term_types term_args in
+              let* (typed_args, sbs) = check_args ctx sbs
+                ~why:(fun i ->
+                  Argument (Some (Path.basename xtor_name), i + 1))
+                expected_term_types term_args in
               Ok (TypedDtor (dec_name, xtor_name, type_args, typed_args, result_ty), result_ty, sbs))
 
   (* ===== Destination Primitives ===== *)
@@ -1340,9 +1436,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       (* Infer type of d, expect dest(a) *)
       let a = fresh_meta () in
       let dest_ty = Dest a in
-      let* (d', _, sbs) = check ctx sbs d dest_ty in
+      let* (d', _, sbs) = check ~why:(Operand "fill") ctx sbs d dest_ty in
       (* Check t against the inner type a *)
-      let* (t', _, sbs) = check ctx sbs t a in
+      let* (t', _, sbs) = check ~why:(Operand "fill") ctx sbs t a in
       let result_ty = unit_sgn in
       Ok (TypedFill (d', t', result_ty), result_ty, sbs)
 
@@ -1352,12 +1448,14 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let* a = match ann with
           Some a -> let* () = check_type_args [a] in Ok a
         | None -> Ok (fresh_meta ()) in
-      let* (p', _, sbs) = check ctx sbs p (Ext Int) in
+      let* (p', _, sbs) =
+        check ~why:(Operand "Unsafe.take") ctx sbs p (Ext Int) in
       Ok (TypedTake (p', a), a, sbs)
 
   (* Unsafe.put(p)(t) : unit   where p: int, t: a *)
   | Put (p, t) ->
-      let* (p', _, sbs) = check ctx sbs p (Ext Int) in
+      let* (p', _, sbs) =
+        check ~why:(Operand "Unsafe.put") ctx sbs p (Ext Int) in
       let* (t', _, sbs) = infer ctx sbs t in
       let result_ty = unit_sgn in
       Ok (TypedPut (p', t', result_ty), result_ty, sbs)
@@ -1367,7 +1465,8 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let* a = match ann with
           Some a -> let* () = check_type_args [a] in Ok a
         | None -> Ok (fresh_meta ()) in
-      let* (t', _, sbs) = check ctx sbs t (Ext Int) in
+      let* (t', _, sbs) =
+        check ~why:(Operand "Unsafe.abort") ctx sbs t (Ext Int) in
       Ok (TypedAbort (t', a), a, sbs)
 
   (* Unsafe.cast{a}(t) : a   where t is of any type: that it is the type a
@@ -1395,7 +1494,7 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let a = fresh_meta () in
       let b = fresh_meta () in
       let t_expected = lack_sgn a b in
-      let* (t', _, sbs) = check ctx sbs t t_expected in
+      let* (t', _, sbs) = check ~why:(Operand "update") ctx sbs t t_expected in
       (* Apply substitution to get the resolved types *)
       let a' = apply_subst sbs a in
       let b' = apply_subst sbs b in
@@ -1413,8 +1512,9 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
       let c = fresh_meta () in
       let t_expected = lack_sgn a (Dest b) in
       let u_expected = lack_sgn b c in
-      let* (t', _, sbs) = check ctx sbs t t_expected in
-      let* (u', _, sbs) = check ctx sbs u u_expected in
+      let why = Operand "compose" in
+      let* (t', _, sbs) = check ~why ctx sbs t t_expected in
+      let* (u', _, sbs) = check ~why ctx sbs u u_expected in
       let a' = apply_subst sbs a in
       let c' = apply_subst sbs c in
       let result_ty = lack_sgn a' c' in
@@ -1424,7 +1524,8 @@ let rec infer (ctx: tc_context) (sbs: subst) (tm: term)
   | Finalize t ->
       let a = fresh_meta () in
       let t_expected = lack_sgn a unit_sgn in
-      let* (t', _, sbs) = check ctx sbs t t_expected in
+      let* (t', _, sbs) =
+        check ~why:(Operand "finalize") ctx sbs t t_expected in
       let result_type = apply_subst sbs a in
       Ok (TypedFinalize (t', result_type), result_type, sbs)
 
@@ -1435,7 +1536,7 @@ and infer_bound (ctx: tc_context) (sbs: subst) (ann: typ option) (rhs: term)
     None -> infer ctx sbs rhs
   | Some ty ->
       let* () = check_annotation ctx ty in
-      check ctx sbs rhs ty
+      check ~why:Annotated ctx sbs rhs ty
 
 (** The destination of an unfold, the destinations it binds, and the
     constructor with all its type arguments *)
@@ -1451,7 +1552,8 @@ and infer_unfold (ctx: tc_context) (sbs: subst) (dvars: var list) (d: term)
       let inst_args, inst_main = instantiate_ctor xtor type_args in
       let* () = check_type_args type_args in
       let* () = check_ctor_instance ctx sbs xtor type_args inst_main in
-      let* (d', _, sbs) = check ctx sbs d (Dest inst_main) in
+      let* (d', _, sbs) =
+        check ~why:(Operand "@") ctx sbs d (Dest inst_main) in
       if List.length dvars <> List.length inst_args then
         Error (XtorArityMismatch
           { xtor = xtor_name
@@ -1461,18 +1563,22 @@ and infer_unfold (ctx: tc_context) (sbs: subst) (dvars: var list) (d: term)
         Ok (d', List.map2 (fun v ty -> (v, Dest ty)) dvars inst_args,
             (dec_name, xtor_name, type_args), sbs)
 
-(** Check a term against an expected type *)
-and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
-    : (typed_term * typ * subst, check_error) result =
+(** Check a term against an expected type, which it has for the reason why *)
+and check ~(why: reason) (ctx: tc_context) (sbs: subst) (tm: term)
+    (expected: typ) : (typed_term * typ * subst, check_error) result =
   match tm with
-    Lam (u, x, None, body) ->
+    At (span, t) ->
+      Result.map_error (locate span) (check ~why ctx sbs t expected)
+
+  | Lam (u, x, None, body) ->
       (* Check lambda against the function type of its own kind *)
       let* (dom, cod, sbs) = match as_arrow (apply_subst sbs expected) with
           Some (u', dom, cod) when u' = u -> Ok (dom, cod, sbs)
         | Some (_, dom, cod) ->
             (* No conversion between -> and -o *)
-            Error (UnificationFailed
-              (apply_subst sbs expected, arrow_sgn u dom cod))
+            Error (TypeMismatch
+              { expected = apply_subst sbs expected
+              ; actual = arrow_sgn u dom cod; why })
         | None ->
             let dom = fresh_meta () in
             let cod = fresh_meta () in
@@ -1481,7 +1587,7 @@ and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
             | None -> Error (ExpectedFun (apply_subst sbs expected)))
       in
       let ctx' = extend_var ctx x (prd dom) in
-      let* (body', _, sbs) = check ctx' sbs body cod in
+      let* (body', _, sbs) = check ~why ctx' sbs body cod in
       let* () = check_usage ctx sbs body' [(x, dom)] in
       let fun_ty = arrow_sgn u dom cod in
       Ok (TypedLam (x, dom, body', fun_ty), fun_ty, sbs)
@@ -1490,20 +1596,20 @@ and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
   | Let (x, ann, rhs, body) ->
       let* (rhs', rhs_ty, sbs) = infer_bound ctx sbs ann rhs in
       let ctx' = extend_var ctx x (prd rhs_ty) in
-      let* (body', _, sbs) = check ctx' sbs body expected in
+      let* (body', _, sbs) = check ~why ctx' sbs body expected in
       let* () = check_usage ctx sbs body' [(x, rhs_ty)] in
       Ok (TypedLet (x, rhs', body', expected), expected, sbs)
 
   | If (cond, then_branch, else_branch) ->
-      let* (cond', _, sbs) = check ctx sbs cond (Ext Bool) in
-      let* (then', _, sbs) = check ctx sbs then_branch expected in
-      let* (else', _, sbs) = check ctx sbs else_branch expected in
+      let* (cond', _, sbs) = check ~why:Condition ctx sbs cond (Ext Bool) in
+      let* (then', _, sbs) = check ~why ctx sbs then_branch expected in
+      let* (else', _, sbs) = check ~why ctx sbs else_branch expected in
       Ok (TypedIf (cond', then', else', expected), expected, sbs)
 
   | Unfold (dvars, d, ctor, body) ->
       let* (d', bindings, ctor, sbs) = infer_unfold ctx sbs dvars d ctor in
       let ctx' = extend_vars ctx (List.map (fun (v, ty) -> (v, prd ty)) bindings) in
-      let* (body', _, sbs) = check ctx' sbs body expected in
+      let* (body', _, sbs) = check ~why ctx' sbs body expected in
       let* () = check_usage ctx sbs body' bindings in
       Ok (TypedUnfold (dvars, d', ctor, body', expected), expected, sbs)
 
@@ -1512,7 +1618,7 @@ and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
       let (scrut', scrut_ty) = instantiate sbs scrut' scrut_ty in
       let* (dec, type_args) = expect_data ctx sbs scrut_ty in
       let* (typed_branches, sbs) =
-        infer_match_branches ctx sbs dec type_args branches expected
+        infer_match_branches ~why ctx sbs dec type_args branches expected
       in
       (* GADT-aware exhaustiveness check using common/types.ml *)
       let covered = List.map (fun (xtor_name, _, _, _) -> xtor_name) branches in
@@ -1546,12 +1652,14 @@ and check (ctx: tc_context) (sbs: subst) (tm: term) (expected: typ)
       let (tm', actual) = match apply_subst sbs expected with
           Forall _ -> (tm', actual)
         | _ -> instantiate sbs tm' actual in
-      let* sbs = unify_or_error expected actual sbs in
+      let* sbs = expect ~why expected actual sbs in
       Ok (tm', expected, sbs)
 
-(** Check arguments against expected types. Functions without annotation
-    are checked last: the other arguments may tell what they are applied to. *)
-and check_args (ctx: tc_context) (sbs: subst) (expected: typ list) (args: term list)
+(** Check arguments against expected types; why says what each one is, by
+    its position from 0. Functions without annotation are checked last: the
+    other arguments may tell what they are applied to. *)
+and check_args ~(why: int -> reason) (ctx: tc_context) (sbs: subst)
+    (expected: typ list) (args: term list)
     : (typed_term list * subst, check_error) result =
   if List.length expected <> List.length args then
     failwith "check_args: arity mismatch"
@@ -1559,21 +1667,25 @@ and check_args (ctx: tc_context) (sbs: subst) (expected: typ list) (args: term l
     let steps = List.mapi (fun i (arg, exp) -> (i, arg, exp))
       (List.combine args expected) in
     let (functions, others) = List.partition (fun (_, arg, _) ->
-      match arg with Lam (_, _, None, _) -> true | _ -> false) steps in
+      match bare arg with Lam (_, _, None, _) -> true | _ -> false) steps in
     let* (typed, sbs) = List.fold_left (fun acc (i, arg, exp) ->
       let* (typed, sbs) = acc in
-      let* (arg', _, sbs) = check ctx sbs arg exp in
+      let* (arg', _, sbs) = check ~why:(why i) ctx sbs arg exp in
       Ok ((i, arg') :: typed, sbs)
     ) (Ok ([], sbs)) (others @ functions) in
     Ok (List.map (fun (i, _, _) -> List.assoc i typed) steps, sbs)
 
-(** Type check match branches (data elimination) *)
-and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
-    (type_args: typ list) (branches: branch list) (result_ty: typ)
+(** Type check match branches (data elimination). What is wrong with a
+    branch itself is at its pattern. *)
+and infer_match_branches ~(why: reason) (ctx: tc_context) (sbs: subst)
+    (dec: dec) (type_args: typ list) (branches: branch list) (result_ty: typ)
     : (typed_clause list * subst, check_error) result =
   let rec go sbs acc = function
       [] -> Ok (List.rev acc, sbs)
-    | (xtor_name, ty_vars, tm_vars, body) :: rest ->
+    | ((_, _, _, body) as branch) :: rest ->
+        let* (clause, sbs) = at_place body (one sbs branch) in
+        go sbs (clause :: acc) rest
+  and one sbs (xtor_name, ty_vars, tm_vars, body) =
         (match find_xtor dec xtor_name with
           None -> Error (UnboundXtor (dec.name, xtor_name))
         | Some xtor ->
@@ -1663,7 +1775,8 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
               let ctx' = extend_vars ctx'
                 (List.combine tm_vars inst_args')
               in
-              let* (body', _, branch_sbs) = check ctx' branch_sbs body refined_result_ty in
+              let* (body', _, branch_sbs) =
+                check ~why ctx' branch_sbs body refined_result_ty in
               let* () = check_usage ctx' branch_sbs body'
                 (List.combine tm_vars inst_args') in
               (* After type-checking, convert local GADT metas back to their original TVars.
@@ -1702,7 +1815,7 @@ and infer_match_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                 if Ident.contains_key k s || List.exists (Ident.equal k) local
                 then s else Ident.add k ty s
               ) sbs (Ident.to_list branch_sbs) in
-              go sbs (clause :: acc) rest)
+              Ok (clause, sbs))
   in
   go sbs [] branches
 
@@ -1712,7 +1825,10 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
     : (typed_clause list * subst, check_error) result =
   let rec go sbs acc = function
       [] -> Ok (List.rev acc, sbs)
-    | (xtor_name, ty_vars, tm_vars, body) :: rest ->
+    | ((_, _, _, body) as branch) :: rest ->
+        let* (clause, sbs) = at_place body (one sbs branch) in
+        go sbs (clause :: acc) rest
+  and one sbs (xtor_name, ty_vars, tm_vars, body) =
         (match find_xtor dec xtor_name with
           None -> Error (UnboundXtor (dec.name, xtor_name))
         | Some xtor ->
@@ -1761,12 +1877,14 @@ and infer_new_branches (ctx: tc_context) (sbs: subst) (dec: dec)
                   })
               else
                 let ctx' = extend_vars ctx' (List.combine tm_vars param_types) in
-                let* (body', _, sbs) = check ctx' sbs body result_ty in
+                let* (body', _, sbs) =
+                  check ~why:(Returned (Path.basename xtor_name)) ctx' sbs
+                    body result_ty in
                 let* () = check_usage ctx' sbs body'
                   (List.combine tm_vars param_types) in
                 let clause =
                   (xtor_name, ty_vars, tm_vars, resolve_names sbs names body') in
-                go sbs (clause :: acc) rest)
+                Ok (clause, sbs))
   in
   go sbs [] branches
 
@@ -1842,7 +1960,7 @@ let check_definition (ctx: tc_context) (def: term_def)
   let ctx = extend_vars ctx (List.map (fun (v, t) -> (v, prd t)) def.term_params) in
   (* Check body against declared return type *)
   let* (body', _, sbs) =
-    check ctx Ident.emptytbl def.body def.return_type in
+    check ~why:Result_declared ctx Ident.emptytbl def.body def.return_type in
   let* () = check_usage ctx sbs body' def.term_params in
   let* () = check_inferred ctx sbs body' in
   (* Every type has to be known by now *)
@@ -1859,4 +1977,5 @@ let check_definition (ctx: tc_context) (def: term_def)
     ; term_params = def.term_params
     ; return_type = def.return_type
     ; body = body'
+    ; origin = def.origin
     }

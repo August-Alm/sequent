@@ -154,7 +154,9 @@ let main: int = triple_sum(Vec.append{int}{succ(zero)}{succ(zero)}(one)(one))
   (* Test 10: The type of head asks for a vector that is not empty *)
   run_reject_test ~libs
     ~name: "Reject: head of an empty vector"
-    ~expected: "≠ Stdlib.Vec.vec(int)('Stdlib.Nat.nat.zero)"
+    ~code: "E0308" ~line: 4
+    ~shows: ["found Stdlib.Vec.vec(int)('Stdlib.Nat.nat.zero)";
+             "note: this is argument 1 of `Stdlib.Vec.head`"]
     {|
 open Stdlib
 
@@ -243,7 +245,7 @@ let main: int =
   (* Test 15: A freed array is gone *)
   run_reject_test ~libs
     ~name: "Reject: array used after free"
-    ~expected: "linear variable a must be used exactly once, but is used more than once"
+    ~code: "E0401" ~line: 6
     {|
 open Stdlib
 open Tuple
@@ -259,7 +261,7 @@ let main: int =
   (* Test 16: An array has to be freed *)
   run_reject_test ~libs
     ~name: "Reject: array that is never freed"
-    ~expected: "linear variable b must be used exactly once, but is never used"
+    ~code: "E0402" ~line: 7
     {|
 open Stdlib
 open Tuple
@@ -601,7 +603,7 @@ let main: int =
   (* Test 32: close ends a file *)
   run_reject_test ~libs
     ~name: "Reject: a file written after it is closed"
-    ~expected: "linear variable f must be used exactly once, but is used more than once"
+    ~code: "E0401" ~line: 5
     {|
 open Stdlib
 
@@ -616,7 +618,7 @@ let main: int =
   (* Test 33: and only close ends it *)
   run_reject_test ~libs
     ~name: "Reject: a file that is not closed"
-    ~expected: "linear variable f must be used exactly once, but is never used"
+    ~code: "E0402" ~line: 6
     {|
 open Stdlib
 
@@ -668,7 +670,7 @@ let main: int =
   (* Test 35: The file that may be there is linear as a file is *)
   run_reject_test ~libs
     ~name: "Reject: a file that may be there is dropped"
-    ~expected: "linear variable _ must be used exactly once, but is never used"
+    ~code: "E0402" ~line: 5
     {|
 open Stdlib
 
@@ -873,7 +875,7 @@ let main: int =
   (* Test 41: The elements of a set are copied: a linear type has none *)
   run_reject_test ~libs
     ~name: "Reject: a set of strings"
-    ~expected: "the type t does not match its specification"
+    ~code: "E0504" ~line: 5
     {|
 open Stdlib
 
@@ -1215,7 +1217,8 @@ let main: int =
   (* Test 52: The first read ties the share to its lifetime *)
   run_reject_test ~libs
     ~name: "Reject: a read with the key of another lifetime"
-    ~expected: "Stdlib.LentStr.share(l) ≠ Stdlib.LentStr.share(l)"
+    ~code: "E0308" ~line: 10
+    ~shows: ["expected Stdlib.LentStr.share(l), found Stdlib.LentStr.share(l)"]
     {|
 open Stdlib
 
@@ -1234,7 +1237,7 @@ let main: int =
   (* Test 53: The key is gone when the lifetime is over *)
   run_reject_test ~libs
     ~name: "Reject: a read after the lifetime is over"
-    ~expected: "linear variable n must be used exactly once, but is used more than once"
+    ~code: "E0401" ~line: 6
     {|
 open Stdlib
 
@@ -1251,7 +1254,7 @@ let main: int =
   (* Test 54: What is lent has to come back *)
   run_reject_test ~libs
     ~name: "Reject: a lent string that is never reclaimed"
-    ~expected: "linear variable x must be used exactly once, but is never used"
+    ~code: "E0402" ~line: 7
     {|
 open Stdlib
 
@@ -1267,7 +1270,7 @@ let main: int =
   (* Test 55: A writer that is lent on is gone until it comes back *)
   run_reject_test ~libs
     ~name: "Reject: a write while the writer is lent on"
-    ~expected: "linear variable m must be used exactly once, but is used more than once"
+    ~code: "E0401" ~line: 7
     {|
 open Stdlib
 
@@ -1291,7 +1294,9 @@ let main: int =
   (* Test 56: The share of a writer needs the keys of both lifetimes *)
   run_reject_test ~libs
     ~name: "Reject: a read after the shorter lifetime is over"
-    ~expected: "Stdlib.LentStr.share(l) ≠ Stdlib.LentStr.share('Stdlib.Life.lifetime.meet(l)(l))"
+    ~code: "E0308" ~line: 12
+    ~shows: ["expected Stdlib.LentStr.share(l), found \
+              Stdlib.LentStr.share('Stdlib.Life.lifetime.meet(l)(l))"]
     {|
 open Stdlib
 
@@ -1312,7 +1317,8 @@ let main: int =
   (* Test 57: A share is to read *)
   run_reject_test ~libs
     ~name: "Reject: a write through a share"
-    ~expected: "Stdlib.LentStr.mut(l) ≠ Stdlib.LentStr.share("
+    ~code: "E0308" ~line: 8
+    ~shows: ["expected Stdlib.LentStr.mut(l), found Stdlib.LentStr.share("]
     {|
 open Stdlib
 
@@ -1573,7 +1579,8 @@ let main: int = use(std(()))
   (* Test 67: The arrays are linear: the hidden type is bound with lin *)
   run_reject_test ~libs
     ~name: "Reject: the type of arrays hidden as an unrestricted type"
-    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type Stdlib.Array.t"
+    ~code: "E0411" ~line: 9
+    ~shows: ["the linear type Stdlib.Array.t"]
     {|
 open Stdlib
 

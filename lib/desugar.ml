@@ -16,8 +16,15 @@ module Env = Melcore.Module_lang.Env
 module Typing = Melcore.Module_lang.Typing
 module StringMap = Utility.StringMap
 module Prim = Common.Types.Prim
+module D = Common.Diagnostic
 
 type data_sort = Common.Types.data_sort
+
+(* An error of the program. It is at the term, type or item around it. *)
+let fail ?help (code: string) (message: string) = D.fail ?help ~code message
+
+let names (scope: 'a StringMap.t) : string list =
+  List.map fst (StringMap.bindings scope)
 
 (* A named signature as the type of the modules that are values: its
   abstract types with their kinds, its manifest types, its values with the
@@ -47,7 +54,10 @@ type package =
   - local_modules: those modules, by name
   - aliases: the modules in scope that stand for other modules
   - env: what the modules in scope declare; M.x is looked up there
-  - monad: the module of the innermost do M { .. } around a term *)
+  - monad: the module of the innermost do M { .. } around a term
+  - scope: the names of the modules around, outermost first
+  - places: where the modules, types and values are defined, as found so
+    far *)
 type conv_ctx =
   { type_vars: Ident.t StringMap.t
   ; term_vars: Ident.t StringMap.t
@@ -63,9 +73,12 @@ type conv_ctx =
   ; aliases: Path.subst
   ; env: Env.t
   ; monad: string option
+  ; scope: string list
+  ; places: (Ident.t * span) list ref
   }
 
-let empty_ctx : conv_ctx =
+(* The context of a program that nothing is known of yet *)
+let empty_ctx () : conv_ctx =
   { type_vars = StringMap.empty
   ; term_vars = StringMap.empty
   ; type_symbols = StringMap.empty
@@ -80,6 +93,8 @@ let empty_ctx : conv_ctx =
   ; aliases = Path.none
   ; env = Env.empty
   ; monad = None
+  ; scope = []
+  ; places = ref []
   }
 
 let add_type_var ctx name id =
@@ -116,12 +131,14 @@ let module_path (ctx: conv_ctx) (name: string) : Path.t =
     [] -> failwith "Empty module name"
   | root :: fields ->
       if List.mem_assoc root ctx.local_modules then
-        failwith ("The module " ^ root ^ " is opened from a value: it has \
+        fail "E0521" ("The module " ^ root ^ " is opened from a value: it has \
           only the types and values of its signature");
       (match StringMap.find_opt root ctx.modules with
         Some path ->
           Path.path (List.fold_left Path.access path fields) ctx.aliases
-      | None -> failwith ("Unbound module: " ^ root))
+      | None ->
+          fail "E0205" ?help:(D.did_you_mean root (names ctx.modules))
+            ("Unbound module: " ^ root))
 
 (* M.N.x names x in the module M.N: that module and x, if name is qualified *)
 let qualified (ctx: conv_ctx) (name: string) : (Path.t * string) option =
@@ -174,17 +191,59 @@ let lookup_term_symbol ctx name =
       let path = Path.access m x in
       Option.map (fun _ -> path) (find_opt Env.find_value ctx path)
 
+(* What a name that is not bound could be a misspelling of: for M.x a
+  component of M, as fields finds them, or else a name in scope *)
+let did_you_mean (ctx: conv_ctx) (name: string) (in_scope: string list)
+    (fields: string * Env.binding -> string list) : string option =
+  match qualified ctx name with
+    None -> D.did_you_mean name in_scope
+  | Some (m, x) ->
+      let prefix = String.sub name 0 (String.length name - String.length x) in
+      let components = Option.value ~default:[]
+        (find_opt Env.find_components ctx m) in
+      D.did_you_mean name
+        (List.map (fun y -> prefix ^ y) (List.concat_map fields components))
+
+(* A name of a term is a variable, a definition or an xtor *)
+let unbound_name ?span (ctx: conv_ctx) (x: string) =
+  let fields = function
+      (y, Env.Value _) -> [y]
+    | (_, Env.Type { Mod.kind = Declared dec; manifest = None }) ->
+        List.map (fun (xtor: MT.xtor) -> Path.basename xtor.name) dec.xtors
+    | (_, (Env.Type _ | Env.Module _)) -> [] in
+  let in_scope =
+    names ctx.term_vars @ names ctx.term_symbols @ names ctx.xtor_symbols in
+  D.fail ?span ?help:(did_you_mean ctx x in_scope fields) ~code:"E0201"
+    ("Unbound name: " ^ x)
+
+let unbound_xtor ?span (ctx: conv_ctx) (where: string) (x: string) =
+  let fields = function
+      (_, Env.Type { Mod.kind = Declared dec; manifest = None }) ->
+        List.map (fun (xtor: MT.xtor) -> Path.basename xtor.name) dec.xtors
+    | (_, (Env.Type _ | Env.Value _ | Env.Module _)) -> [] in
+  D.fail ?span ?help:(did_you_mean ctx x (names ctx.xtor_symbols) fields)
+    ~code:"E0202" ("Unbound constructor in " ^ where ^ ": " ^ x)
+
+let unbound_type (ctx: conv_ctx) (x: string) =
+  let fields = function
+      (y, Env.Type _) -> [y] | (_, (Env.Value _ | Env.Module _)) -> [] in
+  let in_scope =
+    names ctx.type_vars @ names ctx.type_symbols @ names ctx.type_aliases
+    @ names ctx.local_types @ ["int"; "bool"; "float"; "unit"] in
+  fail "E0203" ?help:(did_you_mean ctx x in_scope fields)
+    ("Unbound type: " ^ x)
+
 (* The value x of the module of the do around, and what it declares: form
   is what stands for a call of it. A module that is opened from a value has
   it as a variable. *)
 let monad_member (ctx: conv_ctx) (form: string) (x: string)
     : Trm.term * Trm.def_sig =
   match ctx.monad with
-    None -> failwith (form ^ " outside of do M { .. }")
+    None -> fail "E0608" (form ^ " outside of do M { .. }")
   | Some m ->
       let name = m ^ "." ^ x in
       let missing () =
-        failwith (form ^ " in do " ^ m ^ ": the module has no " ^ x) in
+        fail "E0609" (form ^ " in do " ^ m ^ ": the module has no " ^ x) in
       (match List.assoc_opt m ctx.local_modules with
         Some p ->
           (match lookup_term_var ctx name,
@@ -218,7 +277,7 @@ let bounded_kind (u: Common.Uses.use) (k: MT.typ) : MT.typ =
   let rec of_types = function
       MT.Base _ -> true | MT.Arrow (_, result) -> of_types result | _ -> false in
   if of_types k then MT.bounded u k
-  else failwith "A usage bound is for a variable that stands for types"
+  else fail "E0214" "A usage bound is for a variable that stands for types"
 
 (* Convert an AST kind to a Melcore type (used as a kind).
   - type -> Base (Typ Unr)
@@ -238,7 +297,11 @@ let rec kind_of_ast_ctx (ctx: conv_ctx) : ast_kind -> MT.typ = function
           (match lookup_xtor_symbol ctx name with
             Some (data_path, xtor, _ds) ->
               MT.PromotedCtor (data_path, xtor.name, args')
-          | None -> failwith ("Unknown kind: " ^ name)))
+          | None ->
+              fail "E0204"
+                ?help:(D.did_you_mean name
+                  (names ctx.type_symbols @ names ctx.xtor_symbols))
+                ("Unknown kind: " ^ name)))
 
 (* kind_of_ast without context - only works for simple kinds (type, arrows) *)
 let rec kind_of_ast : ast_kind -> MT.typ = function
@@ -267,26 +330,27 @@ let rec params_of_kind : ast_kind -> MT.typ list = function
 
 (* Substitute type variable names in AST types (for expanding type aliases) *)
 let rec subst_ast_typ (subst: (string * ast_typ) list) (ty: ast_typ) : ast_typ =
-  match ty with
+  let re node = { ty with node } in
+  match ty.node with
     AST_TyVar x ->
       (match List.assoc_opt x subst with
         Some replacement -> replacement
       | None -> ty)
   | AST_TyApp (t, args) ->
-      AST_TyApp (subst_ast_typ subst t, List.map (subst_ast_typ subst) args)
+      re (AST_TyApp (subst_ast_typ subst t, List.map (subst_ast_typ subst) args))
   | AST_TyFun (u, t1, t2) ->
-      AST_TyFun (u, subst_ast_typ subst t1, subst_ast_typ subst t2)
+      re (AST_TyFun (u, subst_ast_typ subst t1, subst_ast_typ subst t2))
   | AST_TyAll ((x, k), t) ->
       (* Remove shadowed binding from substitution *)
       let subst' = List.filter (fun (y, _) -> y <> x) subst in
-      AST_TyAll ((x, k), subst_ast_typ subst' t)
+      re (AST_TyAll ((x, k), subst_ast_typ subst' t))
   | AST_TyPackage (s, types) ->
-      AST_TyPackage (s,
-        List.map (fun (t, ty) -> (t, subst_ast_typ subst ty)) types)
+      re (AST_TyPackage (s,
+        List.map (fun (t, ty) -> (t, subst_ast_typ subst ty)) types))
 
 (* The names in the body of an alias that its arguments do not replace *)
 let rec free_names (params: string list) (ty: ast_typ) : string list =
-  match ty with
+  match ty.node with
     AST_TyVar x -> if List.mem x params then [] else [x]
   | AST_TyApp (t, args) -> List.concat_map (free_names params) (t :: args)
   | AST_TyFun (_, t1, t2) -> free_names params t1 @ free_names params t2
@@ -303,7 +367,8 @@ let check_aliases_acyclic (ctx: conv_ctx) : unit =
       None -> ()
     | Some (params, body, _) ->
         if List.mem name expanding then
-          failwith ("Type alias " ^ name ^ " is defined in terms of itself");
+          D.fail ~span:body.span ~code:"E0212"
+            ("Type alias " ^ name ^ " is defined in terms of itself");
         List.iter (visit (name :: expanding))
           (free_names (List.map fst params) body)
   in
@@ -327,7 +392,7 @@ let package_typ (p: package) (types: (Ident.t * MT.typ) list) (t: MT.typ)
           Some head -> MT.app head args
         | None ->
             if Option.is_some (find p.manifest name) then
-              failwith ("The signature " ^ p.signature ^ " is not the type \
+              fail "E0522" ("The signature " ^ p.signature ^ " is not the type \
                 of a value: it mentions its type " ^ Path.name name ^
                 " without all the arguments");
             MT.Sgn (name, args))
@@ -341,7 +406,8 @@ let package_dec (p: package) (at: string list) : MT.dec =
   let names = List.map (fun (id, _) -> Ident.name id) p.abstract in
   List.iter (fun t ->
     if not (List.mem t names) then
-      failwith ("The signature " ^ p.signature ^ " has no abstract type " ^ t)
+      fail "E0523" ?help:(D.did_you_mean t names)
+        ("The signature " ^ p.signature ^ " has no abstract type " ^ t)
   ) at;
   let at = List.filter (fun t -> List.mem t at) names in
   match List.assoc_opt at !(p.decs) with
@@ -384,7 +450,8 @@ let type_params_of_ast (ctx: conv_ctx) (params: type_args)
   (List.rev params, ctx)
 
 let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
-  match ty with
+  D.located ty.span (fun () ->
+  match ty.node with
     AST_TyVar x ->
       (* Check for primitive types first *)
       (match x with
@@ -417,7 +484,7 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
                           (* Or as a definition without parameters *)
                           (match lookup_term_symbol ctx x with
                             Some path -> MT.PromotedFun (path, [])
-                          | None -> failwith ("Unbound type variable: " ^ x)))))))
+                          | None -> unbound_type ctx x))))))
 
   | AST_TyApp (t, args) ->
       (* Type application: could be List(int), algebra(b)(c), succ(n) etc.
@@ -425,19 +492,19 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
         If the head is a type symbol name, we create Sgn(name, all_args).
         If the head is a promoted constructor, we create PromotedCtor.
         Special case: dest(a) becomes MT.Dest(a). *)
-      let rec collect_ty_app head acc =
-        match head with
+      let rec collect_ty_app (head: ast_typ) acc =
+        match head.node with
           AST_TyApp (h, more_args) -> collect_ty_app h (more_args @ acc)
         | _ -> (head, acc)
       in
       let (head, all_args) = collect_ty_app t args in
       (* Special case: dest(a) is the primitive destination type *)
-      (match head, all_args with
+      (match head.node, all_args with
         AST_TyVar "dest", [a] -> MT.Dest (typ_of_ast ctx a)
       | AST_TyVar "unit", [] -> MT.unit_sgn
       | AST_TyVar "lack", [a; b] -> MT.lack_sgn (typ_of_ast ctx a) (typ_of_ast ctx b)
       | _ ->
-          (match head with
+          (match head.node with
             AST_TyVar name when StringMap.mem name ctx.local_types ->
               StringMap.find name ctx.local_types
                 (List.map (typ_of_ast ctx) all_args)
@@ -446,7 +513,7 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
               (match lookup_type_alias ctx name with
                 Some ((params, body, _) as alias) ->
                   if List.length params < List.length all_args then
-                    failwith ("Type alias " ^ name ^ " expects " ^ 
+                    fail "E0211" ("Type alias " ^ name ^ " expects " ^ 
                               string_of_int (List.length params) ^ " arguments, got " ^
                               string_of_int (List.length all_args))
                   else if List.length all_args < List.length params then
@@ -474,11 +541,10 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
                               (* Or the call of a definition *)
                               (match lookup_term_symbol ctx name with
                                 Some path -> MT.PromotedFun (path, all_args')
-                              | None ->
-                                  failwith ("Unknown type in application: " ^ name))))))
+                              | None -> unbound_type ctx name)))))
           | _ ->
               (* Complex type in function position - not supported *)
-              failwith "Complex type application not supported"))
+              fail "E0213" "Complex type application not supported"))
 
   | AST_TyFun (u, t1, t2) -> (* TODO: Is this really correct? Doesn't handle polarization *)
       MT.arrow_sgn u (typ_of_ast ctx t1) (typ_of_ast ctx t2)
@@ -491,14 +557,16 @@ let rec typ_of_ast (ctx: conv_ctx) (ty: ast_typ) : MT.typ =
 
   | AST_TyPackage package ->
       let (_, dec, at) = package_at ctx package in
-      MT.Sgn (dec.name, at)
+      MT.Sgn (dec.name, at))
 
 (* The declaration for S with type t = a .., and the types that it is at *)
 and package_at (ctx: conv_ctx) ((s, types): ast_package)
     : package * MT.dec * MT.typ list =
   let p = match List.assoc_opt s ctx.packages with
       Some p -> Lazy.force p
-    | None -> failwith ("Unbound signature: " ^ s) in
+    | None ->
+        fail "E0206" ?help:(D.did_you_mean s (names ctx.signatures))
+          ("Unbound signature: " ^ s) in
   let dec = package_dec p (List.map fst types) in
   (p, dec, List.map (fun (v, _) ->
     typ_of_ast ctx (List.assoc (Ident.name v) types)
@@ -604,10 +672,15 @@ let xtor_of_ast (ctx: conv_ctx) (dec_path: Path.t) (ds: Common.Types.data_sort) 
   in
 
   (* Matching could not tell if the xtor applies *)
-  if calls_definition main_from_ast then
-    failwith ("The " ^
+  if calls_definition main_from_ast then begin
+    let written = match ds with
+        Common.Types.Data -> List.nth_opt (List.rev xtor.term_args) 0
+      | Common.Types.Codata -> List.nth_opt xtor.term_args 0 in
+    D.fail ?span:(Option.map (fun (ty: ast_typ) -> ty.span) written)
+      ~code:"E0216" ("The " ^
       (if ds = Common.Types.Data then "result" else "receiver") ^
-      " type of " ^ xtor.name ^ " must not call a definition");
+      " type of " ^ xtor.name ^ " must not call a definition")
+  end;
   
   (* Wrap arguments as chiral types; only destinations are linear *)
   let chiral_args = List.map MT.prd arguments in
@@ -699,14 +772,15 @@ let build_signatures (ctx: conv_ctx) (tdefs: ast_type_def list) : conv_ctx =
 (* Helper to collect applications and instantiations from an AST term.
   Returns (head, ty_args, tm_args) where head is the base term being applied. *)
 let rec collect_apps (trm: ast) : ast * ast_typ list * ast list =
-  match trm with
+  match trm.node with
     AST_App (t, u) ->
       let head, ty_args, tm_args = collect_apps t in
       (head, ty_args, tm_args @ [u])
   | AST_Ins (t, ty) ->
       let head, ty_args, tm_args = collect_apps t in
       if tm_args <> [] then
-        failwith "Type instantiation after term application is not allowed"
+        D.fail ~span:ty.span ~code:"E0601"
+          "Type instantiation after term application is not allowed"
       else
         (head, ty_args @ [ty], tm_args)
   | _ -> (trm, [], [])
@@ -714,17 +788,19 @@ let rec collect_apps (trm: ast) : ast * ast_typ list * ast list =
 (* A call with each argument &y as y, and those y. Only the arguments of
   the call itself count, not what is inside of them. *)
 let rec without_lending (trm: ast) : ast * string list =
-  let plain = function AST_Lent y -> AST_Var y | arg -> arg in
-  let lent = function AST_Lent y -> [y] | _ -> [] in
-  match trm with
+  let plain (arg: ast) =
+    match arg.node with AST_Lent y -> { arg with node = AST_Var y } | _ -> arg in
+  let lent (arg: ast) = match arg.node with AST_Lent y -> [y] | _ -> [] in
+  match trm.node with
     AST_App (f, arg) ->
       let (f', ys) = without_lending f in
-      (AST_App (f', plain arg), ys @ lent arg)
+      ({ trm with node = AST_App (f', plain arg) }, ys @ lent arg)
   | AST_Ins (f, ty) ->
       let (f', ys) = without_lending f in
-      (AST_Ins (f', ty), ys)
+      ({ trm with node = AST_Ins (f', ty) }, ys)
   | AST_Xtor (name, tys, args) ->
-      (AST_Xtor (name, tys, List.map plain args), List.concat_map lent args)
+      ({ trm with node = AST_Xtor (name, tys, List.map plain args) },
+       List.concat_map lent args)
   | _ -> (trm, [])
 
 (* The operators on memory are the names of Unsafe, which is no module that
@@ -736,11 +812,11 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
     : Trm.term option =
   let call ?(ty_params=0) (params: int) (make: Trm.term list -> Trm.term) =
     if List.length ty_args > ty_params then
-      failwith (name ^
+      fail "E0602" (name ^
         (if ty_params = 0 then " takes no type argument"
          else " takes one type argument"))
     else if List.length args <> params then
-      failwith (Printf.sprintf "%s takes %d argument%s, not %d" name params
+      fail "E0602" (Printf.sprintf "%s takes %d argument%s, not %d" name params
         (if params = 1 then "" else "s") (List.length args))
     else Some (make (List.map term args))
   in
@@ -772,7 +848,7 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
         Trm.Cast (Option.map typ (List.nth_opt ty_args 0), List.hd args))
   | _ ->
       if String.starts_with ~prefix:"Unsafe." name
-      then failwith ("Unknown operator: " ^ name)
+      then fail "E0207" ("Unknown operator: " ^ name)
       else None
 
 (* The body of let extern f(x: int)(y: float)..: int = "name": the C
@@ -780,7 +856,7 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
   nothing checks that the function takes and returns that. A parameter ()
   passes nothing. *)
 let extern_call (def: string) (symbol: string) (s: Trm.def_sig) : Trm.term =
-  let fail msg = failwith ("extern " ^ def ^ ": " ^ msg) in
+  let fail msg = fail "E0603" ("extern " ^ def ^ ": " ^ msg) in
   let is_int = function MT.Ext Int -> true | _ -> false in
   let is_float = function MT.Ext Float -> true | _ -> false in
   let is_unit = function
@@ -817,8 +893,23 @@ let rec eta (tys: int) (tms: int) (t: Trm.term) (ty: MT.typ) : Trm.term =
             eta 0 (tms - 1) (Trm.App (t, Trm.Var x)) cod)
       | _ -> t)
 
+(* The place of the name that a call or a pattern starts with *)
+let head_span (span: span) (name: string) : span =
+  { span with D.last =
+      { span.first with D.column = span.first.column + String.length name } }
+
+(* A term with its place. A let and a function are at the variables they
+  bind: what the checker reports for them is about those. *)
 let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
-  match trm with
+  D.located trm.span (fun () ->
+    match trm.node with
+      AST_Let _ | AST_Lam _ -> node_of_ast ctx trm
+    | _ -> Trm.At (trm.span, node_of_ast ctx trm))
+
+and node_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
+  (* What stands for the term is where the term is *)
+  let re node = { trm with node } in
+  match trm.node with
     AST_Unit -> Trm.Ctor (Prim.unit_sym, Prim.the_unit_sym, [], [])
   | AST_Lit v -> Trm.Lit v
 
@@ -826,10 +917,10 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
     that Str names where the literal stands *)
   | AST_String s ->
       let member x =
-        match (try lookup_term_symbol ctx ("Str." ^ x) with Failure _ -> None) with
+        match (try lookup_term_symbol ctx ("Str." ^ x) with D.Error _ -> None) with
           Some path -> Trm.Sym path
         | None ->
-            failwith ("A string literal needs the module Str and its " ^ x)
+            fail "E0604" ("A string literal needs the module Str and its " ^ x)
       in
       let call f args = List.fold_left (fun t arg -> Trm.App (t, arg)) f args in
       let int n = Trm.Lit (IntVal (Int64.of_int n)) in
@@ -862,12 +953,12 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
               (match lookup_xtor_symbol ctx x with
                 Some (dec_path, xtor, Data) -> Trm.Ctor (dec_path, xtor.name, [], [])
               | Some (dec_path, xtor, Codata) -> Trm.Dtor (dec_path, xtor.name, [], [])
-              | None -> failwith ("Unbound variable: " ^ x))))
+              | None -> unbound_name ctx x)))
   
   | AST_App _ | AST_Ins _ ->
       (* Collect all nested apps and ins to handle xtor applications correctly *)
       let head, ty_args, tm_args = collect_apps trm in
-      (match head with
+      (match head.node with
         AST_Var x ->
           (* Check if head is a term variable - regular application *)
           (match unsafe_operator (term_of_ast ctx) (typ_of_ast ctx) x ty_args
@@ -902,7 +993,7 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
                       (match ds with
                         Data -> Trm.Ctor (dec_path, xtor.name, ty_args', tm_args')
                       | Codata -> Trm.Dtor (dec_path, xtor.name, ty_args', tm_args'))
-                  | None -> failwith ("Unbound: " ^ x))))
+                  | None -> unbound_name ~span:head.span ctx x)))
       | _ ->
           (* General case: head is not a simple variable *)
           let base = term_of_ast ctx head in
@@ -924,11 +1015,12 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
             Trm.All ((x_id, k), process_ty_args ctx_ty' rest)
       and process_tm_args ctx_tm = function
           [] -> term_of_ast ctx_tm body
-        | (x, ty_opt) :: rest ->
-            let x_id = Ident.mk x in
+        | ((x: binder), ty_opt) :: rest ->
+            let x_id = Ident.mk x.node in
             let ty_opt' = Option.map (typ_of_ast ctx_tm) ty_opt in
-            let ctx_tm' = add_term_var ctx_tm x x_id in
-            Trm.Lam (u, x_id, ty_opt', process_tm_args ctx_tm' rest)
+            let ctx_tm' = add_term_var ctx_tm x.node x_id in
+            Trm.At (x.span,
+              Trm.Lam (u, x_id, ty_opt', process_tm_args ctx_tm' rest))
       in
       process_ty_args ctx ty_args
   
@@ -938,18 +1030,19 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
         (_, []) ->
           let t' = term_of_ast ctx t in
           let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
-          let x_id = Ident.mk x in
-          let ctx' = add_term_var ctx x x_id in
-          Trm.Let (x_id, ty_opt', t', term_of_ast ctx' u)
-      | (_, [y]) when x = y ->
-          failwith ("let " ^ x ^ " = f(&" ^ x ^ "): the result and what \
-            comes back need two names")
+          let x_id = Ident.mk x.node in
+          let ctx' = add_term_var ctx x.node x_id in
+          Trm.At (x.span, Trm.Let (x_id, ty_opt', t', term_of_ast ctx' u))
+      | (_, [y]) when x.node = y ->
+          fail "E0605" ("let " ^ x.node ^ " = f(&" ^ x.node ^ "): the result \
+            and what comes back need two names")
       | (call, [y]) ->
           let u = match ty_opt with
               None -> u
-            | Some _ -> AST_Let (x, ty_opt, AST_Var x, u) in
-          term_of_ast ctx (AST_LetPair ([x; y], call, u))
-      | (_, _) -> failwith "Only one argument of a call can have an &")
+            | Some _ ->
+                re (AST_Let (x, ty_opt, { node = AST_Var x.node; span = x.span }, u)) in
+          term_of_ast ctx (re (AST_LetPair ([x.node; y], call, u)))
+      | (_, _) -> fail "E0606" "Only one argument of a call can have an &")
 
   (* The constructor of the type of such values, at the types of M and on
     its values. A value with parameters is passed as a function that calls
@@ -958,13 +1051,13 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       let (p, dec, at) = package_at ctx package in
       let xtor = List.hd dec.xtors in
       let missing what x =
-        failwith ("(module " ^ m ^ ": " ^ p.signature ^ "): the module " ^
+        fail "E0524" ("(module " ^ m ^ ": " ^ p.signature ^ "): the module " ^
           m ^ " has no " ^ what ^ " " ^ x) in
       let types = List.map (fun (id, _) ->
         let x = m ^ "." ^ Ident.name id in
         if not (StringMap.mem x ctx.local_types)
            && type_of_name ctx x [] = None then missing "type" (Ident.name id);
-        (id, typ_of_ast ctx (AST_TyVar x))) p.abstract in
+        (id, typ_of_ast ctx { node = AST_TyVar x; span = trm.span })) p.abstract in
       let type_args = List.map (fun (v, _) ->
         List.find_map (fun (id, ty) ->
           if Ident.name id = Ident.name v then Some ty else None) types
@@ -974,7 +1067,7 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
         if lookup_term_var ctx name = None
            && lookup_term_symbol ctx name = None then missing "value" x;
         eta (List.length s.type_params) (List.length s.term_params)
-          (term_of_ast ctx (AST_Var name))
+          (term_of_ast ctx (re (AST_Var name)))
           (Typing.expand (Typing.manifest_in ctx.env)
             (package_typ p types ty)) in
       let packed =
@@ -1020,7 +1113,7 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
           [(xtor.name, ty_ids, tm_ids, term_of_ast ctx' body)]))
 
   | AST_Lent y ->
-      failwith ("&" ^ y ^ " is an argument of the call on the right of a let: \
+      fail "E0607" ("&" ^ y ^ " is an argument of the call on the right of a let: \
         let x = f(&" ^ y ^ ") in ..")
 
   (* The module has to be in scope *)
@@ -1034,10 +1127,11 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       let (bind, declared) = monad_member ctx "let!" "bind" in
       let t' = term_of_ast ctx t in
       let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
-      let x_id = Ident.mk x in
-      let u' = term_of_ast (add_term_var ctx x x_id) u in
+      let x_id = Ident.mk x.node in
+      let u' = term_of_ast (add_term_var ctx x.node x_id) u in
       Trm.App (Trm.App (bind, t'),
-        Trm.Lam (continuation_use declared, x_id, ty_opt', u'))
+        Trm.At (x.span,
+          Trm.Lam (continuation_use declared, x_id, ty_opt', u')))
 
   (* M.return(t) *)
   | AST_ReturnBang t ->
@@ -1052,14 +1146,15 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
     else that of the module Tuple *)
   | AST_LetPair (vars, t, u) ->
       if List.length vars <> 2 then
-        failwith "let (x, y) = t in u names the two parts of a pair";
+        fail "E0610" "let (x, y) = t in u names the two parts of a pair";
       let known c =
-        Option.is_some (try lookup_xtor_symbol ctx c with Failure _ -> None) in
+        Option.is_some (try lookup_xtor_symbol ctx c with D.Error _ -> None) in
       (match List.find_opt known ["mk_tuple"; "Tuple.mk_tuple"] with
         Some c ->
-          Trm.Match (term_of_ast ctx t, [branch_of_clause ctx (c, [], vars, u)])
+          Trm.Match (term_of_ast ctx t,
+            [branch_of_clause ctx (trm.span, c, [], vars, u)])
       | None ->
-          failwith "let (x, y) = t in u needs the constructor mk_tuple \
+          fail "E0611" "let (x, y) = t in u needs the constructor mk_tuple \
             of the module Tuple")
   
   | AST_New (ty_opt, clauses) ->
@@ -1105,7 +1200,7 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
                   (match ds with
                     Data -> Trm.Ctor (dec_path, xtor.name, ty_args', args')
                   | Codata -> Trm.Dtor (dec_path, xtor.name, ty_args', args'))
-              | None -> failwith ("Unknown constructor/destructor: " ^ name))))
+              | None -> unbound_name ~span:(head_span trm.span name) ctx name)))
 
   (* ===== DESTINATION PRIMITIVES ===== *)
 
@@ -1117,14 +1212,14 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
 
   | AST_Unfold (dvars, d, (ctor_ast, ty_args), body) ->
       (* ctor_ast should be AST_Var "ctor_name" *)
-      let ctor_name = match ctor_ast with
+      let ctor_name = match ctor_ast.node with
           AST_Var name -> name
         | _ -> failwith "Unfold constructor must be an identifier"
       in
       (* Look up the constructor to get the dec_path *)
       let (dec_path, xtor, ds) = match lookup_xtor_symbol ctx ctor_name with
           Some x -> x
-        | None -> failwith ("Unknown constructor in unfold: " ^ ctor_name)
+        | None -> unbound_xtor ~span:ctor_ast.span ctx "an unfold" ctor_name
       in
       let _ = ds in  (* constructors are Data, but we don't need to check here *)
       let ty_args' = List.map (typ_of_ast ctx) ty_args in
@@ -1149,12 +1244,14 @@ let rec term_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   | AST_Extern _ -> failwith "extern: only as the body of a definition"
 
 and branch_of_clause
-    (ctx: conv_ctx) (xtor_name, ty_binders, tm_binders, body) : Trm.branch =
+    (ctx: conv_ctx) (pattern, xtor_name, ty_binders, tm_binders, body) : Trm.branch =
   (* Look up the xtor *)
   let (_dec_path, xtor, _ds) =
     match lookup_xtor_symbol ctx xtor_name with
       Some x -> x
-    | None -> failwith ("Unknown xtor in pattern: " ^ xtor_name)
+    | None ->
+        unbound_xtor ~span:(head_span pattern xtor_name) ctx "a pattern"
+          xtor_name
   in
   
   (* Bind type variables and collect their ids *)
@@ -1179,7 +1276,7 @@ and branch_of_clause
   let tm_ids = List.rev tm_ids in
   
   let body' = term_of_ast ctx body in
-  (xtor.name, ty_ids, tm_ids, body')
+  (xtor.name, ty_ids, tm_ids, Trm.At (pattern, body'))
 
 (* ===== TOP-LEVEL CONVERSION ===== *)
 
@@ -1210,22 +1307,37 @@ let interface_of_ast (ctx: conv_ctx) (spec: ast_val_spec)
    ; return_type = return_type
    }, ctx)
 
-(* Convert a term definition *)
+(* Convert a term definition. What is wrong with its body is reported when
+  the definition is checked: what it declares is known, so the others are
+  converted and checked all the same. *)
 let term_def_of_ast (ctx: conv_ctx) (def: ast_term_def) : Trm.term_def =
+  let shown = String.concat "." (ctx.scope @ [def.name]) in
+  let report d = D.within shown (D.locate def.name_span d) in
   let path = match lookup_term_symbol ctx def.name with
       Some p -> p
     | None -> failwith ("Term symbol not found: " ^ def.name)
   in
-  let (s, ctx) = interface_of_ast ctx (spec_of_def def) in
-  let body = match def.body with
-      AST_Extern symbol -> extern_call def.name symbol s
-    | body -> term_of_ast ctx body in
+  let (s, ctx) =
+    try interface_of_ast ctx (spec_of_def def)
+    with D.Error ds -> raise (D.Error (List.map report ds)) in
+  let body =
+    try
+      match def.body.node with
+        AST_Extern symbol ->
+          D.located def.body.span (fun () -> extern_call def.name symbol s)
+      | _ -> term_of_ast ctx def.body
+    with D.Error (d :: _) -> Trm.Invalid (report d) in
   
   { Trm.name = path
   ; type_params = s.type_params
   ; term_params = s.term_params
   ; return_type = s.return_type
   ; body = body
+  ; origin = Some
+      { shown; name_at = def.name_span
+      ; params_at = List.map2 (fun (x, _) ((_, ty): string * ast_typ) ->
+          (x, ty.span)) s.term_params def.term_args
+      ; result_at = def.return_type.span }
   }
 
 (* The identifier that a type or definition of a structure is bound to *)
@@ -1253,7 +1365,8 @@ let add_packages (ctx: conv_ctx) (env: Env.t) : Env.t =
 let make_package (ctx: conv_ctx) (name: string) (mty: Mod.mod_type)
     : package =
   let fail why =
-    failwith ("The signature " ^ name ^ " is not the type of a value: " ^ why) in
+    fail "E0522"
+      ("The signature " ^ name ^ " is not the type of a value: " ^ why) in
   let specs = match mty with
       Mod.Signature specs -> specs
     | Mod.Functor_type _ -> fail "it is the signature of a functor" in
@@ -1407,10 +1520,13 @@ let open_module (ctx: conv_ctx) (name: string) : conv_ctx =
   form a group *)
 let rec split_group (items: ast_defs) : ast_defs * ast_defs =
   match items with
-    [] | (AST_Module _ | AST_Signature _ | AST_Open _ | AST_Include _) :: _ ->
-      ([], items)
+    [] -> ([], items)
   | item :: rest ->
-      let (group, rest) = split_group rest in (item :: group, rest)
+      (match item.node with
+        AST_Module _ | AST_Signature _ | AST_Open _ | AST_Include _ ->
+          ([], items)
+      | AST_Type _ | AST_Term _ ->
+          let (group, rest) = split_group rest in (item :: group, rest))
 
 (* The specifications up to the next module: they form a group *)
 let rec split_specs (specs: ast_spec list) : ast_spec list * ast_spec list =
@@ -1424,7 +1540,9 @@ let rec modtype_of_ast (ctx: conv_ctx) (s: ast_modtype) : Mod.mod_type =
     AST_SigName name ->
       (match StringMap.find_opt name ctx.signatures with
         Some mty -> mty
-      | None -> failwith ("Unbound signature: " ^ name))
+      | None ->
+          fail "E0206" ?help:(D.did_you_mean name (names ctx.signatures))
+            ("Unbound signature: " ^ name))
   | AST_Sig specs -> Mod.Signature (signature_of_ast ctx specs)
   | AST_FunctorType (x, s, result) ->
       let param = modtype_of_ast ctx s in
@@ -1465,15 +1583,21 @@ and signature_of_ast (ctx: conv_ctx) (specs: ast_spec list) : Mod.signature =
 (* A structure whose items come in files, what it declares, and which of
   the modules in it stand for other modules. A module is in scope after its
   definition; inside it, all that is in scope around it. A file sees the
-  files before it: no group goes on from one file into the next. *)
+  files before it: no group goes on from one file into the next. What is
+  wrong with an item that has no place of its own is at the item. *)
 let rec structure_of_ast (ctx: conv_ctx) (files: ast_defs list)
     : Trm.term_def Mod.structure * Mod.signature * (Path.t * Path.t) list =
   match files with
     [] -> ([], [], [])
   | [] :: later -> structure_of_ast ctx later
-  | (AST_Module (name, m) :: rest) :: later ->
+  | (item :: rest) :: later ->
+  let here f = D.located item.span f in
+  match item.node with
+    AST_Module (name, m) ->
       let id = Ident.mk name in
-      let (m', mty, aliases) = module_of_ast ctx id m in
+      ctx.places := (id, item.span) :: !(ctx.places);
+      let (m', mty, aliases) = here (fun () ->
+        module_of_ast { ctx with scope = ctx.scope @ [name] } id m) in
       let (rest_str, rest_sg, rest_aliases) =
         structure_of_ast (add_module ctx name id mty aliases) (rest :: later) in
       (Mod.Module_str (id, m') :: rest_str,
@@ -1482,8 +1606,8 @@ let rec structure_of_ast (ctx: conv_ctx) (files: ast_defs list)
   (* A named signature is not a component: it stands for its definition.
     The types of its modules as values are components, those that the rest
     of the structure mentions. *)
-  | (AST_Signature (name, s) :: rest) :: later ->
-      let mty = modtype_of_ast ctx s in
+  | AST_Signature (name, s) ->
+      let mty = here (fun () -> modtype_of_ast ctx s) in
       let package = lazy (make_package ctx name mty) in
       let (str, sg, aliases) = structure_of_ast
         { ctx with
@@ -1499,16 +1623,26 @@ let rec structure_of_ast (ctx: conv_ctx) (files: ast_defs list)
        List.map (fun (id, decl) -> Mod.Type_sig (id, decl)) decls @ sg,
        aliases)
   (* Nor are the names that open brings into scope *)
-  | (AST_Open name :: rest) :: later ->
-      structure_of_ast (open_module ctx name) (rest :: later)
+  | AST_Open name ->
+      structure_of_ast (here (fun () -> open_module ctx name)) (rest :: later)
   (* The items of an included file are a file of their own *)
-  | (AST_Include (_, items) :: rest) :: later ->
+  | AST_Include (_, items) ->
       structure_of_ast ctx (items :: rest :: later)
-  | items :: later ->
-      let (group, rest) = split_group items in
-      let (ctx, types, defs) = group_of_ast ctx group in
+  | AST_Type _ | AST_Term _ ->
+      let (group, rest) = split_group (item :: rest) in
+      let (ctx, types, defs) = here (fun () -> group_of_ast ctx group) in
       let values = List.map (fun (def: Trm.term_def) ->
         (binder def.name, def)) defs in
+      (* The types are in the order of their items *)
+      let type_items = List.filter (fun (item: ast_item) ->
+        match item.node with AST_Type _ -> true | _ -> false) group in
+      ctx.places :=
+        List.map2 (fun (id, _) (item: ast_item) -> (id, item.span))
+          types type_items
+        @ List.filter_map (fun (id, (def: Trm.term_def)) ->
+            Option.map (fun (o: Trm.origin) -> (id, o.name_at)) def.origin
+          ) values
+        @ !(ctx.places);
       let str =
         List.map (fun (id, decl) -> Mod.Type_str (id, decl)) types
         @ List.map (fun (id, def) -> Mod.Value_str (id, def)) values in
@@ -1544,7 +1678,7 @@ and module_of_ast (ctx: conv_ctx) (id: Ident.t) (m: ast_module)
           (Mod.Longident path,
            Melcore.Module_lang.Mod_typing.strengthen_modtype path mty,
            [(Path.of_ident id, path)])
-      | None -> failwith ("Unbound module: " ^ name))
+      | None -> fail "E0205" ("Unbound module: " ^ name))
   (* What the signature does not say is not known outside *)
   | AST_Seal (m, s) ->
       let mty = modtype_of_ast ctx s in
@@ -1563,22 +1697,23 @@ and module_of_ast (ctx: conv_ctx) (id: Ident.t) (m: ast_module)
       let (f', f_type, _) = module_of_ast ctx id f in
       let arg = module_path ctx arg_name in
       if find_opt Env.find_module ctx arg = None then
-        failwith ("Unbound module: " ^ arg_name);
+        fail "E0205" ("Unbound module: " ^ arg_name);
       (match f_type with
         Mod.Functor_type (param, _, result) ->
           (Mod.Apply (f', Mod.Longident arg),
            Mod.subst_modtype (Path.add_subst param arg Path.none) result, [])
       | Mod.Signature _ ->
-          failwith ("A module that is not a functor is applied to " ^
+          fail "E0525" ("A module that is not a functor is applied to " ^
                     arg_name))
 
 (** Main entry point: desugar a program, which is the structure that its
     files make up, in their order *)
 let desugar (files: ast_defs list) : Melcore.Module_lang.program =
-  let (str, _, _) = structure_of_ast empty_ctx files in
-  str
+  let ctx = empty_ctx () in
+  let (structure, _, _) = structure_of_ast ctx files in
+  { structure; places = Ident.of_list !(ctx.places) }
 
 (* Convert a single term with given definitions context *)
 let desugar_term (defs: ast_defs) (trm: ast) : Trm.term =
-  let (ctx, _, _) = group_of_ast empty_ctx defs in
+  let (ctx, _, _) = group_of_ast (empty_ctx ()) defs in
   term_of_ast ctx trm

@@ -121,14 +121,14 @@ module Typing = struct
         | _ -> error "call of something that does not take these arguments")
 
   let check_group (env: Env.t) (terms: (Ident.t * term) list)
-      : (Ident.t * typed_term) list =
+      : (Ident.t * (typed_term, Common.Diagnostic.t) result) list =
     List.map (fun (id, tm) ->
       check_type env (valtype_of_term tm);
       let body_type = infer env tm.params tm.body in
       if not (equal env body_type tm.result) then
         error ("the body of " ^ Ident.name id ^
                " does not have the declared type");
-      (id, { def = tm; body_type })
+      (id, Ok { def = tm; body_type })
     ) terms
 
   let check_valtype = check_type

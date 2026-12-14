@@ -23,9 +23,11 @@ module type CORE_TYPING = sig
   val valtype_of_term: Core.term -> Core.val_type
   (* Check the definitions of a group, and that what they declare is well
     formed. The environment has the specifications of the whole group. The
-    result is in the order of the definitions. *)
+    result is in the order of the definitions: each one as the checker
+    returns it, or what is wrong with it. *)
   val check_group:
-    Env.t -> (Ident.t * Core.term) list -> (Ident.t * Core.typed_term) list
+    Env.t -> (Ident.t * Core.term) list ->
+    (Ident.t * (Core.typed_term, Common.Diagnostic.t) result) list
   (* Check a value specification of a signature *)
   val check_valtype: Env.t -> Core.val_type -> unit
   val check_kind: Env.t -> Core.kind -> unit
@@ -45,9 +47,12 @@ module type MOD_TYPING = sig
   module Env: ENV with module Mod = Mod
 
   val type_module:
+    ?place:(Ident.t -> Common.Diagnostic.span option) ->
     Env.t -> Mod.Core.term Mod.mod_term ->
     Mod.Core.typed_term Mod.mod_term * Mod.mod_type
+  (* place: where the source defines an identifier, for the reports *)
   val type_structure:
+    ?place:(Ident.t -> Common.Diagnostic.span option) ->
     Env.t -> Mod.Core.term Mod.structure ->
     Mod.Core.typed_term Mod.structure * Mod.signature
   val check_modtype: Env.t -> Mod.mod_type -> unit
@@ -64,23 +69,36 @@ module Mod_typing
   module Env = TheEnv
   open Mod
 
+  type places = Ident.t -> Common.Diagnostic.span option
+
+  (* What is wrong with the component id is reported in it, and at the
+    place where it is defined *)
+  let about (place: places) (id: Ident.t) (check: unit -> 'a) : 'a =
+    try check () with Error reports ->
+      raise (Error (List.map (fun report ->
+        let report = Common.Diagnostic.within (Ident.name id) report in
+        match place id with
+          Some span -> Common.Diagnostic.locate span report
+        | None -> report
+      ) reports))
+
   (* Matching between module types *)
 
-  let rec modtype_match env mty1 mty2 =
+  let rec modtype_match_in place env mty1 mty2 =
     match mty1, mty2 with
       Signature sig1, Signature sig2 ->
         let (paired, sub) = pair_signature_components sig1 sig2 in
         let ext_env = Env.add_signature sig1 env in
-        List.iter (specification_match ext_env sub) paired
+        List.iter (specification_match place ext_env sub) paired
     | Functor_type (param1, arg1, res1), Functor_type (param2, arg2, res2) ->
         let sub = Path.add_subst param1 (Path.of_ident param2) Path.none in
         let res1' = Mod.subst_modtype sub res1 in
-        modtype_match env arg2 arg1;
-        modtype_match (Env.add_module param2 arg2 env) res1' res2
+        modtype_match_in place env arg2 arg1;
+        modtype_match_in place (Env.add_module param2 arg2 env) res1' res2
     | Signature _, Functor_type _ ->
-        error "a structure is used where a functor is expected"
+        error ~code:"E0501" "a structure is used where a functor is expected"
     | Functor_type _, Signature _ ->
-        error "a functor is used where a structure is expected"
+        error ~code:"E0501" "a functor is used where a structure is expected"
 
   (* Each component that sig2 specifies with the one of that name in sig1,
     and the identifiers of sig2 as those of sig1 *)
@@ -97,22 +115,25 @@ module Mod_typing
           ((item1, item2) :: pairs,
            Path.add_subst (Mod.spec_ident item2) (Path.of_ident id1) sub)
       | None ->
-          error ("the " ^ describe ns ^ " " ^ name ^ " is specified, but \
-                  the structure does not define it")
+          error ~code:"E0502"
+            ("the " ^ describe ns ^ " " ^ name ^ " is specified, but \
+              the structure does not define it")
     ) sig2 ([], Path.none)
 
-  and specification_match env sub = function
+  and specification_match place env sub = function
       Value_sig (id, vty1), Value_sig (_, vty2) ->
         if not (CT.valtype_match env vty1 (Core.subst_valtype sub vty2)) then
-          error ("the value " ^ Ident.name id ^
-                 " does not match its specification")
+          about place id (fun () ->
+            error ~code:"E0503" ("the value " ^ Ident.name id ^
+                   " does not match its specification"))
     | Type_sig (id, decl1), Type_sig (_, decl2) ->
         if not (typedecl_match env id decl1 (Mod.subst_typedecl sub decl2))
         then
-          error ("the type " ^ Ident.name id ^
-                 " does not match its specification")
+          about place id (fun () ->
+            error ~code:"E0504" ("the type " ^ Ident.name id ^
+                   " does not match its specification"))
     | Module_sig (_, mty1), Module_sig (_, mty2) ->
-        modtype_match env mty1 (Mod.subst_modtype sub mty2)
+        modtype_match_in place env mty1 (Mod.subst_modtype sub mty2)
     | _ -> error "components of different sorts are compared"
 
   and typedecl_match env id decl1 decl2 =
@@ -152,7 +173,7 @@ module Mod_typing
   let declare seen ns id =
     let name = Ident.name id in
     if List.mem (ns, name) seen then
-      error ("repeated " ^ describe ns ^ " name " ^ name);
+      error ~code:"E0505" ("repeated " ^ describe ns ^ " name " ^ name);
     (ns, name) :: seen
 
   (* The specifications up to the next module: they may mention each other *)
@@ -174,7 +195,8 @@ module Mod_typing
       None -> ()
     | Some typ ->
         if not (CT.kind_match env (CT.kind_deftype env typ) decl.kind) then
-          error ("kind mismatch in the definition of type " ^ Ident.name id)
+          error ~code:"E0506"
+            ("kind mismatch in the definition of type " ^ Ident.name id)
 
   let rec check_modtype env = function
       Signature sg -> check_signature env [] sg
@@ -202,43 +224,52 @@ module Mod_typing
         ) group;
         check_signature env seen rest
 
-  (* Typing of module terms *)
+  (* Typing of module terms. r is what is reported with: a definition that
+    its checker rejects goes to failed and is left out of the result. What
+    it declares is known, so the rest is checked all the same. *)
 
-  let rec type_module env = function
+  type reporter = { failed: Common.Diagnostic.t list ref; place: places }
+
+  let rec type_module_in r env = function
       Longident path ->
         (Longident path,
          strengthen_modtype path (Env.find_module path env))
     | Structure str ->
-        let (str', sg) = type_structure_seen env [] str in
+        let (str', sg) = type_structure_seen r env [] str in
         (Structure str', Signature sg)
     | Functor (param, mty, body) ->
         check_modtype env mty;
-        let (body', res) = type_module (Env.add_module param mty env) body in
+        let (body', res) =
+          type_module_in r (Env.add_module param mty env) body in
         (Functor (param, mty, body'), Functor_type (param, mty, res))
     | Apply (funct, (Longident path as arg)) ->
-        (match type_module env funct with
+        (match type_module_in r env funct with
           (funct', Functor_type (param, mty_param, mty_res)) ->
-            let (_, mty_arg) = type_module env arg in
-            modtype_match env mty_arg mty_param;
+            let (_, mty_arg) = type_module_in r env arg in
+            modtype_match_in r.place env mty_arg mty_param;
             let sub = Path.add_subst param path Path.none in
             (Apply (funct', Longident path), Mod.subst_modtype sub mty_res)
-        | (_, Signature _) -> error "a structure is applied to an argument")
+        | (_, Signature _) ->
+            error ~code:"E0507" "a structure is applied to an argument")
     | Apply (_, _) ->
-        error "a functor can only be applied to the path of a module"
+        error ~code:"E0507"
+          "a functor can only be applied to the path of a module"
     | Constraint (modl, mty) ->
         check_modtype env mty;
-        let (modl', mty') = type_module env modl in
-        modtype_match env mty' mty;
+        let (modl', mty') = type_module_in r env modl in
+        modtype_match_in r.place env mty' mty;
         (Constraint (modl', mty), mty)
 
-  and type_structure_seen env seen str =
+  and type_structure_seen r env seen str =
     match str with
       [] -> ([], [])
     | Module_str (id, modl) :: rest ->
-        let seen = declare seen Modules id in
-        let (modl', mty) = type_module env modl in
+        let (seen, modl', mty) = about r.place id (fun () ->
+          let seen = declare seen Modules id in
+          let (modl', mty) = type_module_in r env modl in
+          (seen, modl', mty)) in
         let (rest', sg) =
-          type_structure_seen (Env.add_module id mty env) seen rest in
+          type_structure_seen r (Env.add_module id mty env) seen rest in
         (Module_str (id, modl') :: rest', Module_sig (id, mty) :: sg)
     | _ ->
         let (group, rest) = split_definitions str in
@@ -250,28 +281,54 @@ module Mod_typing
           | Module_str _ -> None
         ) group in
         let seen = List.fold_left (fun seen item ->
-          declare seen (Mod.spec_namespace item) (Mod.spec_ident item)
+          let id = Mod.spec_ident item in
+          about r.place id (fun () ->
+            declare seen (Mod.spec_namespace item) id)
         ) seen specs in
         let env = Env.add_signature specs env in
         List.iter (function
-            Type_sig (id, decl) -> check_typedecl env id decl
+            Type_sig (id, decl) ->
+              about r.place id (fun () -> check_typedecl env id decl)
           | Value_sig _ | Module_sig _ -> ()
         ) specs;
         let terms = List.filter_map (function
             Value_str (id, term) -> Some (id, term) | _ -> None
         ) group in
-        let checked = Ident.of_list (CT.check_group env terms) in
+        let checked = CT.check_group env terms in
         let group' = List.filter_map (function
             Value_str (id, _) ->
-              (match Ident.find_opt id checked with
-                Some typed -> Some (Value_str (id, typed))
+              (match List.find_opt (fun (id', _) -> Ident.equal id id')
+                  checked with
+                Some (_, Stdlib.Ok typed) -> Some (Value_str (id, typed))
+              | Some (_, Stdlib.Error report) ->
+                  r.failed := report :: !(r.failed);
+                  None
               | None ->
                   error ("the definition " ^ Ident.name id ^ " was not checked"))
           | Type_str (id, decl) -> Some (Type_str (id, decl))
           | Module_str _ -> None
         ) group in
-        let (rest', sg) = type_structure_seen env seen rest in
+        let (rest', sg) = type_structure_seen r env seen rest in
         (group' @ rest', specs @ sg)
 
-  let type_structure env str = type_structure_seen env [] str
+  (* All that is wrong with the definitions is reported, in their order,
+    and then what stopped the checking, if something did *)
+  let reporting (place: places option) (check: reporter -> 'a) : 'a =
+    let r =
+      { failed = ref []; place = Option.value place ~default:(fun _ -> None) } in
+    match check r with
+      result ->
+        if !(r.failed) = [] then result
+        else raise (Error (List.rev !(r.failed)))
+    | exception Error stopped ->
+        raise (Error (List.rev !(r.failed) @ stopped))
+
+  let type_module ?place env modl =
+    reporting place (fun r -> type_module_in r env modl)
+
+  let type_structure ?place env str =
+    reporting place (fun r -> type_structure_seen r env [] str)
+
+  let modtype_match env mty1 mty2 =
+    modtype_match_in (fun _ -> None) env mty1 mty2
 end

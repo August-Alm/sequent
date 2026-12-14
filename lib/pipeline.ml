@@ -5,6 +5,41 @@
 
 let ( let* ) = Result.bind
 
+module Diagnostic = Common.Diagnostic
+
+(* What a stage gives: its result, or what is wrong *)
+type 'a checked = ('a, Diagnostic.t list) result
+
+(* A stage reports the errors of the program. Whatever else it raises is a
+  fault of the compiler. *)
+let stage (name: string) (run: unit -> 'a) : 'a checked =
+  try Ok (run ()) with
+    Diagnostic.Error reports -> Error reports
+  | e -> Error [Diagnostic.internal ~stage:name (Printexc.to_string e)]
+
+(* What a stage does for one definition: a fault is reported with its name *)
+let for_definition (name: string) (path: Common.Identifiers.Path.t)
+    (run: unit -> 'a) : 'a =
+  try run () with
+    Diagnostic.Error _ as e -> raise e
+  | e ->
+      raise (Diagnostic.Error [Diagnostic.internal ~stage:name
+        ~definition:(Common.Identifiers.Path.name path) (Printexc.to_string e)])
+
+(* The checks after Melcore check the compiler: the program was accepted *)
+let check_all (name: string) (check: 'def -> ('def, 'e) result)
+    (show: 'e -> string) (defs: (Common.Identifiers.Path.t * 'def) list)
+    : (Common.Identifiers.Path.t * 'def) list checked =
+  List.fold_left (fun acc (path, def) ->
+    let* checked = acc in
+    match check def with
+      Ok def -> Ok ((path, def) :: checked)
+    | Error e ->
+        Error [Diagnostic.internal ~stage:name
+          ~definition:(Common.Identifiers.Path.name path) (show e)]
+  ) (Ok []) defs
+  |> Result.map List.rev
+
 (* The entry point is the definition main of the program itself, not of a
   module in it *)
 let is_main (p: Common.Identifiers.Path.t) : bool =
@@ -15,16 +50,13 @@ module LangStage = struct
 
   open Lang.Syntax
 
-  let parse_string (input: string) : (ast_defs, string) result =
-    try Ok (Lang.Parse.parse_defs_string input)
-    with e ->  Error (Printf.sprintf "Parse error: %s" (Printexc.to_string e))
+  (* file names the text in the places of what is parsed *)
+  let parse_string ?file (input: string) : ast_defs checked =
+    stage "Parse" (fun () -> Lang.Parse.parse_defs_string ?file input)
 
   (* A program is its files, in their order *)
-  let desugar (files: ast_defs list)
-      : (Melcore.Module_lang.program, string) result =
-    try Ok (Desugar.desugar files)
-    with e ->
-      Error (Printf.sprintf "Desugar error: %s" (Printexc.to_string e))
+  let desugar (files: ast_defs list) : Melcore.Module_lang.program checked =
+    stage "Desugar" (fun () -> Desugar.desugar files)
 
   (* The file that include M names: m.mc, next to the file that includes *)
   let included_file (from: string) (name: string) : string =
@@ -32,27 +64,27 @@ module LangStage = struct
       (String.uncapitalize_ascii name ^ ".mc")
 
   (* The items of a file, with those of the files that it includes. read
-    gives the content of a file; including are the files being read. *)
+    gives the content of a file; including are the files being read. What
+    is wrong with an included file that has no place is at the include. *)
   let rec load ~(read: string -> (string, string) result)
-      (including: string list) (file: string) : (ast_defs, string) result =
-    let in_file = Result.map_error (fun msg -> file ^ ": " ^ msg) in
+      (including: string list) (file: string) : ast_defs checked =
     let rec items_of = function
         [] -> Ok []
       | item :: rest ->
           let* item = item_of item in
           let* rest = items_of rest in
           Ok (item :: rest)
-    and item_of = function
+    and item_of (item: ast_item) =
+      match item.node with
         AST_Include (name, _) ->
-          let* items = in_file (Result.map_error (fun msg ->
-            "include " ^ name ^ ": " ^ msg
-          ) (load ~read (file :: including) (included_file file name))) in
-          Ok (AST_Include (name, items))
+          let* items = Result.map_error
+            (List.map (Diagnostic.locate item.span))
+            (load ~read (file :: including) (included_file file name)) in
+          Ok { item with node = AST_Include (name, items) }
       | AST_Module (name, m) ->
           let* m = module_of m in
-          Ok (AST_Module (name, m))
-      | (AST_Type _ | AST_Term _ | AST_Signature _ | AST_Open _) as item ->
-          Ok item
+          Ok { item with node = AST_Module (name, m) }
+      | AST_Type _ | AST_Term _ | AST_Signature _ | AST_Open _ -> Ok item
     and module_of = function
         AST_Struct items ->
           let* items = items_of items in
@@ -68,10 +100,13 @@ module LangStage = struct
           Ok (AST_Apply (m, arg))
       | AST_ModPath _ as m -> Ok m
     in
-    if List.mem file including then Error (file ^ " includes itself")
+    if List.mem file including then
+      Error [Diagnostic.make ~code:"E0120" (file ^ " includes itself")]
     else
-      let* input = read file in
-      let* items = in_file (parse_string input) in
+      let* input = Result.map_error (fun msg ->
+        [Diagnostic.make ~code:"E0121" ("Cannot read " ^ msg)]
+      ) (read file) in
+      let* items = parse_string ~file input in
       items_of items
 
   (* The program of the files of these names *)
@@ -100,9 +135,8 @@ module MelcoreStage = struct
   (* Checks the program with its modules, and gives its types and
     definitions under their paths *)
   let type_check (program: Melcore.Module_lang.program)
-      : ((MTypes.dec list * MTerms.typed_definitions), string) result =
-    try Ok (Melcore.Module_lang.check program)
-    with Modules.Syntax.Error msg -> Error msg
+      : (MTypes.dec list * MTerms.typed_definitions) checked =
+    stage "Type check" (fun () -> Melcore.Module_lang.check program)
 
   (* Without the definitions that main does not reach. They are checked
     before, and not compiled. A program without main is left as it is. *)
@@ -126,15 +160,13 @@ module MelcoreStage = struct
     |> Melcore.Arity.definitions ~fixed:is_main
   
   let encode (decs: MTypes.dec list) (defs: MTerms.typed_definitions)
-      : (CTypes.context * CTerms.definition Path.tbl, string) result =
-    let ctx = Encode.make_encode_ctx ~defs decs in 
-    try
-      defs
-      |> Path.map_tbl (Encode.encode_term_def ctx)
-      |> (fun encs -> Ok (ctx.types, encs))
-    with e ->
-      let bt = Printexc.get_backtrace () in
-      Error (Printf.sprintf "Encoding error: %s\n%s" (Printexc.to_string e) bt)
+      : (CTypes.context * CTerms.definition Path.tbl) checked =
+    stage "Encode" (fun () ->
+      let ctx = Encode.make_encode_ctx ~defs decs in
+      let encoded = List.map (fun (path, def) ->
+        (path, for_definition "Encode" path (fun () ->
+          Encode.encode_term_def ctx def))) (Path.to_list defs) in
+      (ctx.types, Path.of_list encoded))
 
 end
     
@@ -149,38 +181,43 @@ module CoreStage = struct
   module FReturn = Focused.Return
 
   let type_check (types_ctx: CTypes.context) (defs: CTerms.definition Path.tbl)
-      : (CTypes.context * CTerms.definition Path.tbl, string) result =
+      : (CTypes.context * CTerms.definition Path.tbl) checked =
     let ctx = CTerms.make_tc_context types_ctx.decs defs in
-    Path.to_list defs
-    |> List.fold_left (fun acc (path, def) ->
-      match acc with
-        Error _ -> acc  (* Short-circuit on first error *)
-      | Ok acc_defs ->
-        (match CTerms.check_def ctx def with
-          Ok tdef -> Ok ((path, tdef) :: acc_defs)
-        | Error e ->
-            let msg = "Type error in " ^ Path.name path ^ ":\n" ^
-            (Core.Printing.check_error_to_string e) in
-            Error msg)
-    ) (Ok [])
-    (* Reverse to maintain original order *)
-    |> function
-        Error msg -> Error msg
-      | Ok lst -> Ok (types_ctx, Path.of_list (List.rev lst))
+    let* checked = check_all "Core check" (CTerms.check_def ctx)
+      Core.Printing.check_error_to_string (Path.to_list defs) in
+    Ok (types_ctx, Path.of_list checked)
 
+  (* A definition whose type arguments grow with every call has no last
+    instance: that is an error of the program, found only here *)
   let monomorphize (types_ctx: CTypes.context) (defs: CTerms.definition Path.tbl)
-      : (Mono.mono_result, string) result =
+      : Mono.mono_result checked =
     match List.find_opt (fun (p, _) -> is_main p) (Path.to_list defs) with
-      None -> Error "Monomorphization error: no main function found"
+      None ->
+        Error [Diagnostic.make ~code:"E0720"
+          "The program has no definition main"]
     | Some (_, main) ->
       let defs = Path.filter (fun p _ -> not (is_main p)) defs in
-      match Mono.monomorphize { main = main; defs = defs; types = types_ctx } with
-        Error e -> Error ("Monomorphization error:" ^ Core.Printing.mono_error_to_string e)
-      | Ok mono_defs -> Ok mono_defs
+      match stage "Monomorphize" (fun () ->
+        Mono.monomorphize { main = main; defs = defs; types = types_ctx })
+      with
+        Error reports -> Error reports
+      | Ok (Ok mono_defs) -> Ok mono_defs
+      | Ok (Error (Mono.GrowingCycle cycle as e)) ->
+          let definition = match cycle with
+              (path, _) :: _ -> Some (Path.name path) | [] -> None in
+          Error [Diagnostic.make ~code:"E0710" ?definition
+            ~notes:["a definition is compiled once for each type it is used \
+              at; here a type argument grows with every call, so there is \
+              no last one"]
+            ("Cannot be monomorphized: " ^
+             Core.Printing.mono_error_to_string e)]
+      | Ok (Error e) ->
+          Error [Diagnostic.internal ~stage:"Monomorphize"
+            (Core.Printing.mono_error_to_string e)]
   
   let focus (types_ctx: CTypes.context) (mono_defs: Mono.mono_result)
-      : (FTypes.dec Path.tbl * FTerms.definition * FTerms.definition Path.tbl, string) result =
-    try
+      : (FTypes.dec Path.tbl * FTerms.definition * FTerms.definition Path.tbl) checked =
+    stage "Focus" (fun () ->
       let decs_with_new =
         List.fold_left (fun acc (dec: CTypes.dec) ->
           Path.add dec.name dec acc
@@ -188,17 +225,17 @@ module CoreStage = struct
       in
       let focused_decs = Focus.focus_decs decs_with_new in
       let translate = mono_defs.translate in
-      let focused_main =
-        Focus.focus_def ~translate decs_with_new mono_defs.main in
+      let focus_def (def: CTerms.definition) =
+        for_definition "Focus" def.path (fun () ->
+          Focus.focus_def ~translate decs_with_new def) in
+      let focused_main = focus_def mono_defs.main in
       let closed_main = FReturn.close_main focused_main in
       let focused_defs =
         List.fold_left (fun acc (def: CTerms.definition) ->
-          let focused_def = Focus.focus_def ~translate decs_with_new def in
+          let focused_def = focus_def def in
           Path.add focused_def.path focused_def acc
         ) Path.emptytbl mono_defs.definitions in
-      Ok (focused_decs, closed_main, focused_defs)
-    with e ->
-      Error (Printf.sprintf "Focusing error: %s" (Printexc.to_string e))
+      (focused_decs, closed_main, focused_defs))
 end
 
 
@@ -217,24 +254,12 @@ module FocusedStage = struct
 
   let type_check (decs: FTypes.dec Path.tbl) (main: FTerms.definition)
       (defs: FTerms.definition Path.tbl)
-      : (FTerms.definition Path.tbl, string) result =
+      : FTerms.definition Path.tbl checked =
     let ctx = FTerms.make_tc_context decs defs in
-    Path.to_list (Path.add main.path main defs)
-    |> List.fold_left (fun acc (path, def) ->
-      match acc with
-        Error _ -> acc  (* Short-circuit on first error *)
-      | Ok acc_defs ->
-        (match FTerms.check_def ctx def with
-            Ok tdef -> Ok ((path, tdef) :: acc_defs)
-        | Error e ->
-            let msg = "Type error in " ^ Path.name path ^ ":\n" ^
-            (Focused.Printing.check_error_to_string e) in
-            Error msg)
-    ) (Ok [])
-    (* Reverse to maintain original order *)
-    |> function
-        Ok lst -> Ok (Path.of_list (List.rev lst))
-      | Error msg -> Error msg
+    let* checked = check_all "Focused check" (FTerms.check_def ctx)
+      Focused.Printing.check_error_to_string
+      (Path.to_list (Path.add main.path main defs)) in
+    Ok (Path.of_list checked)
 
   (** Returns the final command, environment, and step count *)
   let eval ?(trace=false) (main: FTerms.definition) (defs: FTerms.definition Path.tbl)
@@ -260,34 +285,24 @@ module AxilStage = struct
 
   let linearize (decs: FTypes.dec Path.tbl) (main: FTerms.definition) 
       (defs: FTerms.definition Path.tbl)
-      : (ATypes.dec Path.tbl * ATerms.definition * ATerms.definition Path.tbl, string) result =
-    try
+      : (ATypes.dec Path.tbl * ATerms.definition * ATerms.definition Path.tbl) checked =
+    stage "Linearize" (fun () ->
+      let linearize_def (def: FTerms.definition) =
+        for_definition "Linearize" def.path (fun () ->
+          Linearize.linearize_def def) in
       let axil_decs = Linearize.convert_decs decs in
-      let axil_main = Linearize.linearize_def main in
-      let axil_defs = Path.map_tbl Linearize.linearize_def defs in
-      Ok (axil_decs, axil_main, axil_defs)
-    with e ->
-      Error (Printf.sprintf "Linearization error: %s" (Printexc.to_string e))
+      let axil_main = linearize_def main in
+      let axil_defs = Path.map_tbl linearize_def defs in
+      (axil_decs, axil_main, axil_defs))
 
   let type_check (decs: ATypes.dec Path.tbl) (main: ATerms.definition)
       (defs: ATerms.definition Path.tbl)
-      : (ATerms.definition Path.tbl, string) result =
+      : ATerms.definition Path.tbl checked =
     let ctx = ATerms.make_tc_context decs defs in
-    Path.to_list (Path.add main.path main defs)
-    |> List.fold_left (fun acc (path, def) ->
-      match acc with
-        Error _ -> acc
-      | Ok acc_defs ->
-        (match ATerms.check_def ctx def with
-          Ok tdef -> Ok ((path, tdef) :: acc_defs)
-        | Error e ->
-            let msg = "Type error in " ^ Path.name path ^ ":\n" ^
-            (Axil.Printing.check_error_to_string e) in
-            Error msg)
-    ) (Ok [])
-    |> function
-        Ok lst -> Ok (Path.of_list (List.rev lst))
-      | Error msg -> Error msg
+    let* checked = check_all "Axil check" (ATerms.check_def ctx)
+      Axil.Printing.check_error_to_string
+      (Path.to_list (Path.add main.path main defs)) in
+    Ok (Path.of_list checked)
 
   (** Returns the final command, environment, and step count *)
   let eval ?(trace=false) ?(max_steps=5000) (main: ATerms.definition) (defs: ATerms.definition Path.tbl)
@@ -312,23 +327,20 @@ module EmitStage = struct
 
   (** Compile Axil to assembly code list *)
   let compile (target: architecture) (main: ATm.definition) (defs: ATm.definition Path.tbl)
-      : (ACode.code * int, string) result =
+      : (ACode.code * int) checked =
     match target with
       AARCH64 ->
-        try Ok (Compile_aarch64.compile main defs)
-        with e ->
-          Error (Printf.sprintf "Compilation error: %s" (Printexc.to_string e))
+        stage "Emit" (fun () -> Compile_aarch64.compile main defs)
 
   (** Compile Axil to assembly string *)
   let compile_to_string
       (target: architecture) 
       (name: string) (main: ATm.definition) (defs: ATm.definition Path.tbl)
-      : (string, string) result =
+      : string checked =
     match target with
       AARCH64 ->
-        try Ok (Compile_aarch64.compile_to_string name main defs)
-        with e ->
-          Error (Printf.sprintf "Compilation error: %s" (Printexc.to_string e))
+        stage "Emit" (fun () ->
+          Compile_aarch64.compile_to_string name main defs)
 
   (** Evaluate compiled assembly using abstract machine semantics: the
       result, what the program wrote to the outputs, and its files. It is

@@ -52,8 +52,31 @@ module Typing = struct
 
   let error = Modules.Syntax.error
 
+  (* What is wrong with something that has this name *)
   let type_error (name: string) (e: check_error) =
-    error ("Type error in " ^ name ^ ":\n" ^ Printing.check_error_to_string e)
+    raise (Modules.Syntax.Error
+      [Common.Diagnostic.within name (Printing.check_error_diagnostic e)])
+
+  (* What is wrong with a definition: it is named as the source names it.
+    A parameter that is used wrongly is at its type, and what has no place
+    of its own is at the name of the definition. *)
+  let definition_error (def: term_def) (e: check_error)
+      : Common.Diagnostic.t =
+    match def.origin with
+      Some origin ->
+        let at_param = match e with
+            UsageMismatch { var; _ } ->
+              List.find_map (fun (x, span) ->
+                if Ident.equal x var then Some span else None
+              ) origin.params_at
+          | _ -> None in
+        Printing.check_error_diagnostic ~result_at:origin.result_at e
+        |> Common.Diagnostic.within origin.shown
+        |> Common.Diagnostic.locate
+             (Option.value at_param ~default:origin.name_at)
+    | None ->
+        Common.Diagnostic.within (Path.name def.name)
+          (Printing.check_error_diagnostic e)
 
   (* Manifest types *)
 
@@ -83,7 +106,7 @@ module Typing = struct
       Some target -> Sgn (target, args)
     | None ->
         if List.length args <> List.length def.params then
-          error ("The type " ^ Path.name name ^ " expects " ^
+          error ~code:"E0211" ("The type " ^ Path.name name ^ " expects " ^
             string_of_int (List.length def.params) ^ " arguments, got " ^
             string_of_int (List.length args));
         let sbs = List.fold_left2 (fun sbs (x, _) arg ->
@@ -210,12 +233,10 @@ module Typing = struct
     { interface = sig_of_def def; definition = Some def }
 
   let check_group (env: Env.t) (terms: (Ident.t * term_def) list)
-      : (Ident.t * typed_term_def) list =
+      : (Ident.t * (typed_term_def, Common.Diagnostic.t) result) list =
     let ctx = context env in
     List.map (fun (id, (def: term_def)) ->
-      match check_definition ctx def with
-        Ok typed -> (id, typed)
-      | Error e -> type_error (Path.name def.name) e
+      (id, Result.map_error (definition_error def) (check_definition ctx def))
     ) terms
 
   let check_valtype (env: Env.t) (v: val_type) : unit =
@@ -327,17 +348,31 @@ end
 module Mod_typing = Modules.Typing.Mod_typing(Mod)(Env)(Typing)
 module Link = Modules.Link.Mod_link(Mod)
 
+(* What is wrong with a checked definition is reported in it, and at its
+  name in the source *)
+let in_definition (path: Path.t) (def: typed_term_def) (check: unit -> unit)
+    : unit =
+  try check () with Modules.Syntax.Error reports ->
+    raise (Modules.Syntax.Error (List.map (fun report ->
+      match def.origin with
+        Some origin ->
+          Common.Diagnostic.within origin.shown report
+          |> Common.Diagnostic.locate origin.name_at
+      | None -> Common.Diagnostic.within (Path.name path) report
+    ) reports))
+
 (* A cast only looks through sealing: where every type is what its
   implementation says, the type of the term is the type it is cast to *)
-let rec check_casts (path: Path.t) (tm: typed_term) : unit =
+let rec check_casts (tm: typed_term) : unit =
   (match tm with
     TypedCast (t, ty) when not (equiv Ident.emptytbl (get_type t) ty) ->
-      Typing.error ("In " ^ Path.name path ^ ": Unsafe.cast{" ^
+      Common.Diagnostic.fail ~code:"E0701"
+        ("Unsafe.cast{" ^
         Printing.typ_to_string ty ^ "} of a value of type " ^
         Printing.typ_to_string (get_type t) ^
         ", which is another type also where nothing is sealed")
   | _ -> ());
-  List.iter (check_casts path) (subterms tm)
+  List.iter check_casts (subterms tm)
 
 (* A type without all its arguments stands for a type variable of higher
   kind. Its values are not wrapped as those of a codata type are, so it has
@@ -354,24 +389,33 @@ let check_higher_kinds (decs: dec list)
             && List.length args < List.length d.param_kinds
         | None -> false)
     | _ -> false in
-  let rec check path t =
+  let rec check t =
     if unapplied_codata t then
-      Typing.error ("In " ^ Path.name path ^ ": the codata type " ^
-        Printing.typ_to_string t ^ " is used without all its arguments. \
-        Only a data type can stand for a type variable of higher kind");
-    List.iter (check path) (parts t) in
+      Common.Diagnostic.fail ~code:"E0702"
+        ~notes:["only a data type can stand for a type variable of higher \
+          kind"]
+        ("the codata type " ^
+        Printing.typ_to_string t ^ " is used without all its arguments");
+    List.iter check (parts t) in
   List.iter (fun (path, def) ->
-    ignore (map_typed_def Fun.id Fun.id (fun t -> check path t; t) def)
+    in_definition path def (fun () ->
+      ignore (map_typed_def Fun.id Fun.id (fun t -> check t; t) def))
   ) defs
 
-(* A program is the structure that its file is *)
-type program = term_def Mod.structure
+(* A program is the structure that its files are, and where the source
+  defines the modules, types and values of it *)
+type program =
+  { structure: term_def Mod.structure
+  ; places: Common.Diagnostic.span Ident.tbl
+  }
 
 (** Check a program and lay it out flat. Sealing is gone then: a type is
     what its implementation says. The tables of definitions usable in types
     and of functions on types are left filled for the flat program. *)
 let check (program: program) : dec list * typed_definitions =
-  let (typed, _) = Mod_typing.type_structure Env.empty program in
+  let place id = Ident.find_opt id program.places in
+  let program = program.structure in
+  let (typed, _) = Mod_typing.type_structure ~place Env.empty program in
   let flat =
     Link.link ~place:subst_paths_typed_def ~copy:copy_typed_def typed in
   let source = Link.link ~place:subst_paths_def ~copy:copy_def program in
@@ -392,6 +436,6 @@ let check (program: program) : dec list * typed_definitions =
   let defs = List.rev_map (fun (path, def) ->
     (path, map_typed_def Fun.id Fun.id normal def)) flat.values in
   List.iter (fun (path, (def: typed_term_def)) ->
-    check_casts path def.body) defs;
+    in_definition path def (fun () -> check_casts def.body)) defs;
   check_higher_kinds decs defs;
   (decs, Path.of_list defs)

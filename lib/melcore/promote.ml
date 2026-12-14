@@ -29,9 +29,9 @@ let rec kind_of (tyctx: context) (ty: typ) : P.kind =
 
 (* Head and arguments of an application *)
 let rec spine (tm: term) : term * term list =
-  match tm with
+  match bare tm with
     App (f, arg) -> let (head, args) = spine f in (head, args @ [arg])
-  | _ -> (tm, [])
+  | tm -> (tm, [])
 
 (* in_progress: the definitions whose promotion led to this one *)
 let rec promote (tyctx: context) (defs: definitions) (in_progress: Path.t list)
@@ -60,14 +60,17 @@ and convert (tyctx: context) (defs: definitions) (in_progress: Path.t list)
   let rec tree (parts: (Ident.t * int) list) (tm: term) : P.tree =
     let part_of x =
       Option.map snd (List.find_opt (fun (y, _) -> Ident.equal x y) parts) in
-    match tm with
+    match bare tm with
       Var x -> P.Var x
     | Ctor (data, ctor, ty_args, args) ->
         if not (Path.contains_key data tyctx.data_kinds) then
           reject ("the type of " ^ Path.basename ctor ^ " is not a promoted data type");
         P.Ctor (data, ctor, List.map (kind_of tyctx) ty_args,
           List.map (tree parts) args)
-    | Match (Var x, branches) ->
+    | Match (scrut, branches) ->
+        let x = match bare scrut with
+            Var x -> x
+          | _ -> reject "it matches on something other than a variable" in
         let whole =
           match List.find_index (fun (y, _) -> Ident.equal x y) params with
             Some i -> Some i | None -> part_of x in
@@ -77,14 +80,13 @@ and convert (tyctx: context) (defs: definitions) (in_progress: Path.t list)
             | None -> parts in
           (xtor, vars, tree parts body)
         ) branches)
-    | Match _ -> reject "it matches on something other than a variable"
     | Sym _ | App _ ->
         (match spine tm with
           (Sym callee, args) when Path.equal callee def.name ->
             if List.length args <> arity then
               reject "a recursive call does not pass all arguments";
             shrinking := List.filter (fun i ->
-              match List.nth args i with
+              match bare (List.nth args i) with
                 Var v -> part_of v = Some i | _ -> false
             ) !shrinking;
             if !shrinking = [] then

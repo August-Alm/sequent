@@ -1,6 +1,11 @@
 %{
   open Syntax
   open Common.External
+
+  let span (first, last) = Common.Diagnostic.of_positions first last
+
+  (* A node at the place between two positions *)
+  let at positions node = { node; span = span positions }
 %}
 
 (* Token declarations *)
@@ -73,7 +78,9 @@ kind_app:
   | k = kind_app LPAREN arg = kind RPAREN
     { match k with
       | AST_KApp (name, args) -> AST_KApp (name, args @ [arg])
-      | _ -> failwith "Invalid kind application" }
+      | _ ->
+          Common.Diagnostic.fail ~span:(span $loc) ~code:"E0111"
+            "Invalid kind application: only a name takes arguments" }
 
 kind_atom:
   | KW_TYPE { AST_KStar }
@@ -83,20 +90,20 @@ kind_atom:
 (* ===== TYPES ===== *)
 
 typ:
-  | t1 = typ_app ARROW t2 = typ { AST_TyFun (Common.Uses.Unr, t1, t2) }
-  | t1 = typ_app LOLLI t2 = typ { AST_TyFun (Common.Uses.Lin, t1, t2) }
-  | x = type_binder t = typ { AST_TyAll (x, t) }
+  | t1 = typ_app ARROW t2 = typ { at $loc (AST_TyFun (Common.Uses.Unr, t1, t2)) }
+  | t1 = typ_app LOLLI t2 = typ { at $loc (AST_TyFun (Common.Uses.Lin, t1, t2)) }
+  | x = type_binder t = typ { at $loc (AST_TyAll (x, t)) }
   | t = typ_app { t }
 
 typ_app:
   | t = typ_atom { t }
   | t = typ_app LPAREN arg = typ RPAREN
-    { AST_TyApp (t, [arg]) }
+    { at $loc (AST_TyApp (t, [arg])) }
 
 typ_atom:
-  | x = name { AST_TyVar x }
+  | x = name { at $loc (AST_TyVar x) }
   | LPAREN t = typ RPAREN { t }
-  | LPAREN KW_MODULE p = package RPAREN { AST_TyPackage p }
+  | LPAREN KW_MODULE p = package RPAREN { at $loc (AST_TyPackage p) }
 
 (* The signature of a module that is a value: S, or S with type t = a *)
 package:
@@ -110,93 +117,94 @@ with_type:
 expr:
   | e = expr_app { e }
   | KW_FUN ty_args = type_args tm_args = term_args DBLARROW body = expr
-    { AST_Lam (Common.Uses.Unr, ty_args, tm_args, body) }
+    { at $loc (AST_Lam (Common.Uses.Unr, ty_args, tm_args, body)) }
   | KW_FUN ty_args = type_args tm_args = term_args DBLLOLLI body = expr
-    { AST_Lam (Common.Uses.Lin, ty_args, tm_args, body) }
+    { at $loc (AST_Lam (Common.Uses.Lin, ty_args, tm_args, body)) }
   | KW_LET x = IDENT EQUAL t = expr KW_IN u = expr
-    { AST_Let (x, None, t, u) }
+    { at $loc (AST_Let (at $loc(x) x, None, t, u)) }
   | KW_LET x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
-    { AST_Let (x, Some ty, t, u) }
+    { at $loc (AST_Let (at $loc(x) x, Some ty, t, u)) }
   (* let module X = (val t: S) in u *)
   | KW_LET KW_MODULE x = IDENT EQUAL LPAREN KW_VAL t = expr COLON p = package RPAREN KW_IN u = expr
-    { AST_Unpack (x, t, p, u) }
+    { at $loc (AST_Unpack (x, t, p, u)) }
   (* let c(x)(y) = t in u: a match with the one clause c(x)(y) => u *)
   | KW_LET c = name LPAREN x = IDENT RPAREN xs = term_binders EQUAL t = expr KW_IN u = expr
-    { AST_Match (t, [(c, [], x :: xs, u)]) }
+    { at $loc (AST_Match (t,
+        [(span ($startpos(c), $endpos(xs)), c, [], x :: xs, u)])) }
   (* let (x, y) = t in u. It begins as an unfold does, with any number of
     variables: only the @ or the in after t tells the two apart. *)
   | KW_LET LPAREN vars = separated_list(COMMA, IDENT) RPAREN EQUAL t = expr KW_IN u = expr
-    { AST_LetPair (vars, t, u) }
+    { at $loc (AST_LetPair (vars, t, u)) }
   (* Monadic blocks: do M { let! x = t in return! u } *)
   | KW_DO m = name LBRACE t = expr RBRACE
-    { AST_Do (m, t) }
+    { at $loc (AST_Do (m, t)) }
   | LETBANG x = IDENT EQUAL t = expr KW_IN u = expr
-    { AST_LetBang (x, None, t, u) }
+    { at $loc (AST_LetBang (at $loc(x) x, None, t, u)) }
   | LETBANG x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
-    { AST_LetBang (x, Some ty, t, u) }
+    { at $loc (AST_LetBang (at $loc(x) x, Some ty, t, u)) }
   | RETURNBANG t = expr
-    { AST_ReturnBang t }
+    { at $loc (AST_ReturnBang t) }
   | t1 = expr op = binop t2 = expr
-    { AST_Binop (op, t1, t2) }
+    { at $loc (AST_Binop (op, t1, t2)) }
   | KW_MATCH t = expr KW_WITH LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
-    { AST_Match (t, clauses) }
+    { at $loc (AST_Match (t, clauses)) }
   | KW_NEW LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
-    { AST_New (None, clauses) }
+    { at $loc (AST_New (None, clauses)) }
   | KW_NEW ty = typ LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
-    { AST_New (Some ty, clauses) }
+    { at $loc (AST_New (Some ty, clauses)) }
   | KW_IF LPAREN c = expr RPAREN KW_THEN t = expr KW_ELSE u = expr
-    { AST_If (c, t, u) }
+    { at $loc (AST_If (c, t, u)) }
   (* Destination primitives - update keyword *)
   | KW_UPDATE t = expr KW_WITH LBRACE LPAREN d = IDENT RPAREN DBLARROW u = expr RBRACE
-    { AST_Update (t, d, u) }
+    { at $loc (AST_Update (t, d, u)) }
 
 expr_app:
   | e = expr_atom { e }
   (* Function application: f(x) *)
   | f = expr_app LPAREN arg = expr RPAREN
-    { AST_App (f, arg) }
+    { at $loc (AST_App (f, arg)) }
   (* Application to unit: f() *)
   | f = expr_app LPAREN RPAREN
-    { AST_App (f, AST_Unit) }
+    { at $loc (AST_App (f, at ($startpos($2), $endpos($3)) AST_Unit)) }
   (* Type application: f{T} *)
   | f = expr_app LBRACE ty = typ RBRACE
-    { AST_Ins (f, ty) }
+    { at $loc (AST_Ins (f, ty)) }
   (* Destination primitives with higher precedence than regular function calls *)
   | KW_ALLOC LBRACE ty = typ RBRACE LPAREN RPAREN
-    { AST_Alloc ty }
+    { at $loc (AST_Alloc ty) }
   | KW_FILL LPAREN d = expr RPAREN LPAREN t = expr RPAREN
-    { AST_Fill (d, t) }
+    { at $loc (AST_Fill (d, t)) }
   | KW_COMPOSE LPAREN t = expr RPAREN LPAREN u = expr RPAREN
-    { AST_Compose (t, u) }
+    { at $loc (AST_Compose (t, u)) }
   | KW_FINALIZE LPAREN t = expr RPAREN
-    { AST_Finalize t }
+    { at $loc (AST_Finalize t) }
   | KW_NOT LPAREN t = expr RPAREN
-    { AST_Unop (Not, t) }
+    { at $loc (AST_Unop (Not, t)) }
   (* Constructor/destructor with type args: Xtor{T1}{T2}(x)(y) *)
   | x = name ty_args = type_applications term_args = term_applications
     { 
       if ty_args = [] && term_args = [] then
-        AST_Var x
+        at $loc (AST_Var x)
       else
-        AST_Xtor (x, ty_args, term_args)
+        at $loc (AST_Xtor (x, ty_args, term_args))
     }
 
 expr_atom:
-  | n = INT { AST_Lit (IntVal n) }
-  | x = FLOAT { AST_Lit (FloatVal x) }
-  | s = STRING { AST_String s }
-  | KW_TRUE { AST_Lit (BoolVal true) }
-  | KW_FALSE { AST_Lit (BoolVal false) }
-  | x = name { AST_Var x }
-  | AMP x = IDENT { AST_Lent x }
-  | LPAREN RPAREN { AST_Unit }
+  | n = INT { at $loc (AST_Lit (IntVal n)) }
+  | x = FLOAT { at $loc (AST_Lit (FloatVal x)) }
+  | s = STRING { at $loc (AST_String s) }
+  | KW_TRUE { at $loc (AST_Lit (BoolVal true)) }
+  | KW_FALSE { at $loc (AST_Lit (BoolVal false)) }
+  | x = name { at $loc (AST_Var x) }
+  | AMP x = IDENT { at $loc (AST_Lent x) }
+  | LPAREN RPAREN { at $loc AST_Unit }
   | LPAREN e = expr RPAREN { e }
   (* The module M as a value: (module M: S) *)
-  | LPAREN KW_MODULE m = name COLON p = package RPAREN { AST_Pack (m, p) }
+  | LPAREN KW_MODULE m = name COLON p = package RPAREN { at $loc (AST_Pack (m, p)) }
   (* Unfold: let (di) = d @ ctor{ai} in t *)
   | KW_LET LPAREN dvars = separated_list(COMMA, IDENT) RPAREN EQUAL 
     d = expr AT ctor = name ty_args = type_applications KW_IN body = expr
-    { AST_Unfold (dvars, d, (AST_Var ctor, ty_args), body) }
+    { at $loc (AST_Unfold (dvars, d, (at $loc(ctor) (AST_Var ctor), ty_args), body)) }
 
 (* Type arguments: {T1}{T2}... *)
 type_applications:
@@ -218,7 +226,8 @@ type_applications:
 (* Term arguments: (x)(y)... *)
 term_applications:
   | { [] }
-  | LPAREN RPAREN rest = term_applications { AST_Unit :: rest }
+  | LPAREN RPAREN rest = term_applications
+    { at ($startpos($1), $endpos($2)) AST_Unit :: rest }
   | LPAREN e = expr RPAREN rest = term_applications { e :: rest }
 
 (* Type parameters: {a}{b: k}{lin c}... *)
@@ -257,13 +266,14 @@ term_args:
   | params = term_args_group rest = term_args { params @ rest }
 
 term_args_group:
-  | x = IDENT { [(x, None)] }
-  | LPAREN x = IDENT COLON t = typ RPAREN { [(x, Some t)] }
+  | x = IDENT { [(at $loc x, None)] }
+  | LPAREN x = IDENT COLON t = typ RPAREN { [(at $loc(x) x, Some t)] }
 
 (* Pattern matching clauses *)
 clause:
   | xtor = name ty_binders = type_binders tm_binders = term_binders DBLARROW body = expr
-    { (xtor, ty_binders, tm_binders, body) }
+    { (span ($startpos(xtor), $endpos(tm_binders)), xtor, ty_binders,
+       tm_binders, body) }
 
 type_binders:
   | { [] }
@@ -280,15 +290,15 @@ definitions:
   | def = definition rest = definitions { def :: rest }
 
 definition:
-  | td = type_def { AST_Type td }
-  | tm = term_def { AST_Term tm }
-  | KW_MODULE name = IDENT EQUAL m = module_expr { AST_Module (name, m) }
+  | td = type_def { at $loc (AST_Type td) }
+  | tm = term_def { at $loc (AST_Term tm) }
+  | KW_MODULE name = IDENT EQUAL m = module_expr { at $loc (AST_Module (name, m)) }
   (* Sealing: outside, the module is what the signature says *)
   | KW_MODULE name = IDENT COLON s = module_type EQUAL m = module_expr
-    { AST_Module (name, AST_Seal (m, s)) }
-  | KW_SIGNATURE name = IDENT EQUAL s = module_type { AST_Signature (name, s) }
-  | KW_OPEN m = name { AST_Open m }
-  | KW_INCLUDE m = IDENT { AST_Include (m, []) }
+    { at $loc (AST_Module (name, AST_Seal (m, s))) }
+  | KW_SIGNATURE name = IDENT EQUAL s = module_type { at $loc (AST_Signature (name, s)) }
+  | KW_OPEN m = name { at $loc (AST_Open m) }
+  | KW_INCLUDE m = IDENT { at $loc (AST_Include (m, [])) }
 
 module_expr:
   | KW_STRUCT items = definitions KW_END { AST_Struct items }
@@ -323,6 +333,7 @@ specification:
   | KW_VAL name = IDENT ty_args = type_args tm_args = term_def_args COLON ret = typ
     { AST_SpecVal
         { name = name
+        ; name_span = span $loc(name)
         ; type_args = ty_args
         ; term_args = tm_args; return_type = ret } }
   | KW_MODULE name = IDENT COLON s = module_type { AST_SpecModule (name, s) }
@@ -356,18 +367,22 @@ xtor_return_type:
 term_def:
   | KW_LET name = IDENT ty_args = type_args tm_args = term_def_args COLON ret = typ EQUAL body = expr
     { { name = name
+      ; name_span = span $loc(name)
       ; type_args = ty_args
       ; term_args = tm_args; return_type = ret; body = body } }
   (* let extern f (x0: int) ... (xN: int) : int = "name", a function of C *)
   | KW_LET KW_EXTERN name = IDENT tm_args = term_def_args COLON ret = typ EQUAL symbol = STRING
     { { name = name
+      ; name_span = span $loc(name)
       ; type_args = []
-      ; term_args = tm_args; return_type = ret; body = AST_Extern symbol } }
+      ; term_args = tm_args; return_type = ret
+      ; body = at $loc(symbol) (AST_Extern symbol) } }
 
 term_def_args:
   | { [] }
   (* f() takes the unit, as the call f() passes it *)
-  | LPAREN RPAREN rest = term_def_args { ("_", AST_TyVar "unit") :: rest }
+  | LPAREN RPAREN rest = term_def_args
+    { ("_", at ($startpos($1), $endpos($2)) (AST_TyVar "unit")) :: rest }
   | LPAREN x = IDENT COLON t = typ RPAREN rest = term_def_args { (x, t) :: rest }
 
 %%

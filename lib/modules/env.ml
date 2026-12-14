@@ -88,13 +88,19 @@ module Env (Mod_syntax: MOD_SYNTAX) = struct
             (match found with
               Some (_, binding) -> binding
             | None ->
-                error (Path.name root ^ " has no " ^ describe ns ^ " " ^ field))
-        | _ -> error (Path.name root ^ " is a functor: it has no components"))
+                error ~code:"E0508"
+                  (Path.name root ^ " has no " ^ describe ns ^ " " ^ field))
+        | _ ->
+            error ~code:"E0509"
+              (Path.name root ^ " is a functor: it has no components"))
     | None, Some id ->
         (match Ident.find_opt id env with
           Some binding when namespace_of binding = ns -> binding
-        | _ -> error ("unbound " ^ describe ns ^ " " ^ Path.name path))
-    | None, None -> error ("unbound " ^ describe ns ^ " " ^ Path.name path)
+        | _ ->
+            error ~code:"E0508"
+              ("unbound " ^ describe ns ^ " " ^ Path.name path))
+    | None, None ->
+        error ~code:"E0508" ("unbound " ^ describe ns ^ " " ^ Path.name path)
 
   let find_value (path: Path.t) (env: t) : Mod.Core.val_type =
     match find Values path env with
@@ -115,7 +121,8 @@ module Env (Mod_syntax: MOD_SYNTAX) = struct
     match find_module path env with
       Mod.Signature sg -> components path sg
     | Mod.Functor_type _ ->
-        error (Path.name path ^ " is a functor: it has no components")
+        error ~code:"E0509"
+          (Path.name path ^ " is a functor: it has no components")
 
   let fold (f: Path.t -> binding -> 'a -> 'a) (env: t) (acc: 'a) : 'a =
     let rec visit acc (p, binding) =

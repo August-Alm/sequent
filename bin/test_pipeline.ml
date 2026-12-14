@@ -1131,7 +1131,7 @@ let main: int =
   (* Test 40: Destination filled twice *)
   run_reject_test
     ~name: "Reject: destination used twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 2
     {|
 let fill_twice(d: dest(int)): unit =
   let _ = fill(d)(1) in
@@ -1143,7 +1143,7 @@ let main: int = 0
   (* Test 41: Destination dropped *)
   run_reject_test
     ~name: "Reject: destination never used"
-    ~expected: "never used"
+    ~code: "E0402" ~line: 2
     {|
 let ignore(d: dest(int)): unit = ()
 
@@ -1153,7 +1153,7 @@ let main: int = 0
   (* Test 42: Destination used in one branch only *)
   run_reject_test
     ~name: "Reject: destination not used on every path"
-    ~expected: "not on every path"
+    ~code: "E0401" ~line: 2
     {|
 let fill_if(n: int)(d: dest(int)): unit =
   if(n == 0) then fill(d)(1) else ()
@@ -1164,7 +1164,7 @@ let main: int = 0
   (* Test 43: Sub-destination dropped *)
   run_reject_test
     ~name: "Reject: sub-destination never used"
-    ~expected: "never used"
+    ~code: "E0402" ~line: 7
     {|
 data pair: type where
   { mkpair: int -> int -> pair
@@ -1180,7 +1180,7 @@ let main: int = 0
   (* Test 44: A polymorphic function may duplicate its argument *)
   run_reject_test
     ~name: "Reject: unrestricted type parameter instantiated with a linear type"
-    ~expected: "cannot be instantiated"
+    ~code: "E0411" ~line: 8
     {|
 data pair: type -> type -> type where
   { mk_pair: {a}{b} a -> b -> pair(a)(b)
@@ -1265,7 +1265,7 @@ let main: int = run(100)
   (* Test 47: A method that does not use the captured destination *)
   run_reject_test
     ~name: "Reject: method drops a captured destination"
-    ~expected: "not on every path"
+    ~code: "E0401" ~line: 7
     {|
 code lin cell: type where
   { get: cell -> dest(int)
@@ -1281,7 +1281,7 @@ let main: int = 0
   (* Test 48: An unrestricted object can be observed any number of times *)
   run_reject_test
     ~name: "Reject: destination captured by an unrestricted object"
-    ~expected: "captured by an unrestricted object"
+    ~code: "E0401" ~line: 6
     {|
 code cell: type where
   { get: cell -> dest(int)
@@ -1323,7 +1323,7 @@ let main: int = run(7)
   (* Test 50: A lambda is an unrestricted object *)
   run_reject_test
     ~name: "Reject: destination captured by a lambda"
-    ~expected: "captured by an unrestricted object"
+    ~code: "E0401" ~line: 10
     {|
 data box: type where
   { mk: int -> box
@@ -1342,7 +1342,9 @@ let main: int = 0
   (* Test 51: A partial application that holds a destination is one-shot *)
   run_reject_test
     ~name: "Reject: destination captured by a partial application"
-    ~expected: "box -> unit ≠ box -o unit"
+    ~code: "E0308" ~line: 13
+    ~shows: ["expected box -> unit, found box -o unit";
+             "note: this is argument 1 of `twice`"]
     {|
 data box: type where
   { mk: int -> box
@@ -1363,7 +1365,7 @@ let main: int = 0
   (* Test 52: A linear object is observed exactly once *)
   run_reject_test
     ~name: "Reject: linear object observed twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 10
     {|
 data box: type where
   { mk: int -> box
@@ -1383,7 +1385,8 @@ let main: int = 0
   (* Test 53: Data that holds a destination has to be declared linear *)
   run_reject_test
     ~name: "Reject: unrestricted data type with a linear field"
-    ~expected: "declare it with `data lin`"
+    ~code: "E0410" ~line: 2
+    ~shows: ["in wrap"; "help: declare it with `data lin`"]
     {|
 data wrap: type where
   { w: dest(int) -> wrap
@@ -1395,7 +1398,7 @@ let main: int = 0
   (* Test 54: Linear data is matched exactly once *)
   run_reject_test
     ~name: "Reject: linear data used twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 15
     {|
 data box: type where
   { mk: int -> box
@@ -1420,7 +1423,7 @@ let main: int = 0
   (* Test 55: An incomplete value is linear, like its destination *)
   run_reject_test
     ~name: "Reject: lack used twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 6
     {|
 data pair: type -> type -> type where
   { mk_pair: {a}{b} a -> b -> pair(a)(b)
@@ -1457,7 +1460,7 @@ let main: int = run(7)
   (* Test 57: Its values are used exactly once *)
   run_reject_test
     ~name: "Reject: value of a linear type parameter used twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 6
     {|
 data pair: type -> type -> type where
   { mk_pair: {a}{b} a -> b -> pair(a)(b)
@@ -1484,7 +1487,7 @@ let main: int = guarded(tok)(3)
 
   run_reject_test
     ~name: "Reject: value of an erased type used"
-    ~expected: "must not be used"
+    ~code: "E0403" ~line: 6
     {|
 data era token: type where
   { tok: token
@@ -1718,7 +1721,9 @@ let main: int = run(1)
   (* Test 68: Its branches have to agree on that type *)
   run_reject_test
     ~name: "Reject: match branches of different types"
-    ~expected: "unification failed: int ≠ unit"
+    ~code: "E0308" ~line: 8
+    ~shows: ["expected int, found unit";
+             "note: all branches have the same type"]
     {|
 data flag: type where
   { tt: flag
@@ -1833,7 +1838,8 @@ let main: int =
   (* Test 73: So it cannot be the type of the match *)
   run_reject_test
     ~name: "Reject: pattern type variable escapes"
-    ~expected: "mentions type variable a, which is bound by a pattern"
+    ~code: "E0340" ~line: 7
+    ~shows: ["--> file 1:7:26, in leak"]
     {|
 data some: type where
   { pack: {a} a -> (a -> int) -> some
@@ -1849,7 +1855,9 @@ let main: int = 0
   (* Test 74: A type variable of a pattern is not any type one likes *)
   run_reject_test
     ~name: "Reject: pattern type variable used as a known type"
-    ~expected: "unification failed: vec(a)('nat.zero) ≠ vec(a)(m)"
+    ~code: "E0308" ~line: 15
+    ~shows: ["expected vec(a)('nat.zero), found vec(a)(m)";
+             "------------ the declared result type"]
     {|
 data nat: type where
   { zero: nat
@@ -1873,7 +1881,7 @@ let main: int = 0
   (* Test 75: What a pattern reveals about a type holds in its branch only *)
   run_reject_test
     ~name: "Reject: inferred type relies on a refinement"
-    ~expected: "relies on n = 'nat.zero"
+    ~code: "E0342" ~line: 13
     {|
 data nat: type where
   { zero: nat
@@ -1895,7 +1903,7 @@ let main: int = 0
   (* Test 76: Nothing says what the type of x is *)
   run_reject_test
     ~name: "Reject: type left unknown"
-    ~expected: "cannot infer type"
+    ~code: "E0350" ~line: 2
     {|
 let f(n: int): int =
   let id = fun x => x in
@@ -1907,7 +1915,7 @@ let main: int = 0
   (* Test 77: An annotation has to be the type of a value *)
   run_reject_test
     ~name: "Reject: ill-kinded annotation"
-    ~expected: "kind mismatch in list: expected type"
+    ~code: "E0360" ~line: 8
     {|
 data list: type -> type where
   { nil: {a} list(a)
@@ -1981,7 +1989,7 @@ let main: int =
   (* Test 80: A ∀ type instantiated at ever larger types *)
   run_reject_test
     ~name: "Reject: higher-rank instantiation that grows"
-    ~expected: "growing cycle"
+    ~code: "E0710"
     {|
 data list: type -> type where
   { nil: {a} list(a)
@@ -2035,7 +2043,8 @@ let main: int =
   (* Test 82: add(m)(n) is a successor or not, depending on m *)
   run_reject_test
     ~name: "Reject: match on a value whose index is a stuck call"
-    ~expected: "indexed by m first"
+    ~code: "E0331" ~line: 20
+    ~shows: ["help: match on a value whose type is indexed by m first"]
     {|
 data nat: type where
   { zero: nat
@@ -2065,7 +2074,7 @@ let main: int = 0
   (* Test 83: Matching could never tell if such a constructor applies *)
   run_reject_test
     ~name: "Reject: call in the result type of a constructor"
-    ~expected: "result type of join must not call a definition"
+    ~code: "E0216" ~line: 9
     {|
 data nat: type where
   { zero: nat
@@ -2115,7 +2124,8 @@ let main: int =
   (* Test 85: Such a function is called exactly once *)
   run_reject_test
     ~name: "Reject: one-shot function called twice"
-    ~expected: "linear variable f must be used exactly once"
+    ~code: "E0401" ~line: 14
+    ~shows: ["--> file 1:14:7, in main"]
     {|
 data lin ticket: type where
   { issue: int -> ticket
@@ -2136,7 +2146,7 @@ let main: int =
   (* Test 86: There is no conversion from -o to -> *)
   run_reject_test
     ~name: "Reject: one-shot function where an unrestricted one is expected"
-    ~expected: "int -> int ≠ int -o int"
+    ~code: "E0308" ~line: 15
     {|
 data lin ticket: type where
   { issue: int -> ticket
@@ -2255,7 +2265,7 @@ let main: int = A.f(A.mk(20)) + B.f(B.mk(10)) + 1
   (* Test 90: A module is in scope only after its definition *)
   run_reject_test
     ~name: "Reject: reference to a later module"
-    ~expected: "Unbound module: M"
+    ~code: "E0205" ~line: 2
     {|
 let main: int = M.f(41)
 
@@ -2268,7 +2278,8 @@ end
     implements it *)
   run_reject_test
     ~name: "Reject: sealed type used as its implementation"
-    ~expected: "int ≠ Counter.t"
+    ~code: "E0308" ~line: 16
+    ~shows: ["expected int, found Counter.t"]
     {|
 signature COUNTER = sig
   type t
@@ -2291,7 +2302,8 @@ let main: int = Counter.zero + 42
     clients, whatever implements it *)
   run_reject_test
     ~name: "Reject: linear abstract type used twice"
-    ~expected: "linear variable x must be used exactly once"
+    ~code: "E0401" ~line: 12
+    ~shows: ["--> file 1:12:14, in twice"]
     {|
 module Ticket: sig
   type lin t
@@ -2311,7 +2323,7 @@ let main: int = twice(Ticket.issue(21))
   (* Test 93: Clients of an unrestricted abstract type may copy its values *)
   run_reject_test
     ~name: "Reject: unrestricted abstract type implemented by a linear one"
-    ~expected: "the type t does not match its specification"
+    ~code: "E0504" ~line: 7
     {|
 module Ticket: sig
   type t
@@ -2331,7 +2343,8 @@ let main: int = twice(Ticket.issue(21))
   (* Test 94: Whether intlit can build an expr(S.t) depends on what S.t is *)
   run_reject_test
     ~name: "Reject: match that needs to know an abstract type"
-    ~expected: "missing intlit"
+    ~code: "E0330" ~line: 16
+    ~shows: ["16 |   match e with\n   |   ^^^^^^^^^^^^"]
     {|
 module S: sig
   type t
@@ -2397,7 +2410,8 @@ let main: int =
     anew *)
   run_reject_test
     ~name: "Reject: types of two applications of a functor mixed"
-    ~expected: "A.t ≠ B.t"
+    ~code: "E0308" ~line: 12
+    ~shows: ["expected A.t, found B.t"]
     {|
 module Empty = struct end
 
@@ -2510,7 +2524,9 @@ let main: int = twice(21)
   (* Test 101: A file sees the files before it only *)
   run_reject_test
     ~name: "Reject: reference to a later file"
-    ~expected: "Unbound: helper"
+    ~code: "E0201"
+    ~shows: ["Unbound name: helper"; "--> file 1:2:17, in main"]
+    ~lacks: ["did you mean"]
     ~before: [{|
 let main: int = helper(41)
     |}]
@@ -2591,7 +2607,9 @@ let main: int =
   (* Test 106: A condition is a bool *)
   run_reject_test
     ~name: "Reject: int as a condition"
-    ~expected: "unification failed: bool ≠ int"
+    ~code: "E0308" ~line: 2
+    ~shows: ["expected bool, found int";
+             "note: this is the condition of an `if`"]
     {|
 let main: int = if(1) then 2 else 3
     |};
@@ -2599,7 +2617,12 @@ let main: int = if(1) then 2 else 3
   (* Test 107: A bool is not a number *)
   run_reject_test
     ~name: "Reject: bool as a number"
-    ~expected: "unification failed: int ≠ bool"
+    ~code: "E0308" ~line: 2
+    ~shows: ["error[E0308]: type mismatch: expected int, found bool";
+             "--> file 1:2:21, in main";
+             "2 | let main: int = 1 + true";
+             "  |                     ^^^^";
+             "= note: this is an operand of `+`"]
     {|
 let main: int = 1 + true
     |};
@@ -2752,7 +2775,7 @@ let main: int =
   (* Test 115: An inferred type argument has to fit the bound as a written one *)
   run_reject_test
     ~name: "Reject: inferred linear type argument"
-    ~expected: "cannot be instantiated with the linear type dest(int)"
+    ~code: "E0411" ~line: 8
     {|
 data pair: type -> type -> type where
   { mk: {a}{b} a -> b -> pair(a)(b)
@@ -2768,7 +2791,7 @@ let main: int = 0
   (* Test 116: Nothing says what the type argument of none is *)
   run_reject_test
     ~name: "Reject: type argument left unknown"
-    ~expected: "cannot infer type option("
+    ~code: "E0350" ~line: 7
     {|
 data option: type -> type where
   { none: {a} option(a)
@@ -3048,7 +3071,7 @@ let main: int =
   (* Test 123: Outside of a block no module says what bind is *)
   run_reject_test
     ~name: "Reject: let! outside of a do block"
-    ~expected: "let! outside of do M { .. }"
+    ~code: "E0608" ~line: 8
     {|
 data option: type -> type where
   { none: {a} option(a)
@@ -3065,7 +3088,7 @@ let main: int =
   (* Test 124: The module of a block has to define bind *)
   run_reject_test
     ~name: "Reject: do block of a module without bind"
-    ~expected: "let! in do Nothing: the module has no bind"
+    ~code: "E0609" ~line: 12
     {|
 data option: type -> type where
   { none: {a} option(a)
@@ -3186,7 +3209,7 @@ let main: int = sum(tail(cons(1)(cons(2)(nil)))) + sum(tail(nil))
     result of open_with cannot be a type that names b *)
   run_reject_test
     ~name: "Reject: a type variable of a function type in its result"
-    ~expected: "would have to be known outside"
+    ~code: "E0341" ~line: 9
     {|
 data box: type -> type where
   { box: {a} a -> box(a)
@@ -3323,7 +3346,7 @@ let main: int =
   (* Test 136: A call gives a pair back: its result and one variable *)
   run_reject_test
     ~name: "Reject: two arguments with &"
-    ~expected: "Only one argument of a call can have an &"
+    ~code: "E0606" ~line: 11
     {|
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
@@ -3342,7 +3365,7 @@ let main: int =
     argument with &: there the variable is bound again *)
   run_reject_test
     ~name: "Reject: & where no let takes the variable back"
-    ~expected: "&n is an argument of the call on the right of a let"
+    ~code: "E0607" ~line: 14
     {|
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
@@ -3415,7 +3438,8 @@ let main: int =
   (* Test 140: Nothing turns an int into a float by itself *)
   run_reject_test
     ~name: "Reject: a float plus an int"
-    ~expected: "float ≠ int"
+    ~code: "E0308" ~line: 2
+    ~shows: ["expected float, found int"]
     {|
 let main: int = Unsafe.to_int(1.5 + 1)
     |};
@@ -3423,7 +3447,8 @@ let main: int = Unsafe.to_int(1.5 + 1)
   (* Test 141: Not every operator on ints is one on floats *)
   run_reject_test
     ~name: "Reject: the remainder of floats"
-    ~expected: "int ≠ float"
+    ~code: "E0308" ~line: 2
+    ~shows: ["expected int, found float"]
     {|
 let main: int = Unsafe.to_int(1.5 % 2.0)
     |};
@@ -3572,7 +3597,7 @@ let main: int =
   (* Test 147: A cast does not turn a value into one of another type *)
   run_reject_test
     ~name: "Reject: a cast of a list to an int"
-    ~expected: "Unsafe.cast{int} of a value of type list(int), which is another type"
+    ~code: "E0701" ~line: 7
     {|
 data list: type -> type where
   { nil: {a} list(a)
@@ -3586,7 +3611,8 @@ let main: int = Unsafe.cast{int}(cons{int}(1)(nil{int}))
     where the function is used *)
   run_reject_test
     ~name: "Reject: a cast between two type variables"
-    ~expected: "In coerce: Unsafe.cast{b} of a value of type a"
+    ~code: "E0701" ~line: 2
+    ~shows: ["in coerce"]
     {|
 let coerce{a}{b}(x: a): b = Unsafe.cast{b}(x)
 
@@ -3869,7 +3895,7 @@ let main: int = through(cells(()))(5) + stored(boxes(()))(7)
   (* Test 156: The values of a hidden linear type constructor are linear *)
   run_reject_test
     ~name: "Reject: value of a hidden linear type constructor used twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 9
     {|
 data store: type where
   { keep: {lin t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> store
@@ -3888,7 +3914,7 @@ let main: int = 0
   (* Test 157: A variable at a linear argument may stand for data *)
   run_reject_test
     ~name: "Reject: type variable at a linear argument used twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 6
     {|
 data lin cell: type where
   { c: int -> cell
@@ -3903,7 +3929,7 @@ let main: int = 0
     those of a codata type are *)
   run_reject_test
     ~name: "Reject: codata type for a type variable of higher kind"
-    ~expected: "Only a data type can stand for a type variable of higher kind"
+    ~code: "E0702" ~line: 12
     {|
 code stream: type -> type where
   { read: {a} stream(a) -> a
@@ -3923,7 +3949,7 @@ let main: int = 0
 
   run_reject_test
     ~name: "Reject: type variable at too many arguments"
-    ~expected: "too many arguments for kind type"
+    ~code: "E0360" ~line: 2
     {|
 let keep{t: type -> type}(x: t(int)(int)): int = 1
 
@@ -3932,7 +3958,7 @@ let main: int = 0
 
   run_reject_test
     ~name: "Reject: type argument of another kind"
-    ~expected: "kind mismatch in list"
+    ~code: "E0360" ~line: 9
     {|
 data list: type -> type where
   { nil: {a} list(a)
@@ -3980,7 +4006,8 @@ let main: int = stored(boxes(()))(7)
 
   run_reject_test
     ~name: "Reject: abstract type that is a codata type as the hidden type"
-    ~expected: "the codata type Box.t is used without all its arguments"
+    ~code: "E0702" ~line: 18
+    ~shows: ["the codata type Box.t is used without all its arguments"]
     {|
 signature BOX = sig
   type t: type -> type
@@ -4046,7 +4073,7 @@ let main: int =
     if the type it constructs is linear *)
   run_reject_test
     ~name: "Reject: linear type hidden as an unrestricted one"
-    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type cell"
+    ~code: "E0411" ~line: 12
     {|
 data lin cell: type where
   { c: int -> cell
@@ -4064,7 +4091,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: value of a hidden linear type used twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 7
     {|
 data lin pkg: type where
   { pack: {lin t} t -> (t -> int) -> pkg
@@ -4080,7 +4107,7 @@ let main: int = 0
     type is in scope *)
   run_reject_test
     ~name: "Reject: hidden linear type as an unrestricted type argument"
-    ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type t"
+    ~code: "E0411" ~line: 12
     {|
 data pair: type -> type -> type where
   { mk_pair: {a}{b} a -> b -> pair(a)(b)
@@ -4103,7 +4130,7 @@ let main: int = 0
 
   run_reject_test
     ~name: "Reject: field of a hidden linear type in an unrestricted data type"
-    ~expected: "declare it with `data lin`"
+    ~code: "E0410" ~line: 2
     {|
 data held: type where
   { hold: {lin t} t -> (t -> int) -> held
@@ -4137,7 +4164,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: method uses a value of its linear type parameter twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 6
     {|
 code feeder: type where
   { feed: {lin a} feeder -> a -> (a -> int) -> int
@@ -4177,7 +4204,7 @@ let main: int = U.run(9)
 
   run_reject_test
     ~name: "Reject: declaration with another bound than its specification"
-    ~expected: "the type pkg does not match its specification"
+    ~code: "E0504" ~line: 7
     {|
 signature PKG = sig
   data lin pkg: type where { pack: {lin t} t -> (t -> int) -> pkg }
@@ -4217,7 +4244,8 @@ let main: int =
   (* Test 173: The two kinds of ∀ type are different types *)
   run_reject_test
     ~name: "Reject: function for unrestricted types as one for all types"
-    ~expected: "unification failed: {lin a} a -> pair(a)(a) ≠ {a} a -> pair(a)(a)"
+    ~code: "E0308" ~line: 15
+    ~shows: ["expected {lin a} a -> pair(a)(a), found {a} a -> pair(a)(a)"]
     {|
 data pair: type -> type -> type where
   { mk_pair: {a}{b} a -> b -> pair(a)(b)
@@ -4237,7 +4265,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: ∀ type with an unrestricted variable at a linear type"
-    ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type cell"
+    ~code: "E0411" ~line: 8
     {|
 data lin cell: type where
   { c: int -> cell
@@ -4252,7 +4280,8 @@ let main: int = at_cell(fun{a}(x: a) => x)
 
   run_reject_test
     ~name: "Reject: function uses a value of its linear type variable twice"
-    ~expected: "used more than once"
+    ~code: "E0401" ~line: 9
+    ~shows: ["--> file 1:9:26, in main"]
     {|
 data pair: type -> type -> type where
   { mk_pair: {a}{b} a -> b -> pair(a)(b)
@@ -4268,7 +4297,8 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: value specified with another bound than it has"
-    ~expected: "the value keep does not match its specification"
+    ~code: "E0503" ~line: 7
+    ~shows: ["the value keep does not match its specification"; "in keep"]
     {|
 signature S = sig
   val keep{a}(x: a): a
@@ -4283,7 +4313,7 @@ let main: int = M.keep{int}(1)
 
   run_reject_test
     ~name: "Reject: usage bound for a variable that is not one for types"
-    ~expected: "A usage bound is for a variable that stands for types"
+    ~code: "E0214" ~line: 7
     {|
 data nat: type where
   { zero: nat
@@ -4299,7 +4329,7 @@ let main: int = 0
     one is linear is what the bounds of its own type parameters say *)
   run_reject_test
     ~name: "Reject: definition that holds a value of its linear type parameter called twice"
-    ~expected: "linear variable g must be used exactly once"
+    ~code: "E0401" ~line: 11
     {|
 data lin cell: type where
   { c: int -> cell
@@ -4318,7 +4348,7 @@ let main: int =
     mentions. box(stream(a)) is not linear at a linear a *)
   run_reject_test
     ~name: "Reject: field of a linear type parameter in an unrestricted data type"
-    ~expected: "declare it with `data lin`"
+    ~code: "E0410" ~line: 6
     {|
 code stream: type -> type where
   { read: {a} stream(a) -> a
@@ -4404,7 +4434,9 @@ let main: int =
   (* Test 181: A hidden type constructor is known in its branch only *)
   run_reject_test
     ~name: "Reject: hidden type constructor leaves its branch"
-    ~expected: "inferred type t(int) mentions type variable t"
+    ~code: "E0340" ~line: 7
+    ~shows: ["inferred type t(int) mentions type variable t";
+             "help: add a type annotation"]
     {|
 data wrap: type where
   { pack: {t: type -> type} ({a} a -> t(a)) -> ({a} t(a) -> a) -> wrap
@@ -4779,7 +4811,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: linear manifest type hidden as an unrestricted one"
-    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type L.held"
+    ~code: "E0411" ~line: 24
     {|
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
@@ -4812,7 +4844,7 @@ let main: int =
     signature *)
   run_reject_test
     ~name: "Reject: data at a linear manifest type sealed as unrestricted"
-    ~expected: "the type t does not match its specification"
+    ~code: "E0504" ~line: 22
     {|
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
@@ -4847,7 +4879,7 @@ let main: int =
     has no solution that unification looks for *)
   run_reject_test
     ~name: "Reject: manifest type of higher kind that is not written"
-    ~expected: "unification failed"
+    ~code: "E0308" ~line: 15
     {|
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
@@ -4869,7 +4901,10 @@ let main: int =
   (* Test 196: Two of them are two types, whatever their bodies *)
   run_reject_test
     ~name: "Reject: two manifest types of higher kind with one body"
-    ~expected: "tagged(B.t) ≠ tagged(A.t)"
+    ~code: "E0308" ~line: 14
+    ~shows: ["expected tagged(B.t), found tagged(A.t)";
+             "   | " ^ String.make 42 ' ' ^ "^\n   | " ^ String.make 28 ' '
+             ^ "----------- the declared result type"]
     {|
 module A = struct
   type t(a: type) = int
@@ -5179,7 +5214,7 @@ let main: int = M.close(M.make())
 
   run_reject_test
     ~name: "Reject: data at a later linear alias sealed as unrestricted"
-    ~expected: "the type t does not match its specification"
+    ~code: "E0504" ~line: 18
     {|
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
@@ -5209,7 +5244,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: data at an earlier linear alias sealed as unrestricted"
-    ~expected: "the type t does not match its specification"
+    ~code: "E0504" ~line: 19
     {|
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
@@ -5241,7 +5276,7 @@ let main: int =
     would not be replaced *)
   run_reject_test
     ~name: "Reject: alias that names itself without its argument"
-    ~expected: "Type alias t is defined in terms of itself"
+    ~code: "E0212" ~line: 6
     {|
 data tagged: (type -> type) -> type where
   { tag: {g: type -> type} int -> tagged(g)
@@ -5890,7 +5925,7 @@ let main: int =
     that opens it only *)
   run_reject_test
     ~name: "Reject: type of an opened module leaves its term"
-    ~expected: "mentions type variable t, which is bound by a pattern"
+    ~code: "E0340" ~line: 17
     {|
 signature COUNTER = sig
   type t
@@ -5913,7 +5948,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: value of a linear type of an opened module used twice"
-    ~expected: "linear variable x must be used exactly once"
+    ~code: "E0401" ~line: 16
     {|
 signature CELL = sig
   type lin t
@@ -5937,7 +5972,7 @@ let main: int = run((module Plain: CELL))
 
   run_reject_test
     ~name: "Reject: value of an opened module that holds a linear value, used twice"
-    ~expected: "linear variable later must be used exactly once"
+    ~code: "E0401" ~line: 18
     {|
 signature CELL = sig
   type lin t
@@ -5965,7 +6000,7 @@ let main: int = run((module Plain: CELL))
     said to be at *)
   run_reject_test
     ~name: "Reject: module at another type than its own"
-    ~expected: "(module ORDERED with type t)(bool)"
+    ~code: "E0308" ~line: 13
     {|
 signature ORDERED = sig
   type t
@@ -5984,7 +6019,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: signature says {lin a}, module says {a}"
-    ~expected: "type parameter a is unrestricted and cannot be instantiated with the linear type a"
+    ~code: "E0411" ~line: 11
     {|
 signature ID = sig
   val same{lin a}(x: a): a
@@ -6001,7 +6036,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: linear type of a module for an unrestricted abstract type"
-    ~expected: "type parameter t is unrestricted and cannot be instantiated with the linear type cell"
+    ~code: "E0411" ~line: 17
     {|
 data lin cell: type where
   { c: int -> cell
@@ -6024,7 +6059,8 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: module without a value of the signature"
-    ~expected: "(module M: COUNTER): the module M has no value step"
+    ~code: "E0524" ~line: 14
+    ~shows: ["the module M has no value step"]
     {|
 signature COUNTER = sig
   type t
@@ -6044,7 +6080,8 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: module without a type of the signature"
-    ~expected: "(module M: COUNTER): the module M has no type t"
+    ~code: "E0524" ~line: 13
+    ~shows: ["the module M has no type t"]
     {|
 signature COUNTER = sig
   type t
@@ -6063,7 +6100,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: value of a module at another type than the signature says"
-    ~expected: "int -> int ≠ int -> bool"
+    ~code: "E0308" ~line: 15
     {|
 signature COUNTER = sig
   type t
@@ -6087,7 +6124,8 @@ let main: int =
     the module. It is looked at only when it is used so *)
   run_reject_test
     ~name: "Reject: signature with a data type as the type of a value"
-    ~expected: "The signature SHAPES is not the type of a value: it declares the type shape"
+    ~code: "E0522" ~line: 12
+    ~shows: ["it declares the type shape"]
     {|
 signature SHAPES = sig
   data shape: type where { circle: int -> shape }
@@ -6106,7 +6144,8 @@ let main: int = 0
 
   run_reject_test
     ~name: "Reject: signature of a functor as the type of a value"
-    ~expected: "The signature MAKER is not the type of a value: it is the signature of a functor"
+    ~code: "E0522" ~line: 10
+    ~shows: ["it is the signature of a functor"]
     {|
 signature BASE = sig
   type t
@@ -6123,7 +6162,8 @@ let main: int = 0
 
   run_reject_test
     ~name: "Reject: signature with a module as the type of a value"
-    ~expected: "The signature NESTED is not the type of a value: it has the module Inner"
+    ~code: "E0522" ~line: 8
+    ~shows: ["it has the module Inner"]
     {|
 signature NESTED = sig
   module Inner: sig
@@ -6138,7 +6178,8 @@ let main: int = 0
 
   run_reject_test
     ~name: "Reject: signature whose value names its manifest type without arguments"
-    ~expected: "The signature S is not the type of a value: it mentions its type t without all the arguments"
+    ~code: "E0522" ~line: 17
+    ~shows: ["it mentions its type t without all the arguments"]
     {|
 data tagged: (type -> type) -> type where
   { tag: {g: type -> type} g(int) -> tagged(g)
@@ -6163,7 +6204,7 @@ let main: int =
     module of its name around it has more *)
   run_reject_test
     ~name: "Reject: value that the signature of an opened module does not have"
-    ~expected: "The module C is opened from a value"
+    ~code: "E0521" ~line: 17
     {|
 signature COUNTER = sig
   type t
@@ -6185,7 +6226,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: value of an opened module after another of its name is opened"
-    ~expected: "The module C is opened from a value"
+    ~code: "E0521" ~line: 25
     {|
 signature COUNTER = sig
   type t
@@ -6215,7 +6256,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: type of an opened module after another of its name is opened"
-    ~expected: "The module C is opened from a value"
+    ~code: "E0521" ~line: 25
     {|
 signature COUNTER = sig
   type t
@@ -6246,7 +6287,7 @@ let main: int =
 
   run_reject_test
     ~name: "Reject: signature at a type that is not one of its abstract types"
-    ~expected: "The signature COUNTER has no abstract type many"
+    ~code: "E0523" ~line: 8
     {|
 signature COUNTER = sig
   type t
@@ -6263,7 +6304,8 @@ let main: int = 0
     signatures say *)
   run_reject_test
     ~name: "Reject: module of one signature opened as one of another"
-    ~expected: "(module COUNTER) ≠ (module READER)"
+    ~code: "E0308" ~line: 21
+    ~shows: ["expected (module COUNTER), found (module READER)"]
     {|
 signature COUNTER = sig
   type t
@@ -6292,7 +6334,8 @@ let main: int =
     signature of its body *)
   run_reject_test
     ~name: "Reject: module as a value of one application of a functor in another"
-    ~expected: "B.(module COUNTER) ≠ A.(module COUNTER)"
+    ~code: "E0308" ~line: 37
+    ~shows: ["expected B.(module COUNTER), found A.(module COUNTER)"]
     {|
 signature BASE = sig
   val start: int
@@ -6334,10 +6377,15 @@ let main: int = A.run(A.it()) + B.run(A.it())
 
   run_reject_test
     ~name: "Reject: module as a value of a signature that is not in scope"
-    ~expected: "Unbound signature: NOPE"
+    ~code: "E0206" ~line: 11
+    ~shows: ["Unbound signature: NOPE"; "help: did you mean `NODE`?"]
     {|
 module M = struct
   let x: int = 1
+end
+
+signature NODE = sig
+  val x: int
 end
 
 let main: int =
@@ -6456,7 +6504,9 @@ let main: int =
     definition does *)
   run_reject_test
     ~name: "Reject: value specification that begins with let"
-    ~expected: "Parse error at line 3, column 2"
+    ~code: "E0110" ~line: 3
+    ~shows: ["Syntax error: `let` is not expected here";
+             "--> file 1:3:3"; "3 |   let f(x: int): int"; "  |   ^^^"]
     {|
 signature S = sig
   let f(x: int): int
@@ -6464,5 +6514,140 @@ end
 
 let main: int = 0
     |};
+
+  (* Test 248: Every definition that is wrong is reported, in the order of
+    the source: one whose body names nothing that is bound, and two of a
+    module that do not check. Each report names its definition. *)
+  run_reject_test
+    ~name: "Reject: three definitions, each with an error"
+    ~code: "E0201" ~line: 10 ~more: ["E0308"; "E0314"]
+    ~shows: ["--> file 1:10:29, in length"; "help: did you mean `length`?";
+             "--> file 1:14:28, in Counter.next";
+             "---- the declared result type";
+             "--> file 1:15:28, in Counter.twice";
+             "too many arguments: `next` takes 1, but 2 are passed";
+             "note: after 1 argument the result has type bool"]
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let length{a}(xs: list(a)): int =
+  match xs with
+  { nil{_} => 0
+  ; cons{_}(x)(rest) => 1 + lenght{a}(rest)
+  }
+
+module Counter = struct
+  let next(c: int): bool = c + 1
+  let twice(c: int): int = next(c)(c)
+end
+
+let main: int = length{int}(nil{int})
+    |};
+
+  (* Test 249: A name that is not bound, with the name that is likely
+    meant: a value, a module, a type and a constructor of a module *)
+  run_reject_test
+    ~name: "Reject: misspelled names"
+    ~code: "E0201" ~line: 15 ~more: ["E0205"; "E0203"; "E0202"]
+    ~shows: ["Unbound name: Shapes.aera";
+             " ^^^^^^^^^^^\n   = help: did you mean `Shapes.area`?";
+             "Unbound module: Shpes"; "did you mean `Shapes`?";
+             "Unbound type: Shapes.shap"; "did you mean `Shapes.shape`?";
+             "Unbound constructor in a pattern: Shapes.circl";
+             " ^^^^^^^^^^^^\n   = help: did you mean `Shapes.circle`?"]
+    {|
+module Shapes = struct
+  data shape: type where
+    { circle: int -> shape
+    ; square: int -> shape
+    }
+
+  let area(s: shape): int =
+    match s with
+    { circle(r) => 3 * r * r
+    ; square(a) => a * a
+    }
+end
+
+let one(s: Shapes.shape): int = Shapes.aera(s)
+let two(n: int): Shapes.shape = Shpes.circle(n)
+let three(n: int): int =
+  let s: Shapes.shap = Shapes.circle(n) in
+  Shapes.area(s)
+let four(s: Shapes.shape): int =
+  match s with
+  { Shapes.circl(r) => r
+  ; Shapes.square(a) => a
+  }
+
+let main: int = 0
+    |};
+
+  (* Test 250: An error of the lexer is at the place where the token
+    begins *)
+  run_reject_test
+    ~name: "Reject: string that is not closed"
+    ~code: "E0103" ~line: 3
+    ~shows: ["Unterminated string"; "--> file 1:3:11"]
+    {|
+let main: int =
+  let s = "abc in
+  0
+    |};
+
+  (* Test 251: A string literal is at the place where it opens *)
+  run_reject_test
+    ~name: "Reject: string literal without the module Str"
+    ~code: "E0604" ~line: 3
+    ~shows: ["--> file 1:3:3, in main"; "3 |   \"abc\" + 1\n  |   ^^^^^"]
+    {|
+let main: int =
+  "abc" + 1
+    |};
+
+  (* Test 252: What is wrong with a definition of a module is reported, and
+    then what stops the checking of the module: it does not match its
+    signature. That is at the definition in the structure. *)
+  run_reject_test
+    ~name: "Reject: definition of a sealed module at another type than specified"
+    ~code: "E0308" ~line: 10 ~more: ["E0503"]
+    ~shows: ["in Counter.next"; "--> file 1:10:7, in next"]
+    {|
+module Counter: sig
+  type t
+  val make(): t
+  val next(c: t): t
+  val read(c: t): int
+end = struct
+  type t = int
+  let make(): int = 0
+  let next(c: int): bool = c + 1
+  let read(c: int): int = c
+end
+
+let main: int = Counter.read(Counter.next(Counter.make()))
+    |};
+
+  (* Test 253: What a structure lacks is reported at the module *)
+  run_reject_test
+    ~name: "Reject: structure without a value of its signature"
+    ~code: "E0502" ~line: 2
+    ~shows: ["--> file 1:2:1, in M"]
+    {|
+module M: sig
+  val x: int
+  val y: int
+end = struct
+  let x: int = 1
+end
+
+let main: int = M.x
+    |};
+
+  (* Test 254: A stage that fails on a program that was accepted *)
+  run_fault_test ~name: "A fault of a stage is reported as one of the compiler";
 
   print_summary ()

@@ -1,79 +1,38 @@
 (** Main parsing interface *)
 
-(* Parse an expression from a string *)
-let parse_expr_string s =
-  let lexbuf = Lexer.from_string s in
+module Diagnostic = Common.Diagnostic
+
+(* What a parser makes of the text of a lexer. The token that it cannot go
+  on with is the place of a syntax error. *)
+let run parser lexbuf =
   let provider = Lexer.provider lexbuf in
-  try
-    MenhirLib.Convert.Simplified.traditional2revised Parser.main_expr provider
-  with
-    Parser.Error ->
-      let (pos, _) = Sedlexing.lexing_positions lexbuf in
-      failwith (Printf.sprintf "Parse error at line %d, column %d"
-                  pos.Lexing.pos_lnum
-                  (pos.Lexing.pos_cnum - pos.Lexing.pos_bol))
+  try MenhirLib.Convert.Simplified.traditional2revised parser provider
+  with Parser.Error ->
+    let found = match Sedlexing.Utf8.lexeme lexbuf with
+        "" -> "the end of the file" | lexeme -> "`" ^ lexeme ^ "`" in
+    Diagnostic.fail ~span:(Lexer.here lexbuf) ~code:"E0110"
+      ("Syntax error: " ^ found ^ " is not expected here")
+
+(* Parse an expression from a string *)
+let parse_expr_string ?file s =
+  run Parser.main_expr (Lexer.from_string ?file s)
 
 (* Parse a type from a string *)
-let parse_typ_string s =
-  let lexbuf = Lexer.from_string s in
-  let provider = Lexer.provider lexbuf in
-  try
-    MenhirLib.Convert.Simplified.traditional2revised Parser.main_typ provider
-  with
-    Parser.Error ->
-      let (pos, _) = Sedlexing.lexing_positions lexbuf in
-      failwith (Printf.sprintf "Parse error at line %d, column %d"
-                  pos.Lexing.pos_lnum
-                  (pos.Lexing.pos_cnum - pos.Lexing.pos_bol))
+let parse_typ_string ?file s =
+  run Parser.main_typ (Lexer.from_string ?file s)
 
 (* Parse an expression from a channel *)
-let parse_expr_channel ch =
-  let lexbuf = Lexer.from_channel ch in
-  let provider = Lexer.provider lexbuf in
-  try
-    MenhirLib.Convert.Simplified.traditional2revised Parser.main_expr provider
-  with
-    Parser.Error ->
-      let (pos, _) = Sedlexing.lexing_positions lexbuf in
-      failwith (Printf.sprintf "Parse error at line %d, column %d"
-                  pos.Lexing.pos_lnum
-                  (pos.Lexing.pos_cnum - pos.Lexing.pos_bol))
+let parse_expr_channel ?file ch =
+  run Parser.main_expr (Lexer.from_channel ?file ch)
 
 (* Parse a type from a channel *)
-let parse_typ_channel ch =
-  let lexbuf = Lexer.from_channel ch in
-  let provider = Lexer.provider lexbuf in
-  try
-    MenhirLib.Convert.Simplified.traditional2revised Parser.main_typ provider
-  with
-    Parser.Error ->
-      let (pos, _) = Sedlexing.lexing_positions lexbuf in
-      failwith (Printf.sprintf "Parse error at line %d, column %d"
-                  pos.Lexing.pos_lnum
-                  (pos.Lexing.pos_cnum - pos.Lexing.pos_bol))
+let parse_typ_channel ?file ch =
+  run Parser.main_typ (Lexer.from_channel ?file ch)
 
 (* Parse top-level definitions from a string *)
-let parse_defs_string s =
-  let lexbuf = Lexer.from_string s in
-  let provider = Lexer.provider lexbuf in
-  try
-    MenhirLib.Convert.Simplified.traditional2revised Parser.main_defs provider
-  with
-    Parser.Error ->
-      let (pos, _) = Sedlexing.lexing_positions lexbuf in
-      failwith (Printf.sprintf "Parse error at line %d, column %d"
-                  pos.Lexing.pos_lnum
-                  (pos.Lexing.pos_cnum - pos.Lexing.pos_bol))
+let parse_defs_string ?file s =
+  run Parser.main_defs (Lexer.from_string ?file s)
 
 (* Parse top-level definitions from a channel *)
-let parse_defs_channel ch =
-  let lexbuf = Lexer.from_channel ch in
-  let provider = Lexer.provider lexbuf in
-  try
-    MenhirLib.Convert.Simplified.traditional2revised Parser.main_defs provider
-  with
-    Parser.Error ->
-      let (pos, _) = Sedlexing.lexing_positions lexbuf in
-      failwith (Printf.sprintf "Parse error at line %d, column %d"
-                  pos.Lexing.pos_lnum
-                  (pos.Lexing.pos_cnum - pos.Lexing.pos_bol))
+let parse_defs_channel ?file ch =
+  run Parser.main_defs (Lexer.from_channel ?file ch)

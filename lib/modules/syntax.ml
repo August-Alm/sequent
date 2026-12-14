@@ -8,9 +8,10 @@
 
 open Common.Identifiers
 
-exception Error of string
+exception Error = Common.Diagnostic.Error
 
-let error (message: string) = raise (Error message)
+let error ?(code = "E0500") (message: string) =
+  Common.Diagnostic.fail ~code message
 
 (* Values, types and modules of the same name do not clash *)
 type namespace = Values | Types | Modules
