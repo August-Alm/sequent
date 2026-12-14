@@ -1,16 +1,41 @@
 {
   "name": "melcore",
   "displayName": "Melcore",
-  "description": "Syntax highlighting for Melcore, the language of the Sequent compiler",
-  "version": "0.2.0",
+  "description": "Syntax highlighting and error reports for Melcore, the language of the Sequent compiler",
+  "version": "0.3.0",
   "publisher": "sequent",
   "engines": {
-    "vscode": "^1.75.0"
+    "vscode": "^1.82.0"
   },
   "categories": [
     "Programming Languages"
   ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:melcore"
+  ],
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  },
   "contributes": {
+    "configuration": {
+      "title": "Melcore",
+      "properties": {
+        "melcore.server.path": {
+          "type": "string",
+          "default": "",
+          "description": "The language server of the Sequent compiler (_build/default/bin/lsp.exe), absolute or relative to the workspace folder. Without it, files are only highlighted."
+        },
+        "melcore.libraries": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "The files that every program begins with, relative to the workspace folder: mc/stdlib.mc for the standard library."
+        }
+      }
+    },
     "languages": [
       {
         "id": "melcore",

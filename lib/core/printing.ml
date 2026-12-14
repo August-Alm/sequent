@@ -433,7 +433,7 @@ let ground_flow_to_string (flow: Mono_spec.ground_flow) : string =
 (** Pretty-print analysis result *)
 let pp_analysis_result (result: Mono_spec.analysis_result) : string =
   match result with
-    Mono_spec.HasGrowingCycle cycle ->
+    Mono_spec.HasGrowingCycle { cycle; _ } ->
       "growing cycle detected: " ^ 
       String.concat " → " (List.map (fun (p, i) -> 
         Path.name p ^ "[" ^ string_of_int i ^ "]"
@@ -452,7 +452,7 @@ let analysis_result_to_string (result: Mono_spec.analysis_result) : string =
 (** Pretty-print a monomorphization error *)
 let pp_mono_error (err: Mono.mono_error) : string =
   match err with
-    Mono.GrowingCycle cycle ->
+    Mono.GrowingCycle { cycle; _ } ->
       "growing cycle detected: " ^
       String.concat " → " (List.map (fun (p, i) ->
         Path.name p ^ "[" ^ string_of_int i ^ "]"

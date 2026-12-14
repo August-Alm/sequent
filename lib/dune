@@ -1,4 +1,5 @@
 (library
  (name sequent)
- (modules desugar encode focus linearize compile_aarch64 pipeline sequent)
+ (modules desugar encode focus linearize compile_aarch64 pipeline
+  language_server sequent)
  (libraries utility common modules lang melcore core focused axil aarch64))

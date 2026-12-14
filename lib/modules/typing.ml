@@ -19,6 +19,11 @@ module type CORE_TYPING = sig
   module Core: CORE_SYNTAX
   module Env: ENV with module Mod.Core = Core
 
+  (* What the checker makes of an environment. It is made once for all
+    that is checked in that environment. *)
+  type context
+  val context: Env.t -> context
+
   (* The declared interface of a definition *)
   val valtype_of_term: Core.term -> Core.val_type
   (* Check the definitions of a group, and that what they declare is well
@@ -26,12 +31,12 @@ module type CORE_TYPING = sig
     result is in the order of the definitions: each one as the checker
     returns it, or what is wrong with it. *)
   val check_group:
-    Env.t -> (Ident.t * Core.term) list ->
+    context -> (Ident.t * Core.term) list ->
     (Ident.t * (Core.typed_term, Common.Diagnostic.t) result) list
   (* Check a value specification of a signature *)
-  val check_valtype: Env.t -> Core.val_type -> unit
-  val check_kind: Env.t -> Core.kind -> unit
-  val kind_deftype: Env.t -> Core.def_type -> Core.kind
+  val check_valtype: context -> Core.val_type -> unit
+  val check_kind: context -> Core.kind -> unit
+  val kind_deftype: context -> Core.def_type -> Core.kind
 
   (* Does the first one meet the second, which is the specification? *)
   val valtype_match: Env.t -> Core.val_type -> Core.val_type -> bool
@@ -189,12 +194,12 @@ module Mod_typing
 
   (* Well-formedness of module types *)
 
-  let check_typedecl env id decl =
-    CT.check_kind env decl.kind;
+  let check_typedecl ctx env id decl =
+    CT.check_kind ctx decl.kind;
     match decl.manifest with
       None -> ()
     | Some typ ->
-        if not (CT.kind_match env (CT.kind_deftype env typ) decl.kind) then
+        if not (CT.kind_match env (CT.kind_deftype ctx typ) decl.kind) then
           error ~code:"E0506"
             ("kind mismatch in the definition of type " ^ Ident.name id)
 
@@ -217,9 +222,10 @@ module Mod_typing
           declare seen (Mod.spec_namespace item) (Mod.spec_ident item)
         ) seen group in
         let env = Env.add_signature group env in
+        let ctx = CT.context env in
         List.iter (function
-            Value_sig (_, vty) -> CT.check_valtype env vty
-          | Type_sig (id, decl) -> check_typedecl env id decl
+            Value_sig (_, vty) -> CT.check_valtype ctx vty
+          | Type_sig (id, decl) -> check_typedecl ctx env id decl
           | Module_sig _ -> ()
         ) group;
         check_signature env seen rest
@@ -286,15 +292,16 @@ module Mod_typing
             declare seen (Mod.spec_namespace item) id)
         ) seen specs in
         let env = Env.add_signature specs env in
+        let ctx = CT.context env in
         List.iter (function
             Type_sig (id, decl) ->
-              about r.place id (fun () -> check_typedecl env id decl)
+              about r.place id (fun () -> check_typedecl ctx env id decl)
           | Value_sig _ | Module_sig _ -> ()
         ) specs;
         let terms = List.filter_map (function
             Value_str (id, term) -> Some (id, term) | _ -> None
         ) group in
-        let checked = CT.check_group env terms in
+        let checked = CT.check_group ctx terms in
         let group' = List.filter_map (function
             Value_str (id, _) ->
               (match List.find_opt (fun (id', _) -> Ident.equal id id')

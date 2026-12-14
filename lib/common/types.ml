@@ -61,10 +61,22 @@ module Promoted = struct
   (* Error is the reason why a definition cannot be used in types *)
   let table : (fn, string) result Path.tbl ref = ref Path.emptytbl
 
-  let reset () = table := Path.emptytbl
+  (* What tells of a definition that the table does not have yet, when a
+    type first calls it *)
+  let resolver : (Path.t -> (fn, string) result option) ref =
+    ref (fun _ -> None)
+
+  let reset () = table := Path.emptytbl; resolver := (fun _ -> None)
   let add (name: Path.t) (entry: (fn, string) result) =
     table := Path.add name entry !table
-  let find (name: Path.t) = Path.find_opt name !table
+  let known (name: Path.t) = Path.find_opt name !table
+  let find (name: Path.t) =
+    match known name with
+      Some entry -> Some entry
+    | None ->
+        let found = !resolver name in
+        Option.iter (add name) found;
+        found
 end
 
 module type BASE = sig

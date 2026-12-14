@@ -41,10 +41,11 @@ let fail ?span ?definition ?labels ?notes ?help ~(code: string)
   raise (Error [make ?span ?definition ?labels ?notes ?help ~code message])
 
 (* A stage of the compiler failed on a program that the checks accepted *)
-let internal ?definition ~(stage: string) (message: string) : t =
+let internal ?span ?definition ?(notes = []) ~(stage: string)
+    (message: string) : t =
   { blame = Compiler; code = "E0900"; message = stage ^ ": " ^ message
-  ; span = None; definition; labels = []
-  ; notes = ["this is a fault of the compiler, not of the program"]
+  ; span; definition; labels = []
+  ; notes = notes @ ["this is a fault of the compiler, not of the program"]
   ; help = None
   }
 
@@ -176,3 +177,30 @@ let render ?(source: string -> string option = fun _ -> None) (d: t)
 
 let render_all ?source (ds: t list) : string =
   String.concat "\n\n" (List.map (render ?source) ds)
+
+(* ===== For tools ===== *)
+
+let span_to_json (s: span) : Json.t =
+  let pos (p: pos) =
+    Json.Object [("line", Json.Int p.line); ("column", Json.Int p.column)] in
+  Json.Object
+    [("file", Json.String s.file); ("first", pos s.first); ("last", pos s.last)]
+
+(* All of a report, and what render prints for it *)
+let to_json ?source (d: t) : Json.t =
+  let optional f = function Some x -> f x | None -> Json.Null in
+  let text s = Json.String s in
+  Json.Object
+    [ ("severity", text (match d.blame with
+        Program -> "error" | Compiler -> "internal error"))
+    ; ("code", text d.code)
+    ; ("message", text d.message)
+    ; ("span", optional span_to_json d.span)
+    ; ("definition", optional text d.definition)
+    ; ("labels", Json.List (List.map (fun (s, says) ->
+        Json.Object [("span", span_to_json s); ("message", text says)]
+      ) d.labels))
+    ; ("notes", Json.List (List.map text d.notes))
+    ; ("help", optional text d.help)
+    ; ("rendered", text (render ?source d))
+    ]

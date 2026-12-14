@@ -1989,7 +1989,8 @@ let main: int =
   (* Test 80: A ∀ type instantiated at ever larger types *)
   run_reject_test
     ~name: "Reject: higher-rank instantiation that grows"
-    ~code: "E0710"
+    ~code: "E0710" ~line: 7
+    ~shows: ["--> file 1:7:5, in grow"; "∀[0] → d[0]"]
     {|
 data list: type -> type where
   { nil: {a} list(a)
@@ -6649,5 +6650,84 @@ let main: int = M.x
 
   (* Test 254: A stage that fails on a program that was accepted *)
   run_fault_test ~name: "A fault of a stage is reported as one of the compiler";
+
+  (* Test 255: The type check accepts a definition that calls itself at an
+    ever larger type; that it cannot be compiled shows when the program is
+    laid out for main *)
+  run_check_test
+    ~name: "Checks without compiling: a definition that cannot be monomorphized"
+    ~front: [] ~whole: ["E0710"]
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let depth{a}(x: a)(n: int): int =
+  if(n == 0) then 0
+  else 1 + depth{list(a)}(cons{a}(x)(nil{a}))(n - 1)
+
+let main: int = depth{int}(0)(3)
+    |};
+
+  (* Test 256: Files without a main are checked as far as their definitions
+    go: that there is no main is no error then *)
+  run_check_test
+    ~name: "Checks without compiling: no main"
+    ~front: [] ~whole: []
+    {|
+let double(n: int): int = n + n
+
+let twice(n: int): int = double(double(n))
+    |};
+
+  (* Test 257 *)
+  run_json_test ~name: "JSON as text and from text";
+
+  (* Test 258 *)
+  run_server_test ~name: "Language server: a session";
+
+  (* Test 259: In the functor the types of pick are abstract. Applied, they
+    are a data type, and pick can be called in types. *)
+  run_test
+    ~name: "Promoted function of a functor, at a manifest type of its argument"
+    ~expected: 42
+    {|
+signature INDEX = sig
+  type t: type
+end
+
+module Nat = struct
+  data nat: type where
+    { zero: nat
+    ; succ: nat -> nat
+    }
+
+  type t = nat
+end
+
+module Second = functor (X: INDEX) => struct
+  let pick(m: X.t)(n: X.t): X.t = n
+end
+
+module S = Second(Nat)
+
+data vec: type -> Nat.nat -> type where
+  { nil: {a} vec(a)(Nat.zero)
+  ; cons: {a}{n: Nat.nat} a -> vec(a)(n) -> vec(a)(Nat.succ(n))
+  }
+
+let keep{a}{m: Nat.nat}{n: Nat.nat}(xs: vec(a)(m))(ys: vec(a)(n)): vec(a)(S.pick(m)(n)) = ys
+
+let head{a}{n: Nat.nat}(v: vec(a)(Nat.succ(n))): a =
+  match v with
+  { cons{_}{_}(x)(rest) => x
+  }
+
+let main: int =
+  let xs = nil{int} in
+  let ys = cons{int}{Nat.zero}(42)(nil{int}) in
+  head{int}{Nat.zero}(keep{int}{Nat.zero}{Nat.succ(Nat.zero)}(xs)(ys))
+    |};
 
   print_summary ()

@@ -12,8 +12,9 @@ module Lang = struct
   type term = term_def
   type typed_term = typed_term_def
 
-  (* The definition is known unless a signature hides it: types can call it *)
-  type val_type = { interface: def_sig; definition: term_def option }
+  (* The definition is known unless a signature hides it: types can call
+    it. It is looked at only if one does. *)
+  type val_type = { interface: def_sig; definition: term_def Lazy.t option }
 
   (* What is known of a type without a definition of it: a declared type by
     its declaration, an abstract type by the kinds of its parameters and the
@@ -27,7 +28,8 @@ module Lang = struct
 
   let subst_valtype (sub: Path.subst) (v: val_type) : val_type =
     { interface = subst_paths_sig sub v.interface
-    ; definition = Option.map (subst_paths_def sub) v.definition
+    ; definition = Option.map (fun def ->
+        lazy (subst_paths_def sub (Lazy.force def))) v.definition
     }
 
   let subst_kind (sub: Path.subst) (kind: kind) : kind =
@@ -170,7 +172,7 @@ module Typing = struct
     registered for use in types, and the manifest types with parameters as
     functions on types. Named without all its arguments, such a type is
     like an abstract one. *)
-  let context (env: Env.t) : tc_context =
+  let tables (env: Env.t) : tc_context =
     let normal = expand (manifest_in env) in
     let manifests = ref [] in
     let (decs, abstract, sigs, defs) =
@@ -188,7 +190,9 @@ module Typing = struct
         | Env.Type _ -> (decs, abstract, sigs, defs)
         | Env.Value v ->
             let defs = match v.definition with
-                Some def -> (path, map_def Fun.id Fun.id normal def) :: defs
+                Some def ->
+                  (path, lazy (map_def Fun.id Fun.id normal (Lazy.force def)))
+                  :: defs
               | None -> defs in
             (decs, abstract, (path, map_sig normal v.interface) :: sigs, defs)
         | Env.Module _ -> (decs, abstract, sigs, defs)
@@ -229,23 +233,29 @@ module Typing = struct
 
   (* Interface of the checker of the module language *)
 
-  let valtype_of_term (def: term_def) : val_type =
-    { interface = sig_of_def def; definition = Some def }
+  (* An environment with the tables of the checker for it, which are made
+    when something is first checked there *)
+  type context = { env: Env.t; tables: tc_context Lazy.t }
 
-  let check_group (env: Env.t) (terms: (Ident.t * term_def) list)
+  let context (env: Env.t) : context = { env; tables = lazy (tables env) }
+
+  let valtype_of_term (def: term_def) : val_type =
+    { interface = sig_of_def def; definition = Some (Lazy.from_val def) }
+
+  let check_group (ctx: context) (terms: (Ident.t * term_def) list)
       : (Ident.t * (typed_term_def, Common.Diagnostic.t) result) list =
-    let ctx = context env in
     List.map (fun (id, (def: term_def)) ->
-      (id, Result.map_error (definition_error def) (check_definition ctx def))
+      (id, Result.map_error (definition_error def)
+        (check_definition (Lazy.force ctx.tables) def))
     ) terms
 
-  let check_valtype (env: Env.t) (v: val_type) : unit =
-    match check_interface (context env) v.interface with
+  let check_valtype (ctx: context) (v: val_type) : unit =
+    match check_interface (Lazy.force ctx.tables) v.interface with
       Ok () -> ()
     | Error e -> type_error "a value specification" e
 
-  let check_kind (env: Env.t) (kind: kind) : unit =
-    let ctx = context env in
+  let check_kind (ctx: context) (kind: kind) : unit =
+    let ctx = Lazy.force ctx.tables in
     match kind with
       Declared dec ->
         (match check_declaration ctx dec with
@@ -258,12 +268,12 @@ module Typing = struct
           | Error e -> type_error "an abstract type" (KindError e)
         ) params
 
-  let kind_deftype (env: Env.t) (def: def_type) : kind =
-    let ctx = extend_tyvars (context env) def.params in
-    (match infer_kind ctx.tyctx def.body with
+  let kind_deftype (ctx: context) (def: def_type) : kind =
+    let tables = extend_tyvars (Lazy.force ctx.tables) def.params in
+    (match infer_kind tables.tyctx def.body with
       Ok _ -> ()
     | Error e -> type_error "a manifest type" (KindError e));
-    deftype_kind env def
+    deftype_kind ctx.env def
 
   (* Equal once manifest types are expanded *)
   let same (env: Env.t) : typ -> typ -> bool =
@@ -431,7 +441,7 @@ let check (program: program) : dec list * typed_definitions =
         Some (Typing.map_dec normal dec)
     | _ -> None) flat.types in
   Promote.register decs (Path.of_list (List.map (fun (path, def) ->
-    (path, map_def Fun.id Fun.id normal def)) source.values));
+    (path, lazy (map_def Fun.id Fun.id normal def))) source.values));
   (* As a table built by adding the definitions in source order *)
   let defs = List.rev_map (fun (path, def) ->
     (path, map_typed_def Fun.id Fun.id normal def)) flat.values in

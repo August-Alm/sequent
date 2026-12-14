@@ -17,26 +17,63 @@ let stage (name: string) (run: unit -> 'a) : 'a checked =
     Diagnostic.Error reports -> Error reports
   | e -> Error [Diagnostic.internal ~stage:name (Printexc.to_string e)]
 
-(* What a stage does for one definition: a fault is reported with its name *)
-let for_definition (name: string) (path: Common.Identifiers.Path.t)
-    (run: unit -> 'a) : 'a =
+(* Where the definitions of a program are in the source. The stages after
+  Melcore derive definitions from them, under paths below theirs: what
+  goes wrong with one of those is reported at the definition it is from. *)
+module Origins = struct
+  open Common.Identifiers
+
+  type t = Melcore.Terms.origin Path.tbl
+
+  let none : t = Path.emptytbl
+
+  let of_definitions (defs: Melcore.Terms.typed_definitions) : t =
+    Path.to_list defs
+    |> List.filter_map (fun (path, (def: Melcore.Terms.typed_term_def)) ->
+         Option.map (fun origin -> (path, origin)) def.origin)
+    |> Path.of_list
+
+  (* The origin of the definition at a path, or of the one that it is
+    derived from *)
+  let rec find (origins: t) (path: Path.t) : Melcore.Terms.origin option =
+    match Path.find_opt path origins with
+      Some origin -> Some origin
+    | None ->
+        Option.bind (Path.split path) (fun (parent, _) -> find origins parent)
+
+  (* A fault of a stage on the definition at a path: it is at the
+    definition of the source, and says what that was compiled as *)
+  let fault (origins: t) ~(stage: string) (path: Path.t) (message: string)
+      : Diagnostic.t =
+    match find origins path with
+      Some origin ->
+        Diagnostic.internal ~stage ~span:origin.name_at
+          ~definition:origin.shown
+          ~notes:(if Path.name path = origin.shown then []
+                  else ["while compiling it as " ^ Path.name path])
+          message
+    | None -> Diagnostic.internal ~stage ~definition:(Path.name path) message
+end
+
+(* What a stage does for one definition: a fault is reported with it *)
+let for_definition ?(origins = Origins.none) (name: string)
+    (path: Common.Identifiers.Path.t) (run: unit -> 'a) : 'a =
   try run () with
     Diagnostic.Error _ as e -> raise e
   | e ->
-      raise (Diagnostic.Error [Diagnostic.internal ~stage:name
-        ~definition:(Common.Identifiers.Path.name path) (Printexc.to_string e)])
+      raise (Diagnostic.Error
+        [Origins.fault origins ~stage:name path (Printexc.to_string e)])
 
 (* The checks after Melcore check the compiler: the program was accepted *)
-let check_all (name: string) (check: 'def -> ('def, 'e) result)
+let check_all ?(origins = Origins.none) (name: string)
+    (check: 'def -> ('def, 'e) result)
     (show: 'e -> string) (defs: (Common.Identifiers.Path.t * 'def) list)
     : (Common.Identifiers.Path.t * 'def) list checked =
   List.fold_left (fun acc (path, def) ->
     let* checked = acc in
     match check def with
       Ok def -> Ok ((path, def) :: checked)
-    | Error e ->
-        Error [Diagnostic.internal ~stage:name
-          ~definition:(Common.Identifiers.Path.name path) (show e)]
+    | Error e -> Error [Origins.fault origins ~stage:name path (show e)]
   ) (Ok []) defs
   |> Result.map List.rev
 
@@ -159,12 +196,12 @@ module MelcoreStage = struct
     |> Path.of_list
     |> Melcore.Arity.definitions ~fixed:is_main
   
-  let encode (decs: MTypes.dec list) (defs: MTerms.typed_definitions)
+  let encode ?origins (decs: MTypes.dec list) (defs: MTerms.typed_definitions)
       : (CTypes.context * CTerms.definition Path.tbl) checked =
     stage "Encode" (fun () ->
       let ctx = Encode.make_encode_ctx ~defs decs in
       let encoded = List.map (fun (path, def) ->
-        (path, for_definition "Encode" path (fun () ->
+        (path, for_definition ?origins "Encode" path (fun () ->
           Encode.encode_term_def ctx def))) (Path.to_list defs) in
       (ctx.types, Path.of_list encoded))
 
@@ -180,17 +217,19 @@ module CoreStage = struct
   module FTerms = Focused.Terms
   module FReturn = Focused.Return
 
-  let type_check (types_ctx: CTypes.context) (defs: CTerms.definition Path.tbl)
+  let type_check ?origins (types_ctx: CTypes.context)
+      (defs: CTerms.definition Path.tbl)
       : (CTypes.context * CTerms.definition Path.tbl) checked =
     let ctx = CTerms.make_tc_context types_ctx.decs defs in
-    let* checked = check_all "Core check" (CTerms.check_def ctx)
+    let* checked = check_all ?origins "Core check" (CTerms.check_def ctx)
       Core.Printing.check_error_to_string (Path.to_list defs) in
     Ok (types_ctx, Path.of_list checked)
 
   (* A definition whose type arguments grow with every call has no last
-    instance: that is an error of the program, found only here *)
-  let monomorphize (types_ctx: CTypes.context) (defs: CTerms.definition Path.tbl)
-      : Mono.mono_result checked =
+    instance: that is an error of the program, found only here. It is
+    reported at the definition whose body has the use that grows. *)
+  let monomorphize ?(origins = Origins.none) (types_ctx: CTypes.context)
+      (defs: CTerms.definition Path.tbl) : Mono.mono_result checked =
     match List.find_opt (fun (p, _) -> is_main p) (Path.to_list defs) with
       None ->
         Error [Diagnostic.make ~code:"E0720"
@@ -202,20 +241,27 @@ module CoreStage = struct
       with
         Error reports -> Error reports
       | Ok (Ok mono_defs) -> Ok mono_defs
-      | Ok (Error (Mono.GrowingCycle cycle as e)) ->
-          let definition = match cycle with
-              (path, _) :: _ -> Some (Path.name path) | [] -> None in
-          Error [Diagnostic.make ~code:"E0710" ?definition
-            ~notes:["a definition is compiled once for each type it is used \
-              at; here a type argument grows with every call, so there is \
-              no last one"]
-            ("Cannot be monomorphized: " ^
-             Core.Printing.mono_error_to_string e)]
+      | Ok (Error (Mono.GrowingCycle { cycle; within })) ->
+          let origin = Origins.find origins within in
+          let shown = match origin with
+              Some origin -> origin.shown | None -> Path.name within in
+          Error [Diagnostic.make ~code:"E0710" ~definition:shown
+            ?span:(Option.map (fun (o: Melcore.Terms.origin) -> o.name_at)
+              origin)
+            ~notes:
+              [ "a definition is compiled once for each type it is used \
+                 at; here a type argument grows with every round, so there \
+                 is no last one"
+              ; "the cycle, as name[index of the type parameter]: " ^
+                String.concat " → " (List.map (fun (p, i) ->
+                  Path.name p ^ "[" ^ string_of_int i ^ "]") cycle) ]
+            ("`" ^ shown ^ "` cannot be monomorphized: a type argument in \
+              it grows without end")]
       | Ok (Error e) ->
           Error [Diagnostic.internal ~stage:"Monomorphize"
             (Core.Printing.mono_error_to_string e)]
   
-  let focus (types_ctx: CTypes.context) (mono_defs: Mono.mono_result)
+  let focus ?origins (types_ctx: CTypes.context) (mono_defs: Mono.mono_result)
       : (FTypes.dec Path.tbl * FTerms.definition * FTerms.definition Path.tbl) checked =
     stage "Focus" (fun () ->
       let decs_with_new =
@@ -226,7 +272,7 @@ module CoreStage = struct
       let focused_decs = Focus.focus_decs decs_with_new in
       let translate = mono_defs.translate in
       let focus_def (def: CTerms.definition) =
-        for_definition "Focus" def.path (fun () ->
+        for_definition ?origins "Focus" def.path (fun () ->
           Focus.focus_def ~translate decs_with_new def) in
       let focused_main = focus_def mono_defs.main in
       let closed_main = FReturn.close_main focused_main in
@@ -252,11 +298,11 @@ module FocusedStage = struct
     let fuse = Focused.Branch.fuse_def in
     (fuse (FReduce.reduce_def main), Path.map_tbl fuse (FReduce.reduce_defs defs))
 
-  let type_check (decs: FTypes.dec Path.tbl) (main: FTerms.definition)
+  let type_check ?origins (decs: FTypes.dec Path.tbl) (main: FTerms.definition)
       (defs: FTerms.definition Path.tbl)
       : FTerms.definition Path.tbl checked =
     let ctx = FTerms.make_tc_context decs defs in
-    let* checked = check_all "Focused check" (FTerms.check_def ctx)
+    let* checked = check_all ?origins "Focused check" (FTerms.check_def ctx)
       Focused.Printing.check_error_to_string
       (Path.to_list (Path.add main.path main defs)) in
     Ok (Path.of_list checked)
@@ -283,23 +329,23 @@ module AxilStage = struct
   module ATerms = Axil.Terms
   module AMachine = Axil.Semantics
 
-  let linearize (decs: FTypes.dec Path.tbl) (main: FTerms.definition) 
+  let linearize ?origins (decs: FTypes.dec Path.tbl) (main: FTerms.definition) 
       (defs: FTerms.definition Path.tbl)
       : (ATypes.dec Path.tbl * ATerms.definition * ATerms.definition Path.tbl) checked =
     stage "Linearize" (fun () ->
       let linearize_def (def: FTerms.definition) =
-        for_definition "Linearize" def.path (fun () ->
+        for_definition ?origins "Linearize" def.path (fun () ->
           Linearize.linearize_def def) in
       let axil_decs = Linearize.convert_decs decs in
       let axil_main = linearize_def main in
       let axil_defs = Path.map_tbl linearize_def defs in
       (axil_decs, axil_main, axil_defs))
 
-  let type_check (decs: ATypes.dec Path.tbl) (main: ATerms.definition)
+  let type_check ?origins (decs: ATypes.dec Path.tbl) (main: ATerms.definition)
       (defs: ATerms.definition Path.tbl)
       : ATerms.definition Path.tbl checked =
     let ctx = ATerms.make_tc_context decs defs in
-    let* checked = check_all "Axil check" (ATerms.check_def ctx)
+    let* checked = check_all ?origins "Axil check" (ATerms.check_def ctx)
       Axil.Printing.check_error_to_string
       (Path.to_list (Path.add main.path main defs)) in
     Ok (Path.of_list checked)
@@ -357,4 +403,57 @@ module EmitStage = struct
     with e ->
       Error (Printf.sprintf "Assembly evaluation error: %s" (Printexc.to_string e))
 
+end
+
+(* A checked program through the stages after Melcore, up to the last
+  check: main and the definitions that the assembly is made from *)
+let lower ((decs, typed_defs):
+      Melcore.Types.MelcoreTypes.dec list * Melcore.Terms.typed_definitions)
+    : (Axil.Terms.definition
+       * Axil.Terms.definition Common.Identifiers.Path.tbl) checked =
+  let origins = Origins.of_definitions typed_defs in
+  let typed_defs = MelcoreStage.prune typed_defs in
+  let typed_defs = MelcoreStage.inline typed_defs in
+  let norm_defs = MelcoreStage.normalize typed_defs in
+  let* (types_ctx, core_defs) = MelcoreStage.encode ~origins decs norm_defs in
+  let* (types_ctx, core_defs) =
+    CoreStage.type_check ~origins types_ctx core_defs in
+  let* mono_result = CoreStage.monomorphize ~origins types_ctx core_defs in
+  let* (focused_decs, focused_main, focused_defs) =
+    CoreStage.focus ~origins types_ctx mono_result in
+  let (reduced_main, reduced_defs) =
+    FocusedStage.reduce focused_main focused_defs in
+  let* _ =
+    FocusedStage.type_check ~origins focused_decs reduced_main reduced_defs in
+  let* (axil_decs, axil_main, axil_defs) =
+    AxilStage.linearize ~origins focused_decs reduced_main reduced_defs in
+  let* _ = AxilStage.type_check ~origins axil_decs axil_main axil_defs in
+  Ok (axil_main, axil_defs)
+
+(* What is wrong with a program, without compiling it *)
+module Check = struct
+
+  let reports (result: 'a checked) : Diagnostic.t list =
+    match result with Ok _ -> [] | Error reports -> reports
+
+  (* As far as the definitions and modules tell. No stage after the type
+    check runs: this is what an editor asks for while a program is written. *)
+  let front ~(read: string -> (string, string) result) (files: string list)
+      : Diagnostic.t list =
+    reports (
+      let* program = LangStage.files_to_melcore ~read files in
+      MelcoreStage.type_check program)
+
+  (* Also what only shows when the program is laid out for its main, such
+    as a definition that cannot be monomorphized. Files without a main have
+    no such errors. *)
+  let whole ~(read: string -> (string, string) result) (files: string list)
+      : Diagnostic.t list =
+    reports (
+      let* program = LangStage.files_to_melcore ~read files in
+      let* (decs, typed_defs) = MelcoreStage.type_check program in
+      if List.exists (fun (p, _) -> is_main p)
+           (Common.Identifiers.Path.to_list typed_defs)
+      then Result.map ignore (lower (decs, typed_defs))
+      else Ok ())
 end

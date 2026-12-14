@@ -33,23 +33,26 @@ let rec spine (tm: term) : term * term list =
     App (f, arg) -> let (head, args) = spine f in (head, args @ [arg])
   | tm -> (tm, [])
 
-(* in_progress: the definitions whose promotion led to this one *)
-let rec promote (tyctx: context) (defs: definitions) (in_progress: Path.t list)
-    (name: Path.t) : (P.fn, string) result =
-  match P.find name with
+(* in_progress: the definitions whose promotion led to this one. A
+  definition is only looked at when it is asked for. *)
+let rec promote (tyctx: context Lazy.t) (defs: term_def Lazy.t Path.tbl)
+    (in_progress: Path.t list) (name: Path.t) : (P.fn, string) result =
+  match P.known name with
     Some entry -> entry
   | None ->
       let entry = match Path.find_opt name defs with
           None -> Error "it is not a definition"
         | Some def ->
-            (try Ok (convert tyctx defs (name :: in_progress) def)
+            (try Ok (convert tyctx defs (name :: in_progress) (Lazy.force def))
              with Reject reason -> Error reason)
       in
       P.add name entry;
       entry
 
-and convert (tyctx: context) (defs: definitions) (in_progress: Path.t list)
-    (def: term_def) : P.fn =
+and convert (tyctx: context Lazy.t) (defs: term_def Lazy.t Path.tbl)
+    (in_progress: Path.t list) (def: term_def) : P.fn =
+  let promote = promote tyctx defs in
+  let tyctx = Lazy.force tyctx in
   if def.type_params <> [] then reject "it has type parameters";
   let params = List.map (fun (x, ty) -> (x, kind_of tyctx ty)) def.term_params in
   let result = kind_of tyctx def.return_type in
@@ -95,7 +98,7 @@ and convert (tyctx: context) (defs: definitions) (in_progress: Path.t list)
         | (Sym callee, args) ->
             if List.exists (Path.equal callee) in_progress then
               reject ("it is mutually recursive with " ^ Path.name callee);
-            (match promote tyctx defs in_progress callee with
+            (match promote in_progress callee with
               Ok fn when List.length fn.params = List.length args ->
                 P.Call (callee, List.map (tree parts) args)
             | Ok _ ->
@@ -109,10 +112,11 @@ and convert (tyctx: context) (defs: definitions) (in_progress: Path.t list)
   in
   { P.params; result; body = tree [] def.body }
 
-(** Fill the table of promoted definitions for a program *)
-let register (decs: dec list) (defs: definitions) : unit =
+(** The definitions of a program that types may call. Whether one can be
+    used in types is found out when a type first calls it. *)
+let register (decs: dec list) (defs: term_def Lazy.t Path.tbl) : unit =
   P.reset ();
-  let tyctx = List.fold_left add_dec empty_context decs in
-  List.iter (fun (name, _) ->
-    ignore (promote tyctx defs [] name)
-  ) (Path.to_list defs)
+  let tyctx = lazy (List.fold_left add_dec empty_context decs) in
+  P.resolver := (fun name ->
+    if Path.contains_key name defs then Some (promote tyctx defs [] name)
+    else None)

@@ -4,6 +4,10 @@
   Usage: 
     compile <src_file>... <asm_file>           -- compile to assembly only
     compile --link <src_file>... <exe_file>    -- compile, assemble, and link
+    compile --check <src_file>...              -- only report what is wrong
+
+  With --json before the files, what is wrong is printed as a JSON list on
+  the standard output, for tools.
 
   The source files make up one program, in their order: a file sees the
   files before it. One of them defines main. A file can include others:
@@ -36,67 +40,36 @@ let read_file (path: string) : string =
   close_in ic;
   s
 
+let read (file: string) : (string, string) result =
+  try Ok (read_file file) with Sys_error msg -> Error msg
+
 let compile_sources (files: string list) (output_name: string)
     : string Pipe.checked =
-  
-  (* Stage 1: Parse and desugar *)
-  let read file = try Ok (read_file file) with Sys_error msg -> Error msg in
   let* program = Pipe.LangStage.files_to_melcore ~read files in
-  
-  (* Stage 2: Melcore type-check, then only what main reaches *)
-  let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
-  let typed_defs = Pipe.MelcoreStage.prune typed_defs in
-  
-  (* Stage 3: Inline small definitions, then normalize *)
-  let typed_defs = Pipe.MelcoreStage.inline typed_defs in
-  let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
-  
-  (* Stage 4: Encode to Core *)
-  let* (types_ctx, core_defs) = Pipe.MelcoreStage.encode decs norm_defs in
-  
-  (* Stage 5: Core type-check *)
-  let* (types_ctx, core_defs) = Pipe.CoreStage.type_check types_ctx core_defs in
-  
-  (* Stage 6: Monomorphize *)
-  let* mono_result = Pipe.CoreStage.monomorphize types_ctx core_defs in
-  
-  (* Stage 7: Focus *)
-  let* (focused_decs, focused_main, focused_defs) = 
-    Pipe.CoreStage.focus types_ctx mono_result in
-  
-  (* Stage 7b: Reduce - inline single-use continuations *)
-  let (reduced_main, reduced_defs) = 
-    Pipe.FocusedStage.reduce focused_main focused_defs in
-  
-  (* Stage 8: Focused type-check *)
-  let* _ = Pipe.FocusedStage.type_check focused_decs reduced_main reduced_defs in
-  
-  (* Stage 9: Linearize to Axil *)
-  let* (axil_decs, axil_main, axil_defs) = 
-    Pipe.AxilStage.linearize focused_decs reduced_main reduced_defs in
-  
-  (* Stage 10: Axil type-check *)
-  let* _ = Pipe.AxilStage.type_check axil_decs axil_main axil_defs in
-  
-  (* Stage 11: Compile to Aarch64 *)
-  let* asm_string = 
-    Pipe.EmitStage.compile_to_string Pipe.EmitStage.AARCH64 output_name axil_main axil_defs in
-  
-  Ok asm_string
+  let* checked = Pipe.MelcoreStage.type_check program in
+  let* (axil_main, axil_defs) = Pipe.lower checked in
+  Pipe.EmitStage.compile_to_string Pipe.EmitStage.AARCH64 output_name
+    axil_main axil_defs
 
 let write_file (path: string) (content: string) : unit =
   let oc = open_out path in
   output_string oc content;
   close_out oc
 
-(** What is wrong with the program, each report with the lines of the
-    source that it is about, and how many there are *)
-let print_failure (reports: Common.Diagnostic.t list) : unit =
+(** What is wrong with the program: each report with the lines of the
+    source that it is about, and how many there are; or all of them as one
+    JSON list *)
+let print_failure ?(what = "Compilation") ~(json: bool)
+    (reports: Common.Diagnostic.t list) : unit =
   let source file = try Some (read_file file) with Sys_error _ -> None in
-  let n = List.length reports in
-  Printf.eprintf "%s\n\nCompilation failed: %d error%s\n"
-    (Common.Diagnostic.render_all ~source reports) n
-    (if n = 1 then "" else "s")
+  if json then
+    print_endline (Common.Json.to_string (Common.Json.List
+      (List.map (Common.Diagnostic.to_json ~source) reports)))
+  else
+    let n = List.length reports in
+    Printf.eprintf "%s\n\n%s failed: %d error%s\n"
+      (Common.Diagnostic.render_all ~source reports) what n
+      (if n = 1 then "" else "s")
 
 (** Create directory if it doesn't exist (including parents) *)
 let ensure_dir (path: string) : unit =
@@ -121,11 +94,29 @@ let assemble_and_link ~asm_file ~obj_file ~exe_file : (unit, string) result =
 let print_usage () =
   Printf.eprintf "Usage:\n";
   Printf.eprintf "  %s <src_file>... <asm_file>          -- compile to assembly\n" Sys.argv.(0);
-  Printf.eprintf "  %s --link <src_file>... <exe_file>   -- compile, assemble, and link\n" Sys.argv.(0)
+  Printf.eprintf "  %s --link <src_file>... <exe_file>   -- compile, assemble, and link\n" Sys.argv.(0);
+  Printf.eprintf "  %s --check <src_file>...             -- only report what is wrong\n" Sys.argv.(0);
+  Printf.eprintf "With --json, what is wrong is printed as a JSON list.\n"
 
 let () =
-  let (link_mode, args) = match List.tl (Array.to_list Sys.argv) with
-      "--link" :: rest -> (true, rest) | args -> (false, args) in
+  let rec options (link, check, json) = function
+      "--link" :: rest -> options (true, check, json) rest
+    | "--check" :: rest -> options (link, true, json) rest
+    | "--json" :: rest -> options (link, check, true) rest
+    | args -> ((link, check, json), args) in
+  let ((link_mode, check_mode, json), args) =
+    options (false, false, false) (List.tl (Array.to_list Sys.argv)) in
+  if check_mode then begin
+    if args = [] then (print_usage (); exit 1);
+    match Pipe.Check.whole ~read args with
+      [] ->
+        if json then print_endline "[]"
+        else Printf.printf "Checked %s\n" (String.concat " " args);
+        exit 0
+    | reports ->
+        print_failure ~what:"Check" ~json reports;
+        exit 1
+  end;
   (* The last argument is the output, those before it are the sources *)
   let (src_files, out_file) = match List.rev args with
       out_file :: (_ :: _ as sources) -> (List.rev sources, out_file)
@@ -142,7 +133,7 @@ let () =
     
     match compile_sources src_files output_name with
       Error reports ->
-        print_failure reports;
+        print_failure ~json reports;
         exit 1
     | Ok asm_string ->
         ensure_dir asm_file;
@@ -174,6 +165,6 @@ let () =
           Printf.eprintf "Error writing %s: %s\n" asm_file msg;
           exit 1)
     | Error reports ->
-        print_failure reports;
+        print_failure ~json reports;
         exit 1
   end

@@ -14,6 +14,7 @@ module FTerms = Focused.Terms
 module ATerms = Axil.Terms
 module ACode = Aarch64.Code
 module Diagnostic = Common.Diagnostic
+module Json = Common.Json
 
 let test_count = ref 0
 let pass_count = ref 0
@@ -82,6 +83,7 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
 
     (* Stage 2: Melcore type-check *)
     let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
+    let origins = Pipe.Origins.of_definitions typed_defs in
     let typed_defs = Pipe.MelcoreStage.prune typed_defs in
     print_endline "2. Melcore type-check: OK";
 
@@ -96,7 +98,8 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
     | None -> ());
 
     (* Stage 4: Encode to Core *)
-    let* (types_ctx, core_defs) = Pipe.MelcoreStage.encode decs norm_defs in
+    let* (types_ctx, core_defs) =
+      Pipe.MelcoreStage.encode ~origins decs norm_defs in
     print_endline "4. Encode to Core: OK";
     (* Debug: print Core defs *)
     Path.to_list core_defs |> List.iter (fun (p, (def: Core.Terms.definition)) ->
@@ -104,11 +107,13 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
     );
 
     (* Stage 5: Core type-check *)
-    let* (types_ctx, core_defs) = Pipe.CoreStage.type_check types_ctx core_defs in
+    let* (types_ctx, core_defs) =
+      Pipe.CoreStage.type_check ~origins types_ctx core_defs in
     print_endline "5. Core type-check: OK";
 
     (* Stage 6: Monomorphize *)
-    let* mono_result = Pipe.CoreStage.monomorphize types_ctx core_defs in
+    let* mono_result =
+      Pipe.CoreStage.monomorphize ~origins types_ctx core_defs in
     print_endline "6. Monomorphize: OK";
     Printf.printf "   Generated %d new declarations, %d definitions\n"
       (List.length mono_result.new_declarations)
@@ -129,7 +134,7 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
 
     (* Stage 7: Focus *)
     let* (focused_decs, focused_main, focused_defs) =
-      Pipe.CoreStage.focus types_ctx mono_result in
+      Pipe.CoreStage.focus ~origins types_ctx mono_result in
     print_endline "7. Focus: OK";
 
     (* Print focused main *)
@@ -163,12 +168,13 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
       ) reduced_def_list
     end;
 
-    let* _ = Pipe.FocusedStage.type_check focused_decs reduced_main reduced_defs in
+    let* _ = Pipe.FocusedStage.type_check ~origins focused_decs reduced_main
+      reduced_defs in
     print_endline "8. Focused type-check: OK";
 
     (* Stage 9: Linearize to Axil *)
     let* (axil_decs, axil_main, axil_defs) =
-      Pipe.AxilStage.linearize focused_decs reduced_main reduced_defs in
+      Pipe.AxilStage.linearize ~origins focused_decs reduced_main reduced_defs in
     print_endline "9. Linearize to Axil: OK";
 
     (* Print axil main *)
@@ -184,7 +190,8 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
       ) axil_def_list
     end;
 
-    let* _ = Pipe.AxilStage.type_check axil_decs axil_main axil_defs in
+    let* _ =
+      Pipe.AxilStage.type_check ~origins axil_decs axil_main axil_defs in
     print_endline "10. Axil type-check: OK";
 
     (* Stage 11: Compile to Aarch64 *)
@@ -261,21 +268,8 @@ let run_reject_test ?(libs=[]) ?(before=[]) ?line ?(more=[]) ?(shows=[])
   print_header name libs before source;
   let result =
     let* program = to_melcore libs before source in
-    let* (decs, typed_defs) = Pipe.MelcoreStage.type_check program in
-    let typed_defs = Pipe.MelcoreStage.prune typed_defs in
-    let typed_defs = Pipe.MelcoreStage.inline typed_defs in
-    let norm_defs = Pipe.MelcoreStage.normalize typed_defs in
-    let* (types_ctx, core_defs) = Pipe.MelcoreStage.encode decs norm_defs in
-    let* (types_ctx, core_defs) = Pipe.CoreStage.type_check types_ctx core_defs in
-    let* mono_result = Pipe.CoreStage.monomorphize types_ctx core_defs in
-    let* (focused_decs, focused_main, focused_defs) =
-      Pipe.CoreStage.focus types_ctx mono_result in
-    let (reduced_main, reduced_defs) =
-      Pipe.FocusedStage.reduce focused_main focused_defs in
-    let* _ = Pipe.FocusedStage.type_check focused_decs reduced_main reduced_defs in
-    let* (axil_decs, axil_main, axil_defs) =
-      Pipe.AxilStage.linearize focused_decs reduced_main reduced_defs in
-    let* _ = Pipe.AxilStage.type_check axil_decs axil_main axil_defs in
+    let* checked = Pipe.MelcoreStage.type_check program in
+    let* _ = Pipe.lower checked in
     Ok ()
   in
   let file = Printf.sprintf "file %d" (List.length before + 1) in
@@ -333,7 +327,8 @@ let run_fail_test ?(libs=[]) ?(before=[]) ?arguments ~name ~expected
   print_newline ()
 
 (** What a stage raises that is no report is a fault of the compiler: it is
-    reported as one, with the stage and the definition it was working on *)
+    reported as one, with the stage and the definition it was working on.
+    For a definition that a stage derived, that is the one of the source. *)
 let run_fault_test ~name =
   incr test_count;
   print_endline "════════════════════════════════════════════════════════════════";
@@ -342,17 +337,268 @@ let run_fault_test ~name =
     Pipe.for_definition "Focus" (Path.of_string "f") (fun () ->
       failwith "no such case")) in
   let outside = Pipe.stage "Emit" (fun () -> failwith "no such case") in
+  let at: Diagnostic.span =
+    { file = "f.mc"; first = { line = 3; column = 5 }
+    ; last = { line = 3; column = 6 } } in
+  let f = Path.of_string "f" in
+  let origins = Path.of_list [(f,
+    { Melcore.Terms.shown = "M.f"; name_at = at; params_at = []
+    ; result_at = at })] in
+  let derived = Pipe.stage "Focus" (fun () ->
+    Pipe.for_definition ~origins "Focus" (Path.access f "inst_0") (fun () ->
+      failwith "no such case")) in
+  let unchecked = Pipe.check_all ~origins "Core check"
+    (fun () -> Error "ill-typed") Fun.id [(Path.access f "inst_0", ())] in
+  let at_source = List.for_all (function
+      Error [report] ->
+        let printed = Diagnostic.render report in
+        contains printed "\n --> f.mc:3:5, in M.f\n"
+        && contains printed "= note: while compiling it as f.inst_0\n"
+    | _ -> false) [derived; Result.map ignore unchecked] in
   (match result, outside with
     Error [({ blame = Compiler; code = "E0900"; definition = Some "f"; _ }
             as report)],
     Error [{ blame = Compiler; code = "E0900"; definition = None; _ }]
-      when contains (Diagnostic.render report)
+      when at_source && contains (Diagnostic.render report)
         "internal error[E0900]: Focus: Failure(\"no such case\")\n --> in f" ->
       Printf.printf "PASS ✓\n%s\n" (Diagnostic.render report);
       incr pass_count
   | Error reports, _ ->
       Printf.printf "FAIL ✗:\n%s\n" (Diagnostic.render_all reports)
   | Ok (), _ -> Printf.printf "FAIL ✗ (no report)\n");
+  print_newline ()
+
+(** What the checks without compiling report: [front] are the codes that
+    the type check gives, [whole] those of all checks. Each report is also
+    written as JSON and read back. *)
+let run_check_test ?(libs=[]) ?(before=[]) ~name ~front ~whole
+    (source: string) =
+  print_header name libs before source;
+  let (files, read) = sources libs before source in
+  let text_of file = Result.to_option (read file) in
+  let codes = List.map (fun (d: Diagnostic.t) -> d.code) in
+  let early = Pipe.Check.front ~read files in
+  let all = Pipe.Check.whole ~read files in
+  let read_back (d: Diagnostic.t) =
+    let json = Json.of_string
+      (Json.to_string (Diagnostic.to_json ~source:text_of d)) in
+    Json.string_of (Json.member "code" json) = Some d.code
+    && Json.string_of (Json.member "rendered" json)
+       = Some (Diagnostic.render ~source:text_of d)
+    && Json.int_of (Json.member "line"
+         (Json.member "first" (Json.member "span" json)))
+       = Option.map (fun (s: Diagnostic.span) -> s.first.line) d.span in
+  let printed = render libs before source all in
+  if codes early <> front then
+    Printf.printf "FAIL ✗ (expected the type check to report [%s]):\n%s\n"
+      (String.concat ", " front) (render libs before source early)
+  else if codes all <> whole then
+    Printf.printf "FAIL ✗ (expected all checks to report [%s]):\n%s\n"
+      (String.concat ", " whole) printed
+  else if not (List.for_all read_back all) then
+    Printf.printf "FAIL ✗ (a report is not read back from its JSON):\n%s\n"
+      printed
+  else begin
+    Printf.printf "PASS ✓\n%s\n" printed;
+    incr pass_count
+  end;
+  print_newline ()
+
+(** JSON text is read as the value it is, and a value is written as text
+    that is read as that value *)
+let run_json_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let text = "{\"a\": [1, -2.5, true, null], \"o\": {},\n \
+    \"s\": \"\\u00e9\\ud83d\\ude00 \\\"q\\\"\\n\\\\\"}" in
+  let expected = Json.Object
+    [ ("a", Json.List [Json.Int 1; Json.Float (-2.5); Json.Bool true; Json.Null])
+    ; ("o", Json.Object [])
+    ; ("s", Json.String "é😀 \"q\"\n\\") ] in
+  let read text = try Some (Json.of_string text) with Json.Malformed _ -> None in
+  let again = Option.bind (read text) (fun json -> read (Json.to_string json)) in
+  if read text = Some expected && again = Some expected
+     && read "{\"a\": }" = None && read "[1, 2] 3" = None then begin
+    Printf.printf "PASS ✓\n";
+    incr pass_count
+  end else
+    Printf.printf "FAIL ✗: %s\n"
+      (match read text with Some json -> Json.to_string json | None -> "not read");
+  print_newline ()
+
+(** A session with the language server: what it publishes for the
+    documents that an editor opens, changes and closes. The files are
+    /w/lib.mc, which every program begins with, and /w/part.mc, which it
+    includes. *)
+let run_server_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let module Server = Sequent.Language_server in
+  let disk = function
+      "/w/lib.mc" ->
+        Ok "include Part\n\nlet triple(n: int): int = twice(n) + n\n"
+    | "/w/part.mc" -> Ok "let twice(n: int): int = n + n\n"
+    | file -> Error (file ^ ": No such file") in
+  let message (meth: string) (fields: (string * Json.t) list) =
+    Json.Object
+      ([("jsonrpc", Json.String "2.0"); ("method", Json.String meth)]
+       @ fields) in
+  let send state (meth: string) (fields: (string * Json.t) list) =
+    let (state, answers) = Server.handle state (message meth fields) in
+    let (state, reports) = Server.check state ~disk in
+    (state, answers @ reports) in
+  let document ?text (uri: string) =
+    ("textDocument", Json.Object (("uri", Json.String uri)
+      :: (match text with
+           Some text -> [("text", Json.String text)] | None -> []))) in
+  (* What is published for a file: per report its code, where it begins
+    and where it ends *)
+  let published (messages: Json.t list) (uri: string) =
+    List.find_map (fun message ->
+      let params = Json.member "params" message in
+      if Json.string_of (Json.member "uri" params) = Some uri then
+        Some (List.map (fun d ->
+          let at edge name = Option.get (Json.int_of (Json.member name
+            (Json.member edge (Json.member "range" d)))) in
+          (Option.get (Json.string_of (Json.member "code" d)),
+           (at "start" "line", at "start" "character"),
+           (at "end" "line", at "end" "character"))
+        ) (Json.list_of (Json.member "diagnostics" params)))
+      else None) messages in
+  let main = "file:///w/main%20prog.mc" in
+  let part = "file:///w/part.mc" in
+  let lib = "file:///w/lib.mc" in
+  let state = Server.start ~root:"/elsewhere" [] in
+  let (state, initialized) = send state "initialize"
+    [ ("id", Json.Int 1)
+    ; ("params", Json.Object
+        [ ("rootUri", Json.String "file:///w")
+        ; ("initializationOptions", Json.Object
+            [("libraries", Json.List [Json.String "lib.mc"])]) ]) ] in
+  (* A name that is not bound, after a character that takes two units *)
+  let (state, opened) = send state "textDocument/didOpen" [("params",
+    Json.Object [document main
+      ~text:"let main: int = (* é😀 *) triple(tru)\n"])] in
+  (* The text is that of the last change *)
+  let (state, changed) = send state "textDocument/didChange" [("params",
+    Json.Object
+      [ document main
+      ; ("contentChanges", Json.List
+          [ Json.Object [("text", Json.String "let main: int = triple(tr)\n")]
+          ; Json.Object [("text", Json.String "let main: int = triple(2)\n")]
+          ]) ])] in
+  (* A file of the library is checked with the library, not after it *)
+  let (state, library) = send state "textDocument/didOpen" [("params",
+    Json.Object [document part
+      ~text:"let twice(n: int): bool = n + n\n"])] in
+  let (state, closed) = send state "textDocument/didClose"
+    [("params", Json.Object [document part])] in
+  let gone = not (List.mem_assoc "/w/part.mc" state.documents) in
+  (* Once the file is right again, what it broke has no report either *)
+  let (state, _) = send state "textDocument/didOpen" [("params",
+    Json.Object [document part
+      ~text:"let twice(n: int): bool = n + n\n"])] in
+  let (state, fixed) = send state "textDocument/didChange" [("params",
+    Json.Object
+      [ document part
+      ; ("contentChanges", Json.List [Json.Object
+          [("text", Json.String "let twice(n: int): int = n + n\n")]]) ])] in
+  (* The end of the text has no width: the place is given one *)
+  let (state, at_end) = send state "textDocument/didChange" [("params",
+    Json.Object
+      [ document main
+      ; ("contentChanges", Json.List [Json.Object
+          [("text", Json.String "let main: int =\n")]]) ])] in
+  let (state, at_line_end) = send state "textDocument/didChange" [("params",
+    Json.Object
+      [ document main
+      ; ("contentChanges", Json.List [Json.Object
+          [("text", Json.String "let main: int = (* 😀 *)")]]) ])] in
+  (* What only all checks find is reported when a document is opened or
+    saved, not while it is changed. A change that comes with a save is
+    checked as far as the save asks. *)
+  let growing =
+    "data box: type -> type where { wrap: {a} a -> box(a) }\n\n\
+     let depth{a}(x: a)(n: int): int =\n  \
+     if(n == 0) then 0 else depth{box(a)}(wrap{a}(x))(n - 1)\n\n\
+     let main: int = depth{int}(0)(3)\n" in
+  let change_to_growing = [("params", Json.Object
+    [ document main
+    ; ("contentChanges", Json.List [Json.Object
+        [("text", Json.String growing)]]) ])] in
+  let save = [("params", Json.Object [document main])] in
+  let (state, while_changed) =
+    send state "textDocument/didChange" change_to_growing in
+  let (state, saved) = send state "textDocument/didSave" save in
+  let (state, _) =
+    Server.handle state (message "textDocument/didSave" save) in
+  let (state, save_and_change) =
+    send state "textDocument/didChange" change_to_growing in
+  let other = "file:///w/other.mc" in
+  let (state, opened_growing) = send state "textDocument/didOpen"
+    [("params", Json.Object [document other ~text:growing])] in
+  (* The libraries that the server starts with are relative to its root *)
+  let (_, started) =
+    send (Server.start ~root:"/w" ["lib.mc"]) "textDocument/didOpen"
+      [("params", Json.Object
+        [document main ~text:"let main: int = triple(2)\n"])] in
+  (* A library that cannot be read is reported at the start of the
+    document *)
+  let (_, no_library) =
+    send (Server.start ~root:"/w" ["missing.mc"]) "textDocument/didOpen"
+      [("params", Json.Object [document main ~text:"let main: int = 1\n"])] in
+  let (state, unknown) = send state "textDocument/hover"
+    [("id", Json.Int 2); ("params", Json.Object [])] in
+  let (state, shutdown) = send state "shutdown" [("id", Json.Int 3)] in
+  let checks =
+    [ ("initialize", (match initialized with
+        [answer] ->
+          Json.member "id" answer = Json.Int 1
+          && Json.member "change" (Json.member "textDocumentSync"
+               (Json.member "capabilities" (Json.member "result" answer)))
+             = Json.Int 1
+      | _ -> false))
+    ; ("open", published opened main = Some [("E0201", (0, 33), (0, 36))])
+    ; ("change", published changed main = Some [])
+    ; ("library file",
+       published library part = Some [("E0308", (0, 26), (0, 31))]
+       && published library lib = Some [("E0308", (2, 26), (2, 34))])
+    ; ("close", published closed part = Some []
+                && published closed lib = Some [] && gone)
+    ; ("fixed library file", published fixed part = Some []
+                             && published fixed lib = Some [])
+    ; ("end of the text",
+       published at_end main = Some [("E0110", (1, 0), (1, 1))]
+       && published at_line_end main = Some [("E0110", (0, 23), (0, 24))])
+    ; ("depth of the check",
+       published while_changed main = Some []
+       && published saved main = Some [("E0710", (2, 4), (2, 9))]
+       && published save_and_change main = Some [("E0710", (2, 4), (2, 9))]
+       && published opened_growing other = Some [("E0710", (2, 4), (2, 9))])
+    ; ("libraries at the start", published started main = Some [])
+    ; ("library that cannot be read",
+       published no_library main = Some [("E0121", (0, 0), (0, 1))])
+    ; ("unknown request", (match unknown with
+        [answer] ->
+          Json.member "code" (Json.member "error" answer) = Json.Int (-32601)
+      | _ -> false))
+    ; ("shutdown", state.shutdown && List.length shutdown = 1
+                   && Server.is_exit (Json.Object
+                        [("method", Json.String "exit")]))
+    ] in
+  (match List.filter (fun (_, ok) -> not ok) checks with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | failed ->
+      Printf.printf "FAIL ✗ (%s)\n%s\n"
+        (String.concat ", " (List.map fst failed))
+        (String.concat "\n" (List.map Json.to_string
+          (opened @ changed @ library @ closed @ fixed @ at_end
+           @ at_line_end @ while_changed @ saved @ save_and_change
+           @ opened_growing @ started @ no_library))));
   print_newline ()
 
 let print_summary () =

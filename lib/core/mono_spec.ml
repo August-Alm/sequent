@@ -481,8 +481,9 @@ let generate_for_definition (def: Terms.definition): unit gen =
 (* Main entry point for constraint generation                                *)
 (* ========================================================================= *)
 
-(** Generate all flow constraints from an execution context *)
-let generate_constraints (exe: exe_ctx): flow list =
+(** Generate all flow constraints from an execution context, each with the
+    definition whose body it comes from *)
+let generate_constraints (exe: exe_ctx): (Path.t * flow) list =
   let initial_ctx = 
     { defs = exe.defs
     ; types = exe.types
@@ -490,17 +491,14 @@ let generate_constraints (exe: exe_ctx): flow list =
     ; tparam_map = Ident.emptytbl
     }
   in
-  (* Generate constraints for main (which should be monomorphic) *)
-  let ((), main_flows) = generate_for_definition exe.main initial_ctx in
-  
-  (* Generate constraints for all other definitions *)
-  let def_flows = Path.to_list exe.defs |> List.concat_map (fun (_path, def) ->
+  let of_definition (def: Terms.definition) =
     let ((), flows) = generate_for_definition def initial_ctx in
-    flows
-  ) in
-  
-  let all_flows = main_flows @ def_flows in
-  all_flows
+    List.map (fun flow -> (def.path, flow)) flows
+  in
+  (* Main (which should be monomorphic), then all other definitions *)
+  of_definition exe.main
+  @ List.concat_map (fun (_path, def) -> of_definition def)
+      (Path.to_list exe.defs)
 
 (* ========================================================================= *)
 (* Cycle detection - Finding growing cycles                                  *)
@@ -645,10 +643,12 @@ let flow_to_edges (node: mono_arg target -> Path.t) (flow: flow)
   | Forward src ->
       (None, Some { fwd_src = node src; fwd_dst = dst })
 
-(** Find the smallest growing cycle in the flow constraints *)
-let find_growing_cycle (flows: flow list): node list option =
+(** Find the smallest growing cycle in the flow constraints, and the
+    definition whose body has the instantiation that grows *)
+let find_growing_cycle (flows: (Path.t * flow) list)
+    : (node list * Path.t) option =
   (* One node per ∀ type, up to its type variables *)
-  let forall_typs = List.concat_map (fun (flow: flow) ->
+  let forall_typs = List.concat_map (fun ((_, flow): Path.t * flow) ->
     let of_target = function At _ -> [] | AtForall a -> [forget_vars a] in
     (match flow.input with Vector _ -> [] | Forward src -> of_target src)
     @ of_target flow.dst
@@ -659,8 +659,12 @@ let find_growing_cycle (flows: flow list): node list option =
       At path -> path
     | AtForall a -> List.assoc (forget_vars a) forall_nodes
   in
-  let edges_and_metas = List.map (flow_to_edges node) flows in
-  let edges = List.concat (List.filter_map fst edges_and_metas) in
+  let edges_and_metas = List.map (fun (from, flow) ->
+    let (edges, meta) = flow_to_edges node flow in
+    (Option.map (List.map (fun edge -> (from, edge))) edges, meta)
+  ) flows in
+  let edges_from = List.concat (List.filter_map fst edges_and_metas) in
+  let edges = List.map snd edges_from in
   (* ∀ types with a common instance share its instantiations *)
   let shared = List.concat_map (fun (a, fwd_src) ->
     List.filter_map (fun (b, fwd_dst) ->
@@ -669,7 +673,8 @@ let find_growing_cycle (flows: flow list): node list option =
   ) forall_nodes in
   let metas = List.filter_map snd edges_and_metas @ shared in
   
-  let growing_edges = List.filter (fun e -> e.edge_type = Growing) edges in
+  let growing_edges =
+    List.filter (fun (_, e) -> e.edge_type = Growing) edges_from in
   
   let graph_map = edges_to_graph edges in
   let meta_fun = metas_to_fun metas in
@@ -679,16 +684,16 @@ let find_growing_cycle (flows: flow list): node list option =
       Some neighbors -> Some neighbors | None -> meta_fun node
   in
   
-  let cycles = List.concat_map (fun edge ->
+  let cycles = List.concat_map (fun (from, edge) ->
     match bfs edge.edge_dst edge.edge_src full_fun with
-      Some cycle -> [cycle] | None -> []
+      Some cycle -> [(cycle, from)] | None -> []
   ) growing_edges in
   
   match cycles with
     [] -> None
-  | cycles -> Some (List.fold_left (fun acc c ->
-      if List.length c < List.length acc then c else acc
-    ) (List.hd cycles) (List.tl cycles))
+  | first :: rest -> Some (List.fold_left (fun best found ->
+      if List.length (fst found) < List.length (fst best) then found else best
+    ) first rest)
 
 (* ========================================================================= *)
 (* Flow solver - Fixpoint computation                                        *)
@@ -856,17 +861,18 @@ let solve (constraints: flow list): ground_flow list =
 (* Main analysis interface                                                   *)
 (* ========================================================================= *)
 
-(** Result of monomorphization analysis *)
+(** Result of monomorphization analysis. within is the definition whose
+    body has the instantiation that grows. *)
 type analysis_result =
     Solvable of ground_flow list
-  | HasGrowingCycle of node list
+  | HasGrowingCycle of { cycle: node list; within: Path.t }
 
 (** Analyze an execution context for monomorphization *)
 let analyze (exe: exe_ctx): analysis_result =
   let constraints = generate_constraints exe in
   match find_growing_cycle constraints with
-    Some cycle -> HasGrowingCycle cycle
-  | None -> Solvable (solve constraints)
+    Some (cycle, within) -> HasGrowingCycle { cycle; within }
+  | None -> Solvable (solve (List.map snd constraints))
 
 (** Check if constraints can be solved (no growing cycles) *)
 let can_solve (exe: exe_ctx): bool =

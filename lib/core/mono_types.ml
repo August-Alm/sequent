@@ -58,7 +58,7 @@ type mono_result =
 
 (** Errors that can occur during monomorphization *)
 type mono_error =
-    GrowingCycle of (Path.t * int) list
+    GrowingCycle of { cycle: (Path.t * int) list; within: Path.t }
   | NoMatchingInstantiation of
       { def_path: Path.t; instantiation: Mono_spec.ground_arg list }
 

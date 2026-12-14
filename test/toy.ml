@@ -120,6 +120,9 @@ module Typing = struct
             res
         | _ -> error "call of something that does not take these arguments")
 
+  type context = Env.t
+  let context (env: Env.t) : context = env
+
   let check_group (env: Env.t) (terms: (Ident.t * term) list)
       : (Ident.t * (typed_term, Common.Diagnostic.t) result) list =
     List.map (fun (id, tm) ->

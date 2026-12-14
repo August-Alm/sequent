@@ -1,4 +1,10 @@
 (executables
  (names test_pipeline test_stdlib compile)
+ (modules test_pipeline test_stdlib compile test_runner)
  (libraries sequent lang)
  (flags (:standard -w -27)))
+
+(executable
+ (name lsp)
+ (modules lsp)
+ (libraries sequent unix))

@@ -79,8 +79,8 @@ module T = Terms
 let monomorphize (exe: Mono_spec.exe_ctx): mono_result mono_check =
   (* First, run the flow analysis *)
   match Mono_spec.analyze exe with
-    Mono_spec.HasGrowingCycle cycle ->
-      Error (GrowingCycle cycle)
+    Mono_spec.HasGrowingCycle { cycle; within } ->
+      Error (GrowingCycle { cycle; within })
   
   | Mono_spec.Solvable flows ->
       (* Flows to definitions and destructors, and the types each ∀ type is

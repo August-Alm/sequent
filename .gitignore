@@ -1,6 +1,9 @@
 # Dune build directory
 _build/
 
+# What the editor extension is installed with
+node_modules/
+
 # Opam directory
 _opam/
 
