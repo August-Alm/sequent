@@ -8,7 +8,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 
 - **ML-style syntax** with type inference and bidirectional type checking.
 - **Generalized algebraic data types (GADTs)** with pattern matching.
-- **Generalized codata types** (observations/destructors) with copattern matching.
+- **Generalized algebraic codata types** (observations/destructors) with copattern matching.
 - **Polymorphism**, including higher rank.
 - **Higher-kinded types** for type-level abstraction.
 - **Data kinds** similar to Haskell's DataKinds extension: both (nice enough) data types and functions between them are automatically promoted to the kind level.
