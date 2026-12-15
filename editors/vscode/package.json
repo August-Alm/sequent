@@ -2,7 +2,7 @@
   "name": "melcore",
   "displayName": "Melcore",
   "description": "Syntax highlighting and error reports for Melcore, the language of the Sequent compiler; highlighting of melcore code blocks in Markdown",
-  "version": "0.4.0",
+  "version": "0.4.2",
   "publisher": "sequent",
   "engines": {
     "vscode": "^1.82.0"

@@ -300,7 +300,7 @@ Hello, world!
 - Menhir parser generator
 - Sedlex lexer generator
 - stdint library (0.7.2)
-- GNU as and gcc (for compiling .asm to executables)
+- gcc or clang (for compiling .asm to executables)
 
 ### Build
 
@@ -331,7 +331,7 @@ Several source files make up one program, in the order given. A file sees the fi
 $ dune exec bin/compile.exe -- --link library.mc myprogram.mc build/myprogram
 ```
 
-```
+```melcore
 --- library.mc
 module Library = struct
   let twice(n: int): int = n + n
@@ -355,7 +355,8 @@ $ dune exec bin/compile.exe -- --link mc/stdlib.mc myprogram.mc build/myprogram
 --- myprogram.mc
 open Stdlib
 
-let main(): int = Nat.to_int(Nat.add(Nat.of_int(40))(Nat.of_int(2)))
+let main(): int =
+  Nat.to_int(Nat.add(Nat.of_int(40))(Nat.of_int(2)))
 ```
 
 ### Run Tests
@@ -385,9 +386,10 @@ This compiler is based on:
 - [x] Array support
 - [x] Output to stdout, and calls of C functions on ints
 - [x] Input, files, and printing of numbers
-- [x] Sweeter syntax and inference
-- [ ] Nicer error messages
 - [x] Module system
+- [x] Sweeter syntax and inference
+- [x] Nicer error messages
+- [x] Language server (LSP)
 
 ## License
 

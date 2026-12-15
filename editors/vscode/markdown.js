@@ -58,7 +58,10 @@ async function highlighter() {
       return result.tokens.map((token) => {
         const text = escaped(line.slice(token.startIndex, token.endIndex));
         const name = classOf(token.scopes);
-        return name ? `<span class="${name}">${text}</span>` : text;
+        if (name) return `<span class="${name}">${text}</span>`;
+        // A class that the preview has no colour for: for a stylesheet
+        return text.replace(/[(){}\[\]]/g,
+          '<span class="melcore-bracket">$&</span>');
       }).join('');
     }).join('\n');
   };
