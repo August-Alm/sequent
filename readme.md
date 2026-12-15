@@ -183,9 +183,8 @@ The language also has a syntax sugar similar to F# computation expressions or Ha
 Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas.
 
 ```melcore
-data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
-  }
+open Stdlib
+open Tuple
 
 data lin state: type -> type -> type where
   { st: {s}{a} (s -o tuple(a)(s)) -> state(s)(a)
@@ -216,9 +215,7 @@ let main(): int =
   let init = alloc{int}() in
   let r =
     update init with
-    { (d) =>
-        let (u, z) = LinState.run(put_into(d))(41) in
-        u
+    { (d) => let (u, z) = LinState.run(put_into(d))(41) in u
     }
   in
   finalize(r)
