@@ -1,12 +1,14 @@
 // Starts the language server of the Sequent compiler for Melcore files, if
-// the settings say where it is: melcore.server.path.
+// the settings say where it is: melcore.server.path. Gives the Markdown
+// preview the colours of ```melcore blocks.
 const path = require('path');
 const { workspace, window } = require('vscode');
 const { LanguageClient } = require('vscode-languageclient/node');
+const markdown = require('./markdown');
 
 let client;
 
-function activate() {
+function startServer() {
   const folder = workspace.workspaceFolders && workspace.workspaceFolders[0];
   const config = workspace.getConfiguration('melcore');
   const server = config.get('server.path');
@@ -26,6 +28,16 @@ function activate() {
   );
   client.start().catch((error) =>
     window.showErrorMessage(`Melcore language server: ${error.message}`));
+}
+
+async function activate() {
+  startServer();
+  const highlight = await markdown.highlighter().catch((error) => {
+    console.error(`Melcore in Markdown: ${error.message}`);
+  });
+  return {
+    extendMarkdownIt: (md) => (highlight ? markdown.extend(md, highlight) : md),
+  };
 }
 
 function deactivate() {

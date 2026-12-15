@@ -1,8 +1,8 @@
 {
   "name": "melcore",
   "displayName": "Melcore",
-  "description": "Syntax highlighting and error reports for Melcore, the language of the Sequent compiler",
-  "version": "0.3.0",
+  "description": "Syntax highlighting and error reports for Melcore, the language of the Sequent compiler; highlighting of melcore code blocks in Markdown",
+  "version": "0.4.0",
   "publisher": "sequent",
   "engines": {
     "vscode": "^1.82.0"
@@ -15,9 +15,12 @@
     "onLanguage:melcore"
   ],
   "dependencies": {
-    "vscode-languageclient": "^9.0.1"
+    "vscode-languageclient": "^9.0.1",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.4.1"
   },
   "contributes": {
+    "markdown.markdownItPlugins": true,
     "configuration": {
       "title": "Melcore",
       "properties": {
@@ -54,6 +57,16 @@
         "language": "melcore",
         "scopeName": "source.melcore",
         "path": "./syntaxes/melcore.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.melcore.codeblock",
+        "path": "./syntaxes/melcore.codeblock.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.melcore": "melcore"
+        }
       }
     ]
   }

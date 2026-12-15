@@ -31,7 +31,7 @@ A compiler for a functional ML-like language with generalized algebraic data typ
 ## Language Examples
 
 This example shows data and codata declarations:
-```
+```melcore
 data option: type -> type where
   { none: {a} option(a)
   ; some: {a} a -> option(a)
@@ -50,7 +50,7 @@ let ints_from(i: int): stream(int) =
 
 Here is an example making use of GADT and data kind features:
 
-```
+```melcore
 data nat: type where
   { zero: nat
   ; succ: nat -> nat
@@ -102,7 +102,7 @@ let head{a}{n: nat}(v: vec(a)(succ(n))): a =
 
 This example shows destinations in action, defining an optimized (tail-recursive, O(1) memory) list map function. The destination types are examples of linear types.
 
-```
+```melcore
 data list: type -> type where
   { nil: {a} list(a)
   ; cons: {a} a -> list(a) -> list(a)
@@ -125,7 +125,7 @@ let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
 
 Usage annotations say how often the values of a type are used: `lin` exactly once, `era` never, and `unr` (the default) any number of times. They go on data and codata declarations and on type parameters:
 
-```
+```melcore
 --- A ticket has to be used exactly once
 data lin ticket: type where
   { issue: int -> ticket
@@ -153,7 +153,7 @@ The type checker rejects `redeem(t) + redeem(t)` (used more than once), a functi
 
 A type variable takes the annotation wherever it is bound: in a definition, a function (`fun{lin a}(x: a) => x`), a ∀ type (`{lin a} a -> a`), a constructor or a destructor. A constructor can hide a linear type behind `{lin t}`; where it is matched, the values of `t` are used exactly once:
 
-```
+```melcore
 --- Any type can be the state of a counter, also a linear one
 data counter: type where
   { count: {lin t} (int -> t) -> (t -> t) -> (t -> int) -> counter
@@ -167,7 +167,7 @@ let run(c: counter)(n: int): int =
 
 A type variable of higher kind stands for a data type, or for a type alias (`{Array.t}`, written and not inferred), and takes arguments like one. This is a possible way to define the dictionary of a monad, and a definition for any monad:
 
-```
+```melcore
 code monad: (type -> type) -> type where
   { return: {m: type -> type}{a} monad(m) -> a -> m(a)
   ; bind: {m: type -> type}{a}{b} monad(m) -> m(a) -> (a -> m(b)) -> m(b)
@@ -182,7 +182,7 @@ let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
 The language also has a syntax sugar similar to F# computation expressions or Haskell do-notation. (Not based on the codata interpretation above, but instead on `bind` and `return` implemented in a module.)
 Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas.
 
-```
+```melcore
 data tuple: type -> type -> type where
   { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
   }
@@ -226,7 +226,7 @@ let main(): int =
 
 A module can be a value. `(module M: S)` is the module `M` as a value of the type `(module S)`, for a named signature `S`, and `let module X = (val t: S) in u` opens such a value in `u`, where alone its abstract types are known. `(module S with type t = a)` is the signature at a type, which makes a module a dictionary for that type. Here the monad of a `do` block is chosen when the program runs. Neither carrier is behind a data type:
 
-```
+```melcore
 signature RUNNER = sig
   type m: type -> type
   val return{a}(x: a): m(a)
@@ -272,11 +272,11 @@ let main(): int =
 
 Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back in a pair with its length, and `Io.print` ends it. With `&greeting` as the argument, the `let` takes that pair apart: it stands for `let (n, greeting) = Str.length(greeting) in`. This is `examples/hello.mc`:
 
-```
+```melcore
 open Stdlib
 
---- Prints a greeting. The result of main, which the program prints at its
---- end, is the number of bytes of the greeting.
+--- Prints a greeting. The result of main, which the program prints at
+--- its end, is the number of bytes of the greeting.
 let main(): int =
   let greeting = "Hello, world!\n" in
   let n = Str.length(&greeting) in
@@ -313,7 +313,6 @@ dune build
 ```bash
 $ dune exec bin/compile.exe -- --link mc/stdlib.mc examples/fibonacci.mc examples/fibonacci/fibonacci
 $ cd examples/fibonacci
-$ sudo chmod +x fibonacci
 $ ./fibonacci 1000
 817770325994397771
 ```
