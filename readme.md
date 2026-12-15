@@ -366,6 +366,47 @@ $ dune exec bin/test_pipeline.exe
 $ dune exec bin/test_stdlib.exe
 ```
 
+## Tooling
+
+### Language server
+
+`dune build` also builds a language server, `_build/default/bin/lsp.exe`, which speaks the Language Server Protocol on its standard input and output. It reports the errors in the open `.mc` files: those of the type checker while a file is edited, and those of all checks of the compiler when it is opened or saved. It has no completion, hover or navigation.
+
+A file is checked as the last file of a program that begins with the library files. These are given with `--lib`, relative to the directory that the server is started in:
+
+```bash
+$ _build/default/bin/lsp.exe --lib mc/stdlib.mc
+```
+
+An editor can name them instead when it starts the server, as `initializationOptions.libraries`, relative to the root of its workspace. A file that the libraries include, such as `mc/list.mc`, is checked as a part of them.
+
+Any editor with a client for the protocol can use the server through this command, for files that end in `.mc`.
+
+### Visual Studio Code
+
+The extension in `editors/vscode` highlights `.mc` files, starts the language server for them, and highlights code blocks with the language `melcore` in Markdown files and in their preview. It is not in the marketplace. To install it from the repository, which needs Node.js:
+
+```bash
+$ cd editors/vscode
+$ npm install
+$ version=$(node -p "require('./package.json').version")
+$ cp -R . ~/.vscode/sequent.melcore-$version
+$ mv ~/.vscode/sequent.melcore-$version ~/.vscode/extensions/
+```
+
+VS Code reads a folder in `~/.vscode/extensions` as soon as it appears there, so the folder is moved in complete and not copied in file by file. Reload the window afterwards (`Developer: Reload Window`). To install the extension again after a change to it, raise the version in `package.json` first.
+
+The extension starts the server if the settings say where it is. Both settings are relative to the workspace folder, and the path of the server can also be absolute. For this repository they go into `.vscode/settings.json`, a folder that is not under version control:
+
+```json
+{
+  "melcore.server.path": "_build/default/bin/lsp.exe",
+  "melcore.libraries": ["mc/stdlib.mc"]
+}
+```
+
+Without `melcore.server.path`, files are highlighted only.
+
 ## Theoretical Background
 
 This compiler is based on:
