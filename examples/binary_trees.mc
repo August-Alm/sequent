@@ -1,3 +1,8 @@
+(*
+  The binary trees problem from the language benchmark game.
+  With input 21 it runs in 3.98s with the current (16/12 2026)
+  compiler, on an M2 Mac pro.
+*)
 open Stdlib
 open Tuple
 
@@ -9,7 +14,9 @@ data tree: type where
 --- acc times x to the power n, for 0 <= n
 let pow_loop(x: int)(n: int)(acc: int): int =
   if(n == 0) then acc
-  else pow_loop(x * x)(n / 2)(if(n % 2 == 0) then acc else acc * x)
+  else
+    let acc = if(n % 2 == 0) then acc else acc * x in
+    pow_loop(x * x)(n / 2)(acc)
 
 let pow(x: int)(n: int): int = pow_loop(x)(n)(1)
 
@@ -39,9 +46,22 @@ let check_from(t: tree)(acc: int): int =
 
 let check(t: tree): int = check_from(t)(0)
 
+--- The tree is built from the root down, into a destination
+let make_into(i: int)(d: int)(dst: dest(tree)): unit =
+  if(d == 0) then fill(dst)(node(i)(empty)(empty))
+  else
+    let d2 = d - 1 in
+    let (di, dl, dr) = dst @ node in
+    let _ = fill(di)(i) in
+    let _ = make_into(d)(d2)(dl) in
+    make_into(d2)(d2)(dr)
+
 let make(i: int)(d: int): tree =
-  if(d == 0) then node(i)(empty)(empty)
-  else let d2 = d - 1 in node(i)(make(d)(d2))(make(d2)(d2))
+  let r =
+    update alloc{tree}() with
+    { (dst) => make_into(i)(d)(dst)
+    }
+  in finalize(r)
   
 let sum_trees(d: int)(i: int)(c: int): int =
   if(i == 0) then c

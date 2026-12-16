@@ -16,24 +16,45 @@ open Aarch64.Code
 open Aarch64.Substitution
 
 (* ========================================================================= *)
-(* State Monad for Fresh Label Generation                                    *)
+(* State Monad: fresh labels, and code that lies aside                       *)
 (* ========================================================================= *)
 
-type 'a state = int -> 'a * int
+type progress =
+  { next_label: int
+  ; aside: code list   (* The latest first *)
+  }
+
+type 'a state = progress -> 'a * progress
 
 let return (x: 'a) : 'a state = fun s -> (x, s)
 let bind (m: 'a state) (f: 'a -> 'b state) : 'b state =
   fun s -> let (a, s') = m s in f a s'
 let ( let* ) = bind
 
-let get : int state = fun s -> (s, s)
-let put (s: int) : unit state = fun _ -> ((), s)
-let run_state (m: 'a state) (s: int) : 'a * int = m s
+let run_state (m: 'a state) (label: int) : 'a =
+  let (a, s) = m { next_label = label; aside = [] } in
+  if s.aside <> [] then failwith "code left aside at the end" else a
 
 let fresh_label : int state =
-  let* n = get in
-  let* () = put (n + 1) in
-  return n
+  fun s -> (s.next_label, { s with next_label = s.next_label + 1 })
+
+(** Code for a path that is seldom taken, with its own label and its own
+    jump back. It is put after the next jump that ends a command: so the
+    common path has no taken branch, and the other one has two. *)
+let aside (code: code) : unit state =
+  fun s -> ((), { s with aside = code :: s.aside })
+
+let take_aside : code state =
+  fun s -> (List.concat (List.rev s.aside), { s with aside = [] })
+
+(** The code of a command, followed by what was put aside meanwhile *)
+let with_aside (code: code) : code state =
+  let* aside = take_aside in
+  if aside = [] then return code
+  else
+    match List.find_opt (function LAB _ -> false | _ -> true) (List.rev code) with
+      Some (B _ | BR _) -> return (code @ aside)
+    | _ -> failwith "code put aside after a command that does not end with a jump"
 
 (* ========================================================================= *)
 (* Context and Register Mapping                                              *)
@@ -112,21 +133,6 @@ let skip_if_zero (this: Register.t) (code: code) : code state =
     code @
     LAB label :: [])
 
-let if_zero_then_else (this: Register.t) (thn: code) (els: code) 
-    : code state =
-  let* lab_then = fresh_label in
-  let* lab_else = fresh_label in
-  let label_then = "lab" ^ string_of_int lab_then in
-  let label_else = "lab" ^ string_of_int lab_else in
-  return (
-    CMPI (this, 0) ::
-    BEQ label_then ::
-    els @
-    B label_else ::
-    LAB label_then ::
-    thn @
-    LAB label_else :: [])
-
 (* ========================================================================= *)
 (* Reference Counting                                                        *)
 (* ========================================================================= *)
@@ -140,28 +146,39 @@ let share_block_n (this: Register.t) (k: int) : code state =
 let share_block (this: Register.t) : code state =
   share_block_n this 1
 
-let erase_valid_object (this: Register.t) : code state =
-  if_zero_then_else Register.temp
-    (STR (Register.free, this, Offset.next_element) ::
-     MOVR (Register.free, this) :: [])
-    (SUBI (Register.temp, Register.temp, 1) ::
-     STR (Register.temp, this, Offset.reference_count) :: [])
+let label (n: int) : string = "lab" ^ string_of_int n
 
+(** Drops a reference: a block that is not shared goes to the blocks to
+    erase. The path for a shared one lies aside. *)
 let erase_block (this: Register.t) : code state =
-  let* erase_code = erase_valid_object this in
-  skip_if_zero this (
+  let* shared_lab = fresh_label in
+  let* back_lab = fresh_label in
+  let* () = aside (
+    LAB (label shared_lab) ::
+    SUBI (Register.temp, Register.temp, 1) ::
+    STR (Register.temp, this, Offset.reference_count) ::
+    B (label back_lab) :: []) in
+  return (
+    CMPI (this, 0) ::
+    BEQ (label back_lab) ::
     LDR (Register.temp, this, Offset.reference_count) ::
-    erase_code)
+    CMPI (Register.temp, 0) ::
+    BNE (label shared_lab) ::
+    STR (Register.free, this, Offset.next_element) ::
+    MOVR (Register.free, this) ::
+    LAB (label back_lab) :: [])
 
-let rec share_fields (accu: Register.t) (this: Register.t) (n: int) : code state =
-  if n = 0 then return []
-  else
-    let* share_code = share_block accu in
-    let* rest = share_fields accu this (n - 1) in
-    return (
-      LDR (accu, this, Offset.field1 (n - 1)) ::
-      share_code @
-      rest)
+let rec share_fields (accu: Register.t) (this: Register.t) (fields: int list)
+    : code state =
+  match fields with
+    [] -> return []
+  | k :: rest ->
+      let* share_code = share_block accu in
+      let* rest = share_fields accu this rest in
+      return (
+        LDR (accu, this, Offset.field1 k) ::
+        share_code @
+        rest)
 
 let rec erase_fields (accu: Register.t) (this: Register.t) (n: int) : code state =
   if n = 0 then return []
@@ -173,12 +190,10 @@ let rec erase_fields (accu: Register.t) (this: Register.t) (n: int) : code state
       erase_code @
       rest)
 
-let label (n: int) : string = "lab" ^ string_of_int n
-
 (** For the list that has run out, and no closure gave a block back: a
-    block that is to be erased, or memory never used. The memory never
-    used ends at done_lab, the other one at the end of this code. *)
-let from_free (accu: Register.t) (done_lab: string) : code state =
+    block that is to be erased, or memory never used. Every path ends with
+    a jump to back_lab. *)
+let from_free (accu: Register.t) (back_lab: string) : code state =
   let* erase_code = erase_fields accu Register.heap Offset.fields_per_block in
   let* erase_lab = fresh_label in
   return (
@@ -187,54 +202,61 @@ let from_free (accu: Register.t) (done_lab: string) : code state =
     CMPI (Register.free, 0) ::
     BNE (label erase_lab) ::
     ADDI (Register.free, Register.heap, Offset.field1 Offset.fields_per_block) ::
-    B done_lab ::
+    B back_lab ::
     LAB (label erase_lab) ::
     MOVI (Register.temp, 0L) ::
     STR (Register.temp, Register.heap, Offset.next_element) ::
-    erase_code)
+    erase_code @
+    B back_lab :: [])
 
-(* Laid out for one taken branch on each path: these decide the time.
-  aside: code with its own way in and out, put where the jump of the
-  common path passes over *)
-let acquire_block ?(aside=[]) (accu: Register.t) (this: Register.t)
-    : code state =
-  let* done_lab = fresh_label in
-  let* from_free_code = from_free accu (label done_lab) in
+(** The next block of the list. The path for a list that has run out lies
+    aside: what closures gave back comes first. *)
+let acquire_block (accu: Register.t) (this: Register.t) : code state =
+  let* refill_lab = fresh_label in
+  let* back_lab = fresh_label in
+  let* from_free_code = from_free accu (label back_lab) in
+  let* () = aside (
+    LAB (label refill_lab) ::
+    MOVR (Register.heap, Register.closures) ::
+    MOVI (Register.closures, 0L) ::
+    CMPI (Register.heap, 0) ::
+    BNE (label back_lab) ::
+    from_free_code) in
   return (
     MOVR (this, Register.heap) ::
     LDR (Register.heap, Register.heap, Offset.next_element) ::
     MOVI (Register.temp, 0L) ::
     STR (Register.temp, this, Offset.reference_count) ::
     CMPI (Register.heap, 0) ::
-    BNE (label done_lab) ::
-    (* The list has run out: what closures gave back comes first *)
-    MOVR (Register.heap, Register.closures) ::
-    MOVI (Register.closures, 0L) ::
-    CMPI (Register.heap, 0) ::
-    BNE (label done_lab) ::
-    from_free_code @
-    (if aside = [] then [] else B (label done_lab) :: aside) @
-    LAB (label done_lab) :: [])
+    BEQ (label refill_lab) ::
+    LAB (label back_lab) :: [])
 
 (* Lazy GC: children get erased at acquire time when block is recycled.
   A closure's block goes to a list of its own, so that data takes the
   blocks of data again in the order they were given back: a structure built
-  and read in one order then stays in that order in memory. *)
+  and read in one order then stays in that order in memory.
+  fields: those that can hold a block. The first word of any other field
+  is 0. The path for a shared block lies aside. *)
 let release_block ?(closure=false) (accu: Register.t) (this: Register.t)
-    : code state =
+    (fields: int list) : code state =
   let list = if closure then Register.closures else Register.heap in
-  let* share_code = share_fields accu this Offset.fields_per_block in
-  let* adapt_heap = if_zero_then_else Register.temp
-    (* refcount == 0 → just free to heap, don't touch children *)
-    (STR (list, this, Offset.next_element) ::
-     MOVR (list, this) :: [])
-    (* refcount > 0 → decrement and share children *)
-    (SUBI (Register.temp, Register.temp, 1) ::
-     STR (Register.temp, this, Offset.reference_count) ::
-     share_code) in
+  let* share_code = share_fields accu this fields in
+  let* shared_lab = fresh_label in
+  let* back_lab = fresh_label in
+  let* () = aside (
+    LAB (label shared_lab) ::
+    SUBI (Register.temp, Register.temp, 1) ::
+    STR (Register.temp, this, Offset.reference_count) ::
+    share_code @
+    B (label back_lab) :: []) in
   return (
     LDR (Register.temp, this, Offset.reference_count) ::
-    adapt_heap)
+    CMPI (Register.temp, 0) ::
+    BNE (label shared_lab) ::
+    (* Unique: the block is free, and its children have moved out *)
+    STR (list, this, Offset.next_element) ::
+    MOVR (list, this) ::
+    LAB (label back_lab) :: [])
 
 (* ========================================================================= *)
 (* Store/Load Operations                                                     *)
@@ -373,41 +395,52 @@ let store ?(closure=false) (vs: ctx) (as_ctx: ctx) : code state =
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* store_rest_code = store_rest rest as_ctx in
-      (* Context for vars is vars @ rest_ctx = vs @ as_ctx *)
-      let* stores = store_values vars rest_ctx Register.heap Offset.fields_per_block in
       if not closure then
+        (* Context for vars is vars @ rest_ctx = vs @ as_ctx *)
+        let* stores =
+          store_values vars rest_ctx Register.heap Offset.fields_per_block in
         let* acquire = acquire_block accu this in
         return (
           stores @
           acquire @
           store_rest_code)
       else
-        let* given_back =
+        (* A block that a closure gave back, if there is one; the path for
+          one as for data lies aside *)
+        let* stores =
           store_values vars rest_ctx Register.closures Offset.fields_per_block in
-        let* given_lab = fresh_label in
-        let* done_lab = fresh_label in
-        let* from_free_code = from_free accu (label done_lab) in
-        return (
-          CMPI (Register.closures, 0) ::
-          BNE (label given_lab) ::
-          (* No closure gave a block back: one as for data *)
-          stores @
+        let* others =
+          store_values vars rest_ctx Register.heap Offset.fields_per_block in
+        let* other_lab = fresh_label in
+        let* back_lab = fresh_label in
+        let* from_free_code = from_free accu (label back_lab) in
+        let* () = aside (
+          LAB (label other_lab) ::
+          others @
           MOVR (this, Register.heap) ::
           LDR (Register.heap, Register.heap, Offset.next_element) ::
           MOVI (Register.temp, 0L) ::
           STR (Register.temp, this, Offset.reference_count) ::
           CMPI (Register.heap, 0) ::
-          BNE (label done_lab) ::
-          from_free_code @
-          B (label done_lab) ::
-          LAB (label given_lab) ::
-          given_back @
+          BNE (label back_lab) ::
+          from_free_code) in
+        return (
+          CMPI (Register.closures, 0) ::
+          BEQ (label other_lab) ::
+          stores @
           MOVR (this, Register.closures) ::
           LDR (Register.closures, this, Offset.next_element) ::
           MOVI (Register.temp, 0L) ::
           STR (Register.temp, this, Offset.reference_count) ::
-          LAB (label done_lab) ::
+          LAB (label back_lab) ::
           store_rest_code)
+
+(** The fields of the values that can hold a block, the first value being
+    in the given field and the next ones below: a value of an external
+    type has 0 in the first word of its field *)
+let block_fields (vars: ctx) (first: int) : int list =
+  List.concat (List.mapi (fun i (_, ct) ->
+    if is_ext_type ct then [] else [first - i]) vars)
 
 (** Load remaining values from linked blocks. *)
 let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
@@ -420,7 +453,10 @@ let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* load_rest_code = load_rest rest as_ctx in
-      let* release = release_block accu this in
+      (* The last field links the block before *)
+      let* release = release_block accu this
+        ((Offset.fields_per_block - 1) ::
+         block_fields vars (Offset.fields_per_block - 2)) in
       return (
         load_rest_code @
         release @
@@ -443,7 +479,8 @@ let load ?(closure=false) (xs: ctx) (as_ctx: ctx) : code state =
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* load_rest_code = load_rest rest as_ctx in
-      let* release = release_block ~closure accu this in
+      let* release = release_block ~closure accu this
+        (block_fields vars (Offset.fields_per_block - 1)) in
       return (
         load_rest_code @
         release @
@@ -468,7 +505,7 @@ let clear_blocks (into: Register.t) (fields: int list) : code =
     List.map (fun k -> STR (Register.temp, into, Offset.field1 k)) fields
 
 (** Leaves the tag of the value in tag_reg and its constructor block in
-    block_reg, following the blocks of filled root destinations. *)
+    block_reg. The block of a filled root destination is followed aside. *)
 let load_tag (block_reg: Register.t) (tag_reg: Register.t) : code state =
   let* loop_lab = fresh_label in
   let* follow_lab = fresh_label in
@@ -476,14 +513,7 @@ let load_tag (block_reg: Register.t) (tag_reg: Register.t) : code state =
   let* done_lab = fresh_label in
   let lab n = "lab" ^ string_of_int n in
   let* share = share_block block_reg in
-  return (
-    LAB (lab loop_lab) ::
-    CMPI (block_reg, 0) ::
-    BEQ (lab done_lab) ::
-    LDR (tag_reg, block_reg, Offset.data_tag) ::
-    CMPI (tag_reg, indirect_tag) ::
-    BEQ (lab follow_lab) ::
-    B (lab done_lab) ::
+  let* () = aside (
     LAB (lab follow_lab) ::
     LDR (tag_reg, block_reg, Offset.field2 0) ::
     LDR (Register.temp, block_reg, Offset.reference_count) ::
@@ -501,7 +531,14 @@ let load_tag (block_reg: Register.t) (tag_reg: Register.t) : code state =
     STR (Register.heap, block_reg, Offset.next_element) ::
     MOVR (Register.heap, block_reg) ::
     MOVR (block_reg, Register.temp) ::
-    B (lab loop_lab) ::
+    B (lab loop_lab) :: []) in
+  return (
+    LAB (lab loop_lab) ::
+    CMPI (block_reg, 0) ::
+    BEQ (lab done_lab) ::
+    LDR (tag_reg, block_reg, Offset.data_tag) ::
+    CMPI (tag_reg, indirect_tag) ::
+    BEQ (lab follow_lab) ::
     LAB (lab done_lab) :: [])
 
 (* ========================================================================= *)
@@ -523,6 +560,40 @@ let rec code_table (n: int) (lab_base: int) (lab_branch: int) (present: int list
 let branch_indices (get_original_index: Path.t -> int)
     (branches: checked_branch list) : int list =
   List.map (fun (branch: checked_branch) -> get_original_index branch.xtor) branches
+
+(* A match with more clauses than this jumps through a table *)
+let compare_limit = 4
+
+(** The dispatch on the tag of a match, and its clauses: each one comes
+    with the index of its constructor and the number of its arguments.
+    With few clauses the tag is compared. The clause of the constructor
+    with the most arguments is the usual one (cons, node): it follows
+    without a taken branch, and no tag is compared for it, since the value
+    has no other constructor. Any other clause takes one branch. *)
+let dispatch (tag_reg: Register.t) (base_lab: int)
+    (clauses: (int * int * code) list) : code =
+  let entry idx = label base_lab ^ "b" ^ string_of_int idx in
+  let labeled (idx, _, code) = LAB (entry idx) :: code in
+  let indices = List.map (fun (idx, _, _) -> idx) clauses in
+  match clauses with
+    first :: _ when List.length clauses <= compare_limit ->
+      let (usual, _, _) as usual_clause =
+        List.fold_left (fun ((_, most, _) as best) ((_, args, _) as clause) ->
+          if args >= most then clause else best) first clauses in
+      let others = List.filter (fun (idx, _, _) -> idx <> usual) clauses in
+      List.concat_map (fun idx ->
+        if idx = usual then []
+        else [CMPI (tag_reg, Offset.jump_length idx); BEQ (entry idx)]) indices @
+      List.concat_map labeled (usual_clause :: others)
+  | _ ->
+      let max_idx = List.fold_left max 0 indices in
+      ADR (Register.temp, label base_lab) ::
+      (if max_idx = 0 then []
+       else ADD (Register.temp, Register.temp, tag_reg) :: []) @
+      BR Register.temp ::
+      LAB (label base_lab) ::
+      (if max_idx = 0 then [] else code_table (max_idx + 1) base_lab 0 indices) @
+      List.concat_map labeled clauses
 
 (* ========================================================================= *)
 (* Substitution Handling                                                     *)
@@ -651,6 +722,11 @@ let direct_entry_label (def_idx: int) (branch_idx: int) : string =
 
 let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     (cmd: checked_command) : code state =
+  let* code = command_code lmap switch_defs cmd in
+  with_aside code
+
+and command_code (lmap: label_map) (switch_defs: switch_defs_map)
+    (cmd: checked_command) : code state =
   match cmd with
   (* Substitute: explicit structural rules *)
     CSubstitute { src_ctx; mapping; tgt_ctx; body } ->
@@ -765,9 +841,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
 
   (* Switch: pattern match on data 
      
-    IMPORTANT: Tags are based on original_index (for consistent GADT handling).
-    The jump table must be sparse - branches are at their original_index positions,
-    not sequential. This ensures tag values match jump table offsets.
+    IMPORTANT: Tags are based on original_index (for consistent GADT handling):
+    a clause is found by the original_index of its constructor, also when
+    some constructors have no clause.
     
     A value with a block has its tag in the block; a zero-arg constructor
     has no block and its tag in the register. *)
@@ -781,30 +857,11 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
           Some x -> x.original_index
         | None -> 0  (* fallback - shouldn't happen *)
       in
-      (* Find max original_index to size the jump table *)
-      let max_idx = List.fold_left (fun acc branch ->
-        max acc (get_original_index branch.xtor)
-      ) 0 branches in
-      (* Create sparse jump table: entries at original_index positions *)
-      let* branch_codes =
-        code_clauses_sparse lmap switch_defs tail_ctx branches base_lab get_original_index
+      let* clauses =
+        code_clauses_sparse lmap switch_defs tail_ctx branches get_original_index
       in
       let* load = load_tag block_reg tag_reg in
-      let load_and_dispatch =
-        load @
-        ADR (Register.temp, "lab" ^ string_of_int base_lab) ::
-        (if max_idx = 0 then []
-         else ADD (Register.temp, Register.temp, tag_reg) :: []) @
-        BR Register.temp ::
-        []
-      in
-      return (
-        load_and_dispatch @
-        LAB ("lab" ^ string_of_int base_lab) ::
-        (if max_idx = 0 then []
-         else code_table (max_idx + 1) base_lab 0
-           (branch_indices get_original_index branches)) @
-        List.concat branch_codes)
+      return (load @ dispatch tag_reg base_lab clauses)
 
   (* New: create codata value 
      
@@ -1237,13 +1294,14 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       (* Context after unfold: xi_vars @ tail_ctx *)
       let new_ctx = xi_vars @ tail_ctx in
       (* 'this' holds the block of the value: that of the root, or the one
-        that acquire leaves there. A field is the common case, with one
-        taken branch: the code for the root lies aside. *)
+        that acquire leaves there. A field is the common case: the code for
+        the root lies aside. *)
       let accu = fresh_location2 ctx in
       let this = fresh_location1 ctx in
       let* lab_root = fresh_label in
       let* lab_common = fresh_label in
-      let* acquire = acquire_block accu this ~aside:(
+      let* acquire = acquire_block accu this in
+      let* () = aside (
         LAB (label lab_root) ::
         MOVR (this, d_loc1) ::
         B (label lab_common) :: []) in
@@ -1313,24 +1371,21 @@ and code_clauses (lmap: label_map) (switch_defs: switch_defs_map) (tail_ctx: ctx
         clause in
       return (labeled :: rest_clauses)
 
-(** Compile clauses with sparse indexing based on original_index.
-    Used for CSwitch when xtors may be filtered due to GADT instantiation.
-    Each branch is labeled with its xtor's original_index, not sequential index. *)
+(** The clauses of a match, each with the original_index of its constructor
+    and the number of its arguments: see dispatch *)
 and code_clauses_sparse (lmap: label_map) (switch_defs: switch_defs_map) (tail_ctx: ctx) 
-    (branches: checked_branch list) (base_lab: int)
+    (branches: checked_branch list)
     (get_original_index: Path.t -> int)
-    : code list state =
+    : (int * int * code) list state =
   match branches with
     [] -> return []
   | branch :: rest ->
       let* clause = code_clause lmap switch_defs tail_ctx branch in
-      let original_idx = get_original_index branch.xtor in
       let* rest_clauses =
-        code_clauses_sparse lmap switch_defs tail_ctx rest base_lab get_original_index in
-      let labeled = 
-        LAB ("lab" ^ string_of_int base_lab ^ "b" ^ string_of_int original_idx) :: 
-        clause in
-      return (labeled :: rest_clauses)
+        code_clauses_sparse lmap switch_defs tail_ctx rest get_original_index in
+      return (
+        (get_original_index branch.xtor, List.length branch.args, clause) ::
+        rest_clauses)
 
 (** Compile a method (branch of new/codata).
     captured_ctx: the context captured when creating the codata
@@ -1396,11 +1451,8 @@ let compile_def (lmap: label_map) (switch_defs: switch_defs_map)
           Some x -> x.original_index
         | None -> 0
       in
-      let max_idx = List.fold_left (fun acc branch ->
-        max acc (get_original_index branch.xtor)
-      ) 0 branches in
-      (* Compile branches with direct-entry labels *)
-      let* branch_codes = 
+      (* The clauses, with a direct-entry label after the load of each *)
+      let* clauses = 
         let rec compile_branches = function
             [] -> return []
           | branch :: rest ->
@@ -1408,27 +1460,16 @@ let compile_def (lmap: label_map) (switch_defs: switch_defs_map)
               let* loads = load branch.args tail_ctx in
               let* body_code = code_command lmap switch_defs branch.body in
               let* rest_branches = compile_branches rest in
-              (* Normal entry label, then load, then direct-entry label, then body *)
-              let labeled = 
-                LAB ("lab" ^ string_of_int base_lab ^ "b" ^ string_of_int original_idx) ::
+              let clause =
                 loads @
                 LAB (direct_entry_label def_idx original_idx) ::
                 body_code in
-              return (labeled :: rest_branches)
+              return (
+                (original_idx, List.length branch.args, clause) :: rest_branches)
         in compile_branches branches
       in
       let* load = load_tag block_reg tag_reg in
-      return (
-        load @
-        ADR (Register.temp, "lab" ^ string_of_int base_lab) ::
-        (if max_idx = 0 then []
-         else ADD (Register.temp, Register.temp, tag_reg) :: []) @
-        BR Register.temp ::
-        LAB ("lab" ^ string_of_int base_lab) ::
-        (if max_idx = 0 then []
-         else code_table (max_idx + 1) base_lab 0
-           (branch_indices get_original_index branches)) @
-        List.concat branch_codes)
+      with_aside (load @ dispatch tag_reg base_lab clauses)
   | _ ->
       (* Normal definition - just compile the body *)
       code_command lmap switch_defs def.body
@@ -1459,7 +1500,7 @@ let compile_checked (defs: checked_definition Path.tbl) : code * int =
   let lmap = make_label_map defs in
   let switch_defs = make_switch_defs_map defs in
   let num_defs = List.length (Path.to_list defs) in
-  let (sections, _) = run_state (translate lmap switch_defs defs) num_defs in
+  let sections = run_state (translate lmap switch_defs defs) num_defs in
   let main_args = match Path.to_list defs with
       [] -> 0
     | (_, def) :: _ -> List.length def.params

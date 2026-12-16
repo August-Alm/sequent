@@ -6793,4 +6793,104 @@ let main: int =
   get(mk3(mk(4))(mk(5))(mk(6)))(mk3(mk(1))(mk(2))(mk(3)))(5)
     |};
 
+  (* Test 261: The closure has two blocks, and is shared at its first
+    call. The second block has to count as shared then too: else it is
+    given back, and the frame of the call in the body takes it. *)
+  run_test
+    ~name: "Shared closure with more values than a block holds"
+    ~expected: 8643
+    {|
+data ilist: type where
+  { inil: ilist
+  ; icons: int -> ilist -> ilist
+  }
+
+let churn(i: int)(acc: ilist): ilist =
+  if(i == 0) then acc else churn(i - 1)(icons(i + 100)(acc))
+
+let total(xs: ilist)(acc: int): int =
+  match xs with
+  { inil => acc
+  ; icons(x)(rest) => total(rest)(acc + x)
+  }
+
+let iterate(n: int)(f: int -> int)(x: int): int =
+  if(n == 0) then x else iterate(n - 1)(f)(f(x))
+
+let num(n: int)(acc: int): int =
+  if(n == 0) then acc else num(n - 1)(acc + 1)
+
+let main: int =
+  let a = num(1)(0) in
+  let b = num(2)(18) in
+  let c = num(3)(297) in
+  let d = num(4)(3996) in
+  iterate(2)(fun(x: int) =>
+    let s = a + b + c in
+    total(churn(5)(inil))(0) - 515 + x + s + d)(1)
+    |};
+
+  (* Test 262: The values are read from lists, so the matches stay. With
+    three clauses the tag is compared, also for a third constructor that is
+    not the usual one; with six there is a table. *)
+  run_test
+    ~name: "Match dispatch with three and with six clauses"
+    ~expected: 631524118
+    {|
+data shape: type where
+  { circle: int -> shape
+  ; rect: int -> int -> shape
+  ; dot: shape
+  }
+
+data day: type where
+  { mon: day
+  ; tue: day
+  ; wed: day
+  ; thu: day
+  ; fri: day
+  ; sat: day
+  }
+
+data shapes: type where
+  { no_shape: shapes
+  ; more_shapes: shape -> shapes -> shapes
+  }
+
+data days: type where
+  { no_day: days
+  ; more_days: day -> days -> days
+  }
+
+let areas(xs: shapes)(acc: int): int =
+  match xs with
+  { no_shape => acc
+  ; more_shapes(s)(rest) =>
+      match s with
+      { circle(r) => areas(rest)(acc + r * 3)
+      ; rect(w)(h) => areas(rest)(acc + w * h)
+      ; dot => areas(rest)(acc + 100)
+      }
+  }
+
+let numbers(xs: days)(acc: int): int =
+  match xs with
+  { no_day => acc
+  ; more_days(d)(rest) =>
+      match d with
+      { mon => numbers(rest)(acc * 10 + 1)
+      ; tue => numbers(rest)(acc * 10 + 2)
+      ; wed => numbers(rest)(acc * 10 + 3)
+      ; thu => numbers(rest)(acc * 10 + 4)
+      ; fri => numbers(rest)(acc * 10 + 5)
+      ; sat => numbers(rest)(acc * 10 + 6)
+      }
+  }
+
+let main: int =
+  areas(more_shapes(dot)(more_shapes(circle(2))(more_shapes(rect(3)(4))(no_shape))))(0)
+  + numbers(more_days(sat)(more_days(wed)(more_days(mon)(more_days(fri)(
+      more_days(tue)(more_days(thu)(no_day)))))))(0) * 1000
+    |};
+
   print_summary ()
