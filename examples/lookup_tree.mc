@@ -27,24 +27,21 @@ let append(d: dest(tree))(ds: stream): stream =
   }
 
 let iter(f: dest(tree) -> unit)(ds: stream): unit =
-  match uncons(ds) with
-  { mk_tuple{_}{_}(d)(rest) =>
-      let _ = f(d) in
-      match rest with
-      { some{_}(ds) => iter(f)(ds)
-      ; none{_} => ()
-      }
+  let mk_tuple(d)(rest) = uncons(ds) in
+  let _ = f(d) in
+  match rest with
+  { some(ds) => iter(f)(ds)
+  ; none => ()
   }
+  
 
 let create_dps(i: int)(n: int)(ds: stream): unit =
   if(i / n == 0) then
-    match uncons(ds) with
-    { mk_tuple{_}{_}(d)(rest) =>
-        let (dl, dr) = d @ node in
-        match rest with
-        { some{_}(ds) => create_dps(i + 1)(n)(append(dl)(append(dr)(ds)))
-        ; none{_} => create_dps(i + 1)(n)(append(dl)(singleton(dr)))
-        }
+    let mk_tuple(d)(rest) = uncons(ds) in
+    let (dl, dr) = d @ node in
+    match rest with
+    { some(ds) => create_dps(i + 1)(n)(append(dl)(append(dr)(ds)))
+    ; none => create_dps(i + 1)(n)(append(dl)(singleton(dr)))
     }
   else
     let v = leaf(n) in

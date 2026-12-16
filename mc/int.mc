@@ -31,4 +31,20 @@ module Int = struct
       let c = Str.get(&s)(0) in
       let first = if(c == 45) then 1 else 0 in
       if(first == n) then unread(s) else digits(s)(first)(n)(c == 45)(0)
+
+  --- The number of digits of m, which is zero or below, added to k
+  let width(m: int)(k: int): int =
+    if(0 - 10 < m) then k + 1 else width(m / 10)(k + 1)
+
+  --- The digits of m, which is zero or below, are written up to byte i
+  let write(s: Str.t)(i: int)(m: int): Str.t =
+    let q = m / 10 in
+    let s = Str.set(s)(i - 1)(48 + (q * 10 - m)) in
+    if(q == 0) then s else write(s)(i - 1)(q)
+
+  --- The string that parse reads as n: its digits, after a - below zero
+  let to_str(n: int): Str.t =
+    let m = if(n < 0) then n else 0 - n in
+    let k = width(m)(if(n < 0) then 1 else 0) in
+    write(Str.make(k)(45))(k)(m)
 end

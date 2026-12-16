@@ -1645,4 +1645,44 @@ let lookup(p: (module TABLE)): int =
 let main: int = first((module Array: ARRAYS)) + lookup((module IntDict: TABLE))
     |};
 
+  (* Test 69: Int.to_str: each int that is written as it should be sets one
+    bit, and so does each that Int.parse reads back as it was *)
+  run_test ~libs
+    ~name: "Int.to_str: the digits that Int.parse reads"
+    ~expected: 4095
+    {|
+open Stdlib
+
+let is(x: int)(want: string)(bit: int): int =
+  let (c, both) = Str.cmp(Int.to_str(x))(want) in
+  let (a, b) = both in
+  let _ = Str.free(a) in
+  let _ = Str.free(b) in
+  if(c == 0) then bit else 0
+
+let back(x: int)(bit: int): int =
+  let s = Int.to_str(x) in
+  let o = Int.parse(&s) in
+  let _ = Str.free(s) in
+  match o with
+  { Option.none => 0
+  ; Option.some(y) => if(y == x) then bit else 0
+  }
+
+let main: int =
+  let tenth = 922337203685477580 in
+  is(0)("0")(1)
+  + is(7)("7")(2)
+  + is(0 - 7)("-7")(4)
+  + is(10)("10")(8)
+  + is(0 - 100)("-100")(16)
+  + is(1234567890123)("1234567890123")(32)
+  + is(tenth * 10 + 7)("9223372036854775807")(64)
+  + is(0 - tenth * 10 - 8)("-9223372036854775808")(128)
+  + back(0)(256)
+  + back(0 - 1)(512)
+  + back(tenth * 10 + 7)(1024)
+  + back(0 - tenth * 10 - 8)(2048)
+    |};
+
   print_summary ()

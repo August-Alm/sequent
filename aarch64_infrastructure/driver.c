@@ -63,8 +63,13 @@ void seq_abort(int64_t code) {
 }
 
 int main(int argc, char *argv[]) {
-  long heapsize = 1024 * 1024 * 32;
+  // Pages that the program does not write to take no memory
+  long heapsize = 1024L * 1024 * 1024;
   void* heap = calloc(heapsize, sizeof(void));
+  if (heap == NULL) {
+    fprintf(stderr, "out of memory: no heap of %ld bytes\n", heapsize);
+    exit(1);
+  }
   arguments = argc;
   argument = argv;
   struct ret_val_mem val_mem = asm_main0(heap);
