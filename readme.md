@@ -419,7 +419,7 @@ This compiler is based on:
 
 ## Future Work
 
-- [ ] Improved garbage collection
+- [x] Improved garbage collection
 - [x] Strings (bytes, in the library; literals)
 - [x] Array support
 - [x] Output to stdout, and calls of C functions on ints
