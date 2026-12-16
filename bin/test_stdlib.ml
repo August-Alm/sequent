@@ -38,8 +38,8 @@ let half(n: int): option(int) = if(n == 0) then none{int} else some{int}(n / 2)
 let main: int =
   get_or{int}(0)(map{int}{int}(fun x => x + 1)(some{int}(20)))
   + get_or{int}(0)(bind{int}{int}(some{int}(40))(half))
-  + is_some{int}(some{int}(7))
-  + is_some{int}(bind{int}{int}(some{int}(0))(half))
+  + (if(is_some(some(7))) then 1 else 0)
+  + (if(is_some(bind(some(0))(half))) then 1 else 0)
     |};
 
   (* Test 3: Tuple, by qualified names only *)
@@ -99,7 +99,7 @@ let main: int =
 
   (* Test 7 *)
   run_test ~libs
-    ~name: "List: map, fold and zip"
+    ~name: "List: map, foldr and zip"
     ~expected: 42
     {|
 open Stdlib
@@ -112,7 +112,7 @@ let weigh(t: Tuple.tuple(int)(int)): int =
 
 let main: int =
   sum(map{int}{int}(fun x => x * x)(xs))
-  + fold{int}{int}(fun x acc => x + acc)(0)(xs)
+  + foldr{int}{int}(fun x acc => x + acc)(0)(xs)
   + sum(map{Tuple.tuple(int)(int)}{int}(weigh)(zip{int}{int}(xs)(reverse{int}(xs))))
   + 12
     |};
@@ -693,7 +693,7 @@ let main: int =
   let doubled = FloatArray.map(fun(x: float) => x * 2.0)(&b) in
   let s = FloatArray.fold{float}(fun(x: float)(acc: float) => acc * 10.0 + x)(0.0)(&doubled) in
   let xs = FloatArray.to_list(&b) in
-  let t = List.fold{float}{float}(fun(x: float)(acc: float) => x + acc * 2.0)(0.0)(xs) in
+  let t = List.foldr{float}{float}(fun(x: float)(acc: float) => x + acc * 2.0)(0.0)(xs) in
   let _ = FloatArray.free(b) in
   let _ = FloatArray.free(doubled) in
   Float.to_int(s) * 1000 + Float.to_int(t * 10.0)
@@ -718,7 +718,7 @@ let main: int =
   let a = Array.fold{int}{int}(fun(x: int)(acc: int) => acc * 10 + x)(0)(&lengths) in
   let b = Array.fold{list(int)}{int}(fun(xs: list(int))(acc: int) => acc * 10 + List.length{int}(xs))(0)(&longer) in
   let all = Array.to_list{list(int)}(&arr) in
-  let c = List.fold{list(int)}{int}(fun(xs: list(int))(acc: int) => List.sum(xs) + acc * 2)(0)(all) in
+  let c = List.foldr{list(int)}{int}(fun(xs: list(int))(acc: int) => List.sum(xs) + acc * 2)(0)(all) in
   let n = Array.length{int}(&lengths) in
   let _ = Array.free{list(int)}(arr) in
   let _ = Array.free{int}(lengths) in

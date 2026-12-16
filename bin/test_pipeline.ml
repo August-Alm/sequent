@@ -6730,4 +6730,67 @@ let main: int =
   head{int}{Nat.zero}(keep{int}{Nat.zero}{Nat.succ(Nat.zero)}(xs)(ys))
     |};
 
+  (* Test 260: The block of the cell held the boxes of s before. The field
+    of its int and its two fields without argument must not name them any
+    more when the dropped cell is erased: the boxes are still in use. *)
+  run_test
+    ~name: "Unfold into a block that held values still in use"
+    ~expected: 221015321
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data three: type where
+  { mk3: box -> box -> box -> three
+  }
+
+data cell: type where
+  { c: int -> cell
+  }
+
+data outer: type where
+  { o: cell -> outer
+  }
+
+data ilist: type where
+  { inil: ilist
+  ; icons: int -> ilist -> ilist
+  }
+
+let unbox(b: box): int = match b with { mk(n) => n }
+
+let size(h: outer): int = 0
+
+let churn(i: int)(acc: ilist): ilist =
+  if(i == 0) then acc else churn(i - 1)(icons(i + 100)(acc))
+
+let total(xs: ilist)(acc: int): int =
+  match xs with
+  { inil => acc
+  ; icons(x)(rest) => total(rest)(acc + x)
+  }
+
+let build(x: int)(d: dest(outer)): unit =
+  let (dc) = d @ o in
+  let (di) = dc @ c in
+  fill(di)(x)
+
+let get(s: three)(t: three)(x: int): int =
+  match s with
+  { mk3(a1)(b1)(c1) =>
+      match t with
+      { mk3(a)(b)(c) =>
+          let r = update alloc{outer}() with { (d) => build(x)(d) } in
+          let n = size(finalize(r)) in
+          let k = total(churn(20)(inil))(0) in
+          n + unbox(a) + (unbox(b) * 10) + (unbox(c) * 100)
+            + ((unbox(a1) + unbox(b1) + unbox(c1)) * 1000) + (k * 100000)
+      }
+  }
+
+let main: int =
+  get(mk3(mk(4))(mk(5))(mk(6)))(mk3(mk(1))(mk(2))(mk(3)))(5)
+    |};
+
   print_summary ()

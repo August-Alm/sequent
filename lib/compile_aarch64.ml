@@ -94,7 +94,7 @@ let symbol_place (ctx: ctx) (x: var) : place =
 (** The registers that hold something at a context: those of the heap, two
     for each variable, and the float register of each float *)
 let registers_in_use (ctx: ctx) : place list =
-  X Register.heap :: X Register.free ::
+  X Register.heap :: X Register.free :: X Register.closures ::
   List.init (2 * List.length ctx) (fun n -> X (Register.location n)) @
   List.filter_map (fun (x, ct) ->
     if is_float_type ct then Some (D (symbol_float ctx x)) else None) ctx
@@ -173,31 +173,61 @@ let rec erase_fields (accu: Register.t) (this: Register.t) (n: int) : code state
       erase_code @
       rest)
 
-let acquire_block (accu: Register.t) (this: Register.t) : code state =
+let label (n: int) : string = "lab" ^ string_of_int n
+
+(** For the list that has run out, and no closure gave a block back: a
+    block that is to be erased, or memory never used. The memory never
+    used ends at done_lab, the other one at the end of this code. *)
+let from_free (accu: Register.t) (done_lab: string) : code state =
   let* erase_code = erase_fields accu Register.heap Offset.fields_per_block in
-  let* adapt_free = if_zero_then_else Register.free
-    (ADDI (Register.free, Register.heap, Offset.field1 Offset.fields_per_block) :: [])
-    (MOVI (Register.temp, 0L) ::
-     STR (Register.temp, Register.heap, Offset.next_element) ::
-     erase_code) in
-  let* adapt_heap = if_zero_then_else Register.heap
-    (MOVR (Register.heap, Register.free) ::
-     LDR (Register.free, Register.free, Offset.next_element) ::
-     adapt_free)
-    (MOVI (Register.temp, 0L) ::
-     STR (Register.temp, this, Offset.reference_count) :: []) in
+  let* erase_lab = fresh_label in
+  return (
+    MOVR (Register.heap, Register.free) ::
+    LDR (Register.free, Register.free, Offset.next_element) ::
+    CMPI (Register.free, 0) ::
+    BNE (label erase_lab) ::
+    ADDI (Register.free, Register.heap, Offset.field1 Offset.fields_per_block) ::
+    B done_lab ::
+    LAB (label erase_lab) ::
+    MOVI (Register.temp, 0L) ::
+    STR (Register.temp, Register.heap, Offset.next_element) ::
+    erase_code)
+
+(* Laid out for one taken branch on each path: these decide the time.
+  aside: code with its own way in and out, put where the jump of the
+  common path passes over *)
+let acquire_block ?(aside=[]) (accu: Register.t) (this: Register.t)
+    : code state =
+  let* done_lab = fresh_label in
+  let* from_free_code = from_free accu (label done_lab) in
   return (
     MOVR (this, Register.heap) ::
     LDR (Register.heap, Register.heap, Offset.next_element) ::
-    adapt_heap)
+    MOVI (Register.temp, 0L) ::
+    STR (Register.temp, this, Offset.reference_count) ::
+    CMPI (Register.heap, 0) ::
+    BNE (label done_lab) ::
+    (* The list has run out: what closures gave back comes first *)
+    MOVR (Register.heap, Register.closures) ::
+    MOVI (Register.closures, 0L) ::
+    CMPI (Register.heap, 0) ::
+    BNE (label done_lab) ::
+    from_free_code @
+    (if aside = [] then [] else B (label done_lab) :: aside) @
+    LAB (label done_lab) :: [])
 
-(* Lazy GC: children get erased at acquire time when block is recycled. *)
-let release_block (accu: Register.t) (this: Register.t) : code state =
+(* Lazy GC: children get erased at acquire time when block is recycled.
+  A closure's block goes to a list of its own, so that data takes the
+  blocks of data again in the order they were given back: a structure built
+  and read in one order then stays in that order in memory. *)
+let release_block ?(closure=false) (accu: Register.t) (this: Register.t)
+    : code state =
+  let list = if closure then Register.closures else Register.heap in
   let* share_code = share_fields accu this Offset.fields_per_block in
   let* adapt_heap = if_zero_then_else Register.temp
     (* refcount == 0 → just free to heap, don't touch children *)
-    (STR (Register.heap, this, Offset.next_element) ::
-     MOVR (Register.heap, this) :: [])
+    (STR (list, this, Offset.next_element) ::
+     MOVR (list, this) :: [])
     (* refcount > 0 → decrement and share children *)
     (SUBI (Register.temp, Register.temp, 1) ::
      STR (Register.temp, this, Offset.reference_count) ::
@@ -329,8 +359,10 @@ let rec store_rest (vs: ctx) (as_ctx: ctx) : code state =
 
 (** Store environment: creates linked blocks for all values.
     vs: values to store
-    as_ctx: tail context (context after vs) *)
-let store (vs: ctx) (as_ctx: ctx) : code state =
+    as_ctx: tail context (context after vs)
+    closure: the first block is one that a closure gave back, if there is
+    one: see release_block *)
+let store ?(closure=false) (vs: ctx) (as_ctx: ctx) : code state =
   match vs with
   | [] ->
       return (MOVI (fresh_location1 as_ctx, 0L) :: [])
@@ -340,14 +372,42 @@ let store (vs: ctx) (as_ctx: ctx) : code state =
       let rest_ctx = rest @ as_ctx in
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
-      let* acquire = acquire_block accu this in
       let* store_rest_code = store_rest rest as_ctx in
       (* Context for vars is vars @ rest_ctx = vs @ as_ctx *)
       let* stores = store_values vars rest_ctx Register.heap Offset.fields_per_block in
-      return (
-        stores @
-        acquire @
-        store_rest_code)
+      if not closure then
+        let* acquire = acquire_block accu this in
+        return (
+          stores @
+          acquire @
+          store_rest_code)
+      else
+        let* given_back =
+          store_values vars rest_ctx Register.closures Offset.fields_per_block in
+        let* given_lab = fresh_label in
+        let* done_lab = fresh_label in
+        let* from_free_code = from_free accu (label done_lab) in
+        return (
+          CMPI (Register.closures, 0) ::
+          BNE (label given_lab) ::
+          (* No closure gave a block back: one as for data *)
+          stores @
+          MOVR (this, Register.heap) ::
+          LDR (Register.heap, Register.heap, Offset.next_element) ::
+          MOVI (Register.temp, 0L) ::
+          STR (Register.temp, this, Offset.reference_count) ::
+          CMPI (Register.heap, 0) ::
+          BNE (label done_lab) ::
+          from_free_code @
+          B (label done_lab) ::
+          LAB (label given_lab) ::
+          given_back @
+          MOVR (this, Register.closures) ::
+          LDR (Register.closures, this, Offset.next_element) ::
+          MOVI (Register.temp, 0L) ::
+          STR (Register.temp, this, Offset.reference_count) ::
+          LAB (label done_lab) ::
+          store_rest_code)
 
 (** Load remaining values from linked blocks. *)
 let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
@@ -371,8 +431,9 @@ let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
     xs: binders to load (become new prefix of context)
     as_ctx: tail context
     After load, context is xs @ as_ctx (xs at HEAD, as_ctx at TAIL).
-    Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are.  *)
-let load (xs: ctx) (as_ctx: ctx) : code state =
+    Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are.
+    closure: the first block is that of a closure: see release_block *)
+let load ?(closure=false) (xs: ctx) (as_ctx: ctx) : code state =
   match xs with
     [] -> return []
   | _ ->
@@ -382,7 +443,7 @@ let load (xs: ctx) (as_ctx: ctx) : code state =
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* load_rest_code = load_rest rest as_ctx in
-      let* release = release_block accu this in
+      let* release = release_block ~closure accu this in
       return (
         load_rest_code @
         release @
@@ -391,20 +452,20 @@ let load (xs: ctx) (as_ctx: ctx) : code state =
 (* ========================================================================= *)
 (* Destinations                                                              *)
 (* ========================================================================= *)
-(* A destination is (block, slot). Slot 0 is the root of an alloc; its block
-  has data_tag = indirect_tag until it is unfolded, and a fill stores the
-  value in field 0. Slot i + 1 is field i of the block. *)
+(* A destination is the address of the two words that it fills, in its
+  second register. Its first register is 0, unless it is the root of an
+  alloc: then it is the block, which has data_tag = indirect_tag and the
+  words at field 0 until it is unfolded. *)
 
 let indirect_tag = -1
 
-(** Leaves the address of a non-root slot, minus one field, in Register.temp *)
-let slot_base (d_loc1: Register.t) (d_loc2: Register.t) : code =
-  MOVI (Register.temp, Int64.of_int (Offset.address 2)) ::
-  MUL (Register.temp, d_loc2, Register.temp) ::
-  ADD (Register.temp, d_loc1, Register.temp) :: []
-
-let slot_field1 = Offset.field1 0 - Offset.address 2
-let slot_field2 = Offset.field2 0 - Offset.address 2
+(** 0 in the first word of these fields: of what is there, erase and share
+    read that word alone, as a block *)
+let clear_blocks (into: Register.t) (fields: int list) : code =
+  if fields = [] then []
+  else
+    MOVI (Register.temp, 0L) ::
+    List.map (fun k -> STR (Register.temp, into, Offset.field1 k)) fields
 
 (** Leaves the tag of the value in tag_reg and its constructor block in
     block_reg, following the blocks of filled root destinations. *)
@@ -776,7 +837,7 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       ) 0 branches in
       (* store captured_ctx with remaining_ctx as tail:
         context for register lookup is captured_ctx @ remaining_ctx *)
-      let* stores = store captured_ctx remaining_ctx in
+      let* stores = store ~closure:true captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* rest = code_command lmap switch_defs body in
       let* branch_codes =
@@ -888,11 +949,11 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let arg_expected_reg = symbol_location2 param_ctx param in
       (* tail_ctx for load/release = [param] *)
       let tail_ctx = [(param, Prd (Ext ty))] in
-      let* stores = store captured_ctx remaining_ctx in
+      let* stores = store ~closure:true captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
       (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx. *)
-      let* loads = load captured_ctx tail_ctx in
+      let* loads = load ~closure:true captured_ctx tail_ctx in
       let* method_body = code_command lmap switch_defs branch_body in
       (* After stores, block pointer is at fresh_location1 remaining_ctx.
         Set k's two registers: r1 = block, r2 = code address *)
@@ -925,11 +986,11 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let arg_expected_reg = symbol_location2 d_ctx d in
       (* tail_ctx for load/release = [d] *)
       let tail_ctx = [(d, Prd (Dest ty))] in
-      let* stores = store captured_ctx remaining_ctx in
+      let* stores = store ~closure:true captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
       (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx. *)
-      let* loads = load captured_ctx tail_ctx in
+      let* loads = load ~closure:true captured_ctx tail_ctx in
       let* method_body = code_command lmap switch_defs branch_body in
       (* After stores, block pointer is at fresh_location1 remaining_ctx.
         Set k's two registers: r1 = block, r2 = code address *)
@@ -1070,9 +1131,10 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
   (* Alloc: allocate uninitialized value and destination.
     After alloc, context = (d, dest(ty))::(v, ty)::ctx
     - v points to the allocated block (loc1=block, loc2=ALLOC_SENTINEL)
-    - d is the root destination of that block (loc1=block, loc2=0)
+    - d is the root destination of that block (loc1=block, loc2=field 0)
     
-    The block is marked with indirect_tag and its fields are zeroed. *)
+    The block is marked with indirect_tag. A fill or an unfold writes the
+    second words of the fields that are read. *)
   | CAlloc { ctx; v; d; ty; body } ->
       let v_typ = Prd ty in
       let d_typ = Prd (Dest ty) in
@@ -1084,7 +1146,6 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       (* v's registers in new context *)
       let v_loc1 = symbol_location1 new_ctx v in
       let v_loc2 = symbol_location2 new_ctx v in
-      (* d's registers - d = (block, 0) meaning base destination *)
       let d_loc1 = symbol_location1 new_ctx d in
       let d_loc2 = symbol_location2 new_ctx d in
       let* rest = code_command lmap switch_defs body in
@@ -1094,45 +1155,31 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
         return (
           acquire @
           MOVR (d_loc1, this) ::
-          MOVI (d_loc2, 0L) ::
+          ADDI (d_loc2, this, Offset.field1 0) ::
           rest)
       else
         return (
           acquire @
           MOVI (Register.temp, Int64.of_int indirect_tag) ::
           STR (Register.temp, this, Offset.data_tag) ::
-          store_zeroes this Offset.fields_per_block @
+          clear_blocks this (List.init Offset.fields_per_block Fun.id) @
           MOVR (v_loc1, this) ::  (* v points to block *)
           MOVI (v_loc2, Offset.alloc_sentinel) ::  (* sentinel: tag in memory *)
-          MOVR (d_loc1, this) ::  (* d points to same block *)
-          MOVI (d_loc2, 0L) ::    (* root slot *)
+          MOVR (d_loc1, this) ::  (* d is the root *)
+          ADDI (d_loc2, this, Offset.field1 0) ::
           rest)
 
-  (* Fill: store v in the slot of destination d; the root slot is field 0. *)
+  (* Fill: store v in the two words of destination d *)
   | CFill { ctx; d; v; ty; body; _ } ->
-      let d_loc1 = symbol_location1 ctx d in
       let d_loc2 = symbol_location2 ctx d in
-      let is_ext = match ty with Ext _ -> true | _ -> false in
       let* rest = code_command lmap switch_defs body in
-      let* root_lab = fresh_label in
-      let* done_lab = fresh_label in
-      let store_at base offset1 offset2 =
-        match ty with
-          Ext Float -> STRD (symbol_float ctx v, base, offset2) :: []
-        | _ ->
-            (if is_ext then []
-             else STR (symbol_location1 ctx v, base, offset1) :: []) @
-            STR (symbol_location2 ctx v, base, offset2) :: []
-      in
       return (
-        CMPI (d_loc2, 0) ::
-        BEQ ("lab" ^ string_of_int root_lab) ::
-        slot_base d_loc1 d_loc2 @
-        store_at Register.temp slot_field1 slot_field2 @
-        B ("lab" ^ string_of_int done_lab) ::
-        LAB ("lab" ^ string_of_int root_lab) ::
-        store_at d_loc1 (Offset.field1 0) (Offset.field2 0) @
-        LAB ("lab" ^ string_of_int done_lab) ::
+        (match ty with
+          Ext Float -> STRD (symbol_float ctx v, d_loc2, Offset.address 1) :: []
+        | Ext _ -> STR (symbol_location2 ctx v, d_loc2, Offset.address 1) :: []
+        | _ ->
+            STR (symbol_location1 ctx v, d_loc2, 0) ::
+            STR (symbol_location2 ctx v, d_loc2, Offset.address 1) :: []) @
         rest)
 
   (* Take: v is where p was. Its first register is loaded first, since the
@@ -1170,9 +1217,9 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     - xi_vars become destinations for each argument slot
     Also sets tag on the parent value. 
     
-    For nested destinations (slot != 0), this is a sum-typed field like list's tail.
-    We need to allocate a new block for the nested value and store a pointer to it
-    in the parent's slot. *)
+    The root of an alloc has its block already. Any other destination is
+    a field, like the tail of a list: the value gets a new block, and the
+    field the address of that block. *)
   | CUnfold { ctx; xi_vars; d; dec; xtor; tail_ctx; body } ->
       if List.length xi_vars > Offset.fields_per_block then
         failwith ("unfold of a constructor with more than " ^
@@ -1189,77 +1236,47 @@ let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
       let tag = xtor_data.original_index in
       (* Context after unfold: xi_vars @ tail_ctx *)
       let new_ctx = xi_vars @ tail_ctx in
-      (* 
-        For nested destinations (d_loc2 != 0), we need to:
-        1. Allocate a new block for the nested value
-        2. Store pointer to new block in parent's slot d_loc2
-        3. Use the new block for sub-destinations and tag
-        
-        For root destinations (d_loc2 == 0), we use the existing block directly.
-        
-        We use 'this' register to hold the block pointer for subdestinations.
-        In root case: copy d_loc1 into this. In nested case: acquire puts block in this.
-      *)
-      (* Registers for acquire_block *)
+      (* 'this' holds the block of the value: that of the root, or the one
+        that acquire leaves there. A field is the common case, with one
+        taken branch: the code for the root lies aside. *)
       let accu = fresh_location2 ctx in
       let this = fresh_location1 ctx in
-      let* acquire = acquire_block accu this in
-      (* After acquire, 'this' has the new block pointer *)
-      
-      let tag_offset = Offset.data_tag in
-      let* rest = code_command lmap switch_defs body in
-      
-      (* Set up subdestinations using 'this' as the block pointer *)
-      let setup_code = List.mapi (fun i (xi, _ct) ->
-        let xi_loc1 = symbol_location1 new_ctx xi in
-        let xi_loc2 = symbol_location2 new_ctx xi in
-        (* Argument i is field (fields_per_block - 1 - i), as in store_values *)
-        let slot = Offset.fields_per_block - i in
-        [MOVR (xi_loc1, this);
-         MOVI (xi_loc2, Int64.of_int slot)]
-      ) xi_vars |> List.concat in
-      
-      (* Nested case: allocate, link to parent *)
-      let nested_setup =
-        acquire @
-        store_zeroes this Offset.fields_per_block @
-        slot_base d_loc1 d_loc2 @
-        STR (this, Register.temp, slot_field1) ::
-        MOVI (accu, Offset.alloc_sentinel) ::
-        STR (accu, Register.temp, slot_field2) ::
-        []
-      in
-      
-      (* Root case: copy d_loc1 into this *)
-      let root_setup =
-        MOVR (this, d_loc1) ::
-        []
-      in
-      
-      (* Common code after setup: store tag and set up subdests *)
-      let common_code =
-        MOVI (Register.temp, Int64.of_int (Offset.jump_length tag)) ::
-        STR (Register.temp, this, tag_offset) ::
-        setup_code @
-        rest
-      in
-      
-      (* Branch based on whether d_loc2 == 0 (root) or != 0 (nested) *)
       let* lab_root = fresh_label in
       let* lab_common = fresh_label in
+      let* acquire = acquire_block accu this ~aside:(
+        LAB (label lab_root) ::
+        MOVR (this, d_loc1) ::
+        B (label lab_common) :: []) in
+      let* rest = code_command lmap switch_defs body in
+      (* Argument i is field (fields_per_block - 1 - i), as in store_values *)
+      let field i = Offset.fields_per_block - 1 - i in
+      (* A fill writes both words of a field, but only the second one for a
+        value of an external type; no fill writes a field without argument *)
+      let unwritten =
+        List.init (Offset.fields_per_block - List.length xi_vars) Fun.id @
+        List.concat (List.mapi (fun i (_, ct) ->
+          match ct with Prd (Dest (Ext _)) -> [field i] | _ -> []) xi_vars) in
+      (* The addresses are taken before the first registers are set: one of
+        those may be 'this' *)
+      let addresses = List.mapi (fun i (xi, _) ->
+        ADDI (symbol_location2 new_ctx xi, this, Offset.field1 (field i))
+      ) xi_vars in
+      let fields = List.map (fun (xi, _) ->
+        MOVI (symbol_location1 new_ctx xi, 0L)) xi_vars in
       return (
-        CMPI (d_loc2, 0) ::
-        BEQ ("lab" ^ string_of_int lab_root) ::
-        (* Nested case: d_loc2 != 0, falls through here *)
-        nested_setup @
-        [B ("lab" ^ string_of_int lab_common);
-         LAB ("lab" ^ string_of_int lab_root)] @
-        (* Root case: d_loc2 == 0 *)
-        root_setup @
-        [LAB ("lab" ^ string_of_int lab_common)] @
-        (* Common code for both cases *)
-        common_code
-      )
+        CMPI (d_loc1, 0) ::
+        BNE (label lab_root) ::
+        acquire @
+        STR (this, d_loc2, 0) ::
+        MOVI (accu, Offset.alloc_sentinel) ::
+        STR (accu, d_loc2, Offset.address 1) ::
+        LAB (label lab_common) ::
+        MOVI (Register.temp, Int64.of_int (Offset.jump_length tag)) ::
+        STR (Register.temp, this, Offset.data_tag) ::
+        clear_blocks this unwritten @
+        addresses @
+        fields @
+        rest)
 
   (* Return: final result, which the driver takes as an int *)
   | CRet { ctx; v; _ } ->
@@ -1322,7 +1339,7 @@ and code_clauses_sparse (lmap: label_map) (switch_defs: switch_defs_map) (tail_c
 and code_method (lmap: label_map) (switch_defs: switch_defs_map) (captured_ctx: ctx) 
     (branch: checked_branch) : code state =
   let args = branch.args in
-  let* loads = load captured_ctx args in
+  let* loads = load ~closure:true captured_ctx args in
   let* body_code = code_command lmap switch_defs branch.body in
   return (loads @ body_code)
 

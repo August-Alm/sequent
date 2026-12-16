@@ -5,17 +5,12 @@ module Tuple = struct
     }
 
   let first{a}{b}(t: tuple(a)(b)): a =
-    match t with
-    { mk_tuple{_}{_}(x)(y) => x
-    }
+    let (x, _) = t in x
 
   let second{a}{b}(t: tuple(a)(b)): b =
-    match t with
-    { mk_tuple{_}{_}(x)(y) => y
-    }
+    let (_, y) = t in y
 
   let swap{a}{b}(t: tuple(a)(b)): tuple(b)(a) =
-    match t with
-    { mk_tuple{_}{_}(x)(y) => mk_tuple{b}{a}(y)(x)
-    }
+    let (x, y) = t in mk_tuple(y)(x)
+
 end

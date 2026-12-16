@@ -7,60 +7,65 @@ module List = struct
 
   let length{a}(xs: list(a)): int =
     match xs with
-    { nil{_} => 0
-    ; cons{_}(x)(rest) => 1 + length{a}(rest)
+    { nil => 0
+    ; cons(x)(rest) => 1 + length(rest)
     }
 
   let append{a}(xs: list(a))(ys: list(a)): list(a) =
     match xs with
-    { nil{_} => ys
-    ; cons{_}(x)(rest) => cons{a}(x)(append{a}(rest)(ys))
+    { nil => ys
+    ; cons(x)(rest) => cons(x)(append(rest)(ys))
     }
 
   --- The elements of xs in reverse order, before those of acc
   let rev_onto{a}(xs: list(a))(acc: list(a)): list(a) =
     match xs with
-    { nil{_} => acc
-    ; cons{_}(x)(rest) => rev_onto{a}(rest)(cons{a}(x)(acc))
+    { nil => acc
+    ; cons(x)(rest) => rev_onto(rest)(cons(x)(acc))
     }
 
   let reverse{a}(xs: list(a)): list(a) =
-    rev_onto{a}(xs)(nil{a})
+    rev_onto(xs)(nil)
 
   let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
     match xs with
-    { nil{_} => nil{b}
-    ; cons{_}(x)(rest) => cons{b}(f(x))(map{a}{b}(f)(rest))
+    { nil => nil
+    ; cons(x)(rest) => cons(f(x))(map(f)(rest))
     }
 
-  --- f(x1)(f(x2)(... f(xn)(z)))
-  let fold{a}{b}(f: a -> b -> b)(z: b)(xs: list(a)): b =
+  let foldr{a}{b}(f: a -> b -> b)(z: b)(xs: list(a)): b =
     match xs with
-    { nil{_} => z
-    ; cons{_}(x)(rest) => f(x)(fold{a}{b}(f)(z)(rest))
+    { nil => z
+    ; cons(x)(rest) => f(x)(foldr(f)(z)(rest))
+    }
+
+  let foldl{a}{b}(f: a -> b -> b)(z: b)(xs: list(a)): b =
+    match xs with
+    { nil => z
+    ; cons(x)(rest) => foldl(f)(f(x)(z))(rest)
     }
 
   let sum(xs: list(int)): int =
     match xs with
-    { nil{_} => 0
-    ; cons{_}(x)(rest) => x + sum(rest)
+    { nil => 0
+    ; cons(x)(rest) => x + sum(rest)
     }
 
   let head{a}(xs: list(a)): Option.option(a) =
     match xs with
-    { nil{_} => Option.none{a}
-    ; cons{_}(x)(rest) => Option.some{a}(x)
+    { nil => Option.none
+    ; cons(x)(rest) => Option.some(x)
     }
 
   --- As long as the shorter of the two lists
   let zip{a}{b}(xs: list(a))(ys: list(b)): list(Tuple.tuple(a)(b)) =
     match xs with
-    { nil{_} => nil{Tuple.tuple(a)(b)}
-    ; cons{_}(x)(xs') =>
+    { nil => nil
+    ; cons(x)(xs') =>
         match ys with
-        { nil{_} => nil{Tuple.tuple(a)(b)}
-        ; cons{_}(y)(ys') =>
-            cons{Tuple.tuple(a)(b)}(Tuple.mk_tuple{a}{b}(x)(y))(zip{a}{b}(xs')(ys'))
+        { nil => nil
+        ; cons(y)(ys') =>
+            cons(Tuple.mk_tuple(x)(y))(zip(xs')(ys'))
         }
     }
 end

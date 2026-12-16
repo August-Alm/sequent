@@ -17,6 +17,7 @@ module Register: sig
     val temp: t
     val heap: t
     val free: t
+    val closures: t
     val return1: t
     val return2: t
     val to_string: t -> string
@@ -40,21 +41,24 @@ end = struct
       AND the first part of the return value
     - x1 is a deferred-free-list pointer to objects which we have to free
       AND the second part of the return value
+    - x30 is the list of the blocks that closures gave back, 0 if there
+      is none
   *)
   let reserved = 3
   let temp: t = mk 2
   let heap: t = mk 0
   let free: t = mk 1
+  let closures: t = mk 30
   let return1: t = mk 0
   let return2: t = mk 1
 
   (** The register of place n for values, after the reserved ones. X18 is
       none of them: the platform keeps it, and macOS clears it whenever it
-      switches threads. X30 is the last one. *)
+      switches threads. X29 is the last one. *)
   let location n =
     let r = reserved + n in
     let r = if r >= 18 then r + 1 else r in
-    if r > 30 then failwith "more values in use than registers" else mk r
+    if r > 29 then failwith "more values in use than registers" else mk r
 
   (** The float register of the value at place n: D16 and up, which a C
       function may overwrite. D0 to D7 are for its arguments and for
@@ -362,7 +366,10 @@ module Code = struct
     "// initialize free pointer\n" ^
     "MOV " ^ Register.to_string Register.free ^ "," ^ Register.to_string Register.heap ^
     "\n" ^
-    "ADD " ^ Register.to_string Register.free ^ "," ^ Register.to_string Register.free ^ "," ^ string_of_int (Offset.field1 Offset.fields_per_block)
+    "ADD " ^ Register.to_string Register.free ^ "," ^ Register.to_string Register.free ^ "," ^ string_of_int (Offset.field1 Offset.fields_per_block) ^
+    "\n" ^
+    "// no closure has given a block back\n" ^
+    "MOV " ^ Register.to_string Register.closures ^ ",XZR"
 
   let cleanup =
     "// cleanup\n" ^
