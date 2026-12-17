@@ -16,12 +16,13 @@ open Aarch64.Code
 open Aarch64.Substitution
 
 (* ========================================================================= *)
-(* State Monad: fresh labels, and code that lies aside                       *)
+(* State Monad: fresh labels, code that lies aside, the declarations         *)
 (* ========================================================================= *)
 
 type progress =
   { next_label: int
   ; aside: code list   (* The latest first *)
+  ; decs: dec Path.tbl
   }
 
 type 'a state = progress -> 'a * progress
@@ -31,12 +32,18 @@ let bind (m: 'a state) (f: 'a -> 'b state) : 'b state =
   fun s -> let (a, s') = m s in f a s'
 let ( let* ) = bind
 
-let run_state (m: 'a state) (label: int) : 'a =
-  let (a, s) = m { next_label = label; aside = [] } in
+let run_state (m: 'a state) (label: int) (decs: dec Path.tbl) : 'a =
+  let (a, s) = m { next_label = label; aside = []; decs } in
   if s.aside <> [] then failwith "code left aside at the end" else a
 
 let fresh_label : int state =
   fun s -> (s.next_label, { s with next_label = s.next_label + 1 })
+
+(** Whether the Axil check has as linear what the declaration makes, a
+    value (producer) or a closure: then no block of it is ever shared or
+    dropped. always: see Axil.Terms.dec_linear. *)
+let linear ?always (dec: dec) ~(producer: bool) : bool state =
+  fun s -> (dec_linear ?always s.decs dec ~producer, s)
 
 (** Code for a path that is seldom taken, with its own label and its own
     jump back. It is put after the next jump that ends a command: so the
@@ -210,8 +217,10 @@ let from_free (accu: Register.t) (back_lab: string) : code state =
     B back_lab :: [])
 
 (** The next block of the list. The path for a list that has run out lies
-    aside: what closures gave back comes first. *)
-let acquire_block (accu: Register.t) (this: Register.t) : code state =
+    aside: what closures gave back comes first.
+    unread: nobody reads the count of the block, and it is not cleared *)
+let acquire_block ?(unread=false) (accu: Register.t) (this: Register.t)
+    : code state =
   let* refill_lab = fresh_label in
   let* back_lab = fresh_label in
   let* from_free_code = from_free accu (label back_lab) in
@@ -225,8 +234,10 @@ let acquire_block (accu: Register.t) (this: Register.t) : code state =
   return (
     MOVR (this, Register.heap) ::
     LDR (Register.heap, Register.heap, Offset.next_element) ::
-    MOVI (Register.temp, 0L) ::
-    STR (Register.temp, this, Offset.reference_count) ::
+    (if unread then []
+     else
+       MOVI (Register.temp, 0L) ::
+       STR (Register.temp, this, Offset.reference_count) :: []) @
     CMPI (Register.heap, 0) ::
     BEQ (label refill_lab) ::
     LAB (label back_lab) :: [])
@@ -236,10 +247,17 @@ let acquire_block (accu: Register.t) (this: Register.t) : code state =
   blocks of data again in the order they were given back: a structure built
   and read in one order then stays in that order in memory.
   fields: those that can hold a block. The first word of any other field
-  is 0. The path for a shared block lies aside. *)
-let release_block ?(closure=false) (accu: Register.t) (this: Register.t)
-    (fields: int list) : code state =
+  is 0. The path for a shared block lies aside.
+  unique: the block is known not to be shared, and nothing is tested. *)
+let release_block ?(closure=false) ?(unique=false)
+    (accu: Register.t) (this: Register.t) (fields: int list) : code state =
   let list = if closure then Register.closures else Register.heap in
+  (* The block is free, and its children have moved out *)
+  let give_back =
+    STR (list, this, Offset.next_element) ::
+    MOVR (list, this) :: [] in
+  if unique then return give_back
+  else
   let* share_code = share_fields accu this fields in
   let* shared_lab = fresh_label in
   let* back_lab = fresh_label in
@@ -253,9 +271,7 @@ let release_block ?(closure=false) (accu: Register.t) (this: Register.t)
     LDR (Register.temp, this, Offset.reference_count) ::
     CMPI (Register.temp, 0) ::
     BNE (label shared_lab) ::
-    (* Unique: the block is free, and its children have moved out *)
-    STR (list, this, Offset.next_element) ::
-    MOVR (list, this) ::
+    give_back @
     LAB (label back_lab) :: [])
 
 (* ========================================================================= *)
@@ -268,19 +284,23 @@ let release_block ?(closure=false) (accu: Register.t) (this: Register.t)
     MOVE SEMANTICS: No share before storing.
     Ownership MOVES from register to block field.
     If a value needs to survive in both places, linearization must
-    contract it first (create a copy via Substitute). *)
-let store_value (v: var) (ct: chiral_typ) (src_ctx: ctx) (into: Register.t) (k: int) 
-    : code state =
+    contract it first (create a copy via Substitute).
+    unread: see store *)
+let store_value ?(unread=false) (v: var) (ct: chiral_typ) (src_ctx: ctx)
+    (into: Register.t) (k: int) : code state =
+  let no_block =
+    if unread then []
+    else
+      MOVI (Register.temp, 0L) ::
+      STR (Register.temp, into, Offset.field1 k) :: [] in
   if is_float_type ct then
     return (
       STRD (symbol_float src_ctx v, into, Offset.field2 k) ::
-      MOVI (Register.temp, 0L) ::
-      STR (Register.temp, into, Offset.field1 k) :: [])
+      no_block)
   else if is_ext_type ct then
     return (
       STR (symbol_location2 src_ctx v, into, Offset.field2 k) ::
-      MOVI (Register.temp, 0L) ::
-      STR (Register.temp, into, Offset.field1 k) :: [])
+      no_block)
   else
     (* Move semantics: just store, no share *)
     return (
@@ -316,16 +336,17 @@ let rec store_zeroes (into: Register.t) (k: int) : code =
 
 (** Store multiple values into a block.
     vs: values to store (in order)
-    as_ctx: tail context (after vs) *)
-let rec store_values (vs: ctx) (as_ctx: ctx) (into: Register.t) (k: int) 
-    : code state =
+    as_ctx: tail context (after vs)
+    unread: see store *)
+let rec store_values ?(unread=false) (vs: ctx) (as_ctx: ctx)
+    (into: Register.t) (k: int) : code state =
   match vs with
-    [] -> return (store_zeroes into k)
+    [] -> return (if unread then [] else store_zeroes into k)
   | _ when k = 0 -> return []
   | (v, ct) :: rest_vs ->
       let v_ctx = vs @ as_ctx in
-      let* this_store = store_value v ct v_ctx into (k - 1) in
-      let* rest_store = store_values rest_vs as_ctx into (k - 1) in
+      let* this_store = store_value ~unread v ct v_ctx into (k - 1) in
+      let* rest_store = store_values ~unread rest_vs as_ctx into (k - 1) in
       return (this_store @ rest_store)
 
 (** Load multiple binders from a block.
@@ -360,7 +381,7 @@ let drop n lst =
   in aux n lst
 
 (** Store remaining values in linked blocks. *)
-let rec store_rest (vs: ctx) (as_ctx: ctx) : code state =
+let rec store_rest ?(unread=false) (vs: ctx) (as_ctx: ctx) : code state =
   match vs with
   | [] -> return []
   | _ ->
@@ -369,10 +390,12 @@ let rec store_rest (vs: ctx) (as_ctx: ctx) : code state =
       let rest_ctx = rest @ as_ctx in
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
-      let* acquire = acquire_block accu this in
-      let* store_rest_code = store_rest rest as_ctx in
+      let* acquire = acquire_block ~unread accu this in
+      let* store_rest_code = store_rest ~unread rest as_ctx in
       (* Context for vars is vars @ rest_ctx *)
-      let* stores = store_values vars rest_ctx Register.heap (Offset.fields_per_block - 1) in
+      let* stores =
+        store_values ~unread vars rest_ctx Register.heap
+          (Offset.fields_per_block - 1) in
       return (
         store_block (vars @ rest_ctx) Register.heap (Offset.fields_per_block - 1) @
         stores @
@@ -383,8 +406,11 @@ let rec store_rest (vs: ctx) (as_ctx: ctx) : code state =
     vs: values to store
     as_ctx: tail context (context after vs)
     closure: the first block is one that a closure gave back, if there is
-    one: see release_block *)
-let store ?(closure=false) (vs: ctx) (as_ctx: ctx) : code state =
+    one: see release_block
+    unread: the blocks are never shared or dropped, so nobody reads their
+    counts or the words that hold no value: those are not written *)
+let store ?(closure=false) ?(unread=false) (vs: ctx) (as_ctx: ctx)
+    : code state =
   match vs with
   | [] ->
       return (MOVI (fresh_location1 as_ctx, 0L) :: [])
@@ -394,12 +420,13 @@ let store ?(closure=false) (vs: ctx) (as_ctx: ctx) : code state =
       let rest_ctx = rest @ as_ctx in
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
-      let* store_rest_code = store_rest rest as_ctx in
+      let* store_rest_code = store_rest ~unread rest as_ctx in
       if not closure then
         (* Context for vars is vars @ rest_ctx = vs @ as_ctx *)
         let* stores =
-          store_values vars rest_ctx Register.heap Offset.fields_per_block in
-        let* acquire = acquire_block accu this in
+          store_values ~unread vars rest_ctx Register.heap
+            Offset.fields_per_block in
+        let* acquire = acquire_block ~unread accu this in
         return (
           stores @
           acquire @
@@ -408,9 +435,16 @@ let store ?(closure=false) (vs: ctx) (as_ctx: ctx) : code state =
         (* A block that a closure gave back, if there is one; the path for
           one as for data lies aside *)
         let* stores =
-          store_values vars rest_ctx Register.closures Offset.fields_per_block in
+          store_values ~unread vars rest_ctx Register.closures
+            Offset.fields_per_block in
         let* others =
-          store_values vars rest_ctx Register.heap Offset.fields_per_block in
+          store_values ~unread vars rest_ctx Register.heap
+            Offset.fields_per_block in
+        let clear =
+          if unread then []
+          else
+            MOVI (Register.temp, 0L) ::
+            STR (Register.temp, this, Offset.reference_count) :: [] in
         let* other_lab = fresh_label in
         let* back_lab = fresh_label in
         let* from_free_code = from_free accu (label back_lab) in
@@ -419,8 +453,7 @@ let store ?(closure=false) (vs: ctx) (as_ctx: ctx) : code state =
           others @
           MOVR (this, Register.heap) ::
           LDR (Register.heap, Register.heap, Offset.next_element) ::
-          MOVI (Register.temp, 0L) ::
-          STR (Register.temp, this, Offset.reference_count) ::
+          clear @
           CMPI (Register.heap, 0) ::
           BNE (label back_lab) ::
           from_free_code) in
@@ -430,8 +463,7 @@ let store ?(closure=false) (vs: ctx) (as_ctx: ctx) : code state =
           stores @
           MOVR (this, Register.closures) ::
           LDR (Register.closures, this, Offset.next_element) ::
-          MOVI (Register.temp, 0L) ::
-          STR (Register.temp, this, Offset.reference_count) ::
+          clear @
           LAB (label back_lab) ::
           store_rest_code)
 
@@ -443,7 +475,7 @@ let block_fields (vars: ctx) (first: int) : int list =
     if is_ext_type ct then [] else [first - i]) vars)
 
 (** Load remaining values from linked blocks. *)
-let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
+let rec load_rest ?(unique=false) (xs: ctx) (as_ctx: ctx) : code state =
   match xs with
   | [] -> return []
   | _ ->
@@ -452,9 +484,9 @@ let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
       let rest_ctx = rest @ as_ctx in
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
-      let* load_rest_code = load_rest rest as_ctx in
+      let* load_rest_code = load_rest ~unique rest as_ctx in
       (* The last field links the block before *)
-      let* release = release_block accu this
+      let* release = release_block ~unique accu this
         ((Offset.fields_per_block - 1) ::
          block_fields vars (Offset.fields_per_block - 2)) in
       return (
@@ -468,8 +500,10 @@ let rec load_rest (xs: ctx) (as_ctx: ctx) : code state =
     as_ctx: tail context
     After load, context is xs @ as_ctx (xs at HEAD, as_ctx at TAIL).
     Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are.
-    closure: the first block is that of a closure: see release_block *)
-let load ?(closure=false) (xs: ctx) (as_ctx: ctx) : code state =
+    closure: the first block is that of a closure: see release_block
+    unique: no block of the environment is shared *)
+let load ?(closure=false) ?(unique=false) (xs: ctx) (as_ctx: ctx)
+    : code state =
   match xs with
     [] -> return []
   | _ ->
@@ -478,8 +512,8 @@ let load ?(closure=false) (xs: ctx) (as_ctx: ctx) : code state =
       let rest_ctx = rest @ as_ctx in
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
-      let* load_rest_code = load_rest rest as_ctx in
-      let* release = release_block ~closure accu this
+      let* load_rest_code = load_rest ~unique rest as_ctx in
+      let* release = release_block ~closure ~unique accu this
         (block_fields vars (Offset.fields_per_block - 1)) in
       return (
         load_rest_code @
@@ -812,8 +846,11 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
               | _ :: rest -> find_xtor rest
             in find_xtor dec.xtors
           in
+          (* Not for data that is linear by a type argument: a match in
+            code where that argument is a variable tests the count *)
+          let* unread = linear ~always:true dec ~producer:true in
           (* Store args - context is args @ tail_ctx *)
-          let* stores = store args tail_ctx in
+          let* stores = store ~unread args tail_ctx in
           let* rest = code_command lmap switch_defs body in
           (* The block pointer is at fresh_location1 tail_ctx after store completes.
             This is the same as symbol_location1 new_ctx v. *)
@@ -857,8 +894,10 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
           Some x -> x.original_index
         | None -> 0  (* fallback - shouldn't happen *)
       in
+      let* unique = linear dec ~producer:true in
       let* clauses =
-        code_clauses_sparse lmap switch_defs tail_ctx branches get_original_index
+        code_clauses_sparse lmap switch_defs unique tail_ctx branches
+          get_original_index
       in
       let* load = load_tag block_reg tag_reg in
       return (load @ dispatch tag_reg base_lab clauses)
@@ -892,13 +931,18 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let max_idx = List.fold_left (fun acc branch ->
         max acc (get_original_index branch.xtor)
       ) 0 branches in
+      (* A continuation (a consumer of data), a linear function or object.
+        Its methods are the only code that enters it. *)
+      let* unique = linear dec ~producer:false in
       (* store captured_ctx with remaining_ctx as tail:
         context for register lookup is captured_ctx @ remaining_ctx *)
-      let* stores = store ~closure:true captured_ctx remaining_ctx in
+      let* stores =
+        store ~closure:true ~unread:unique captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* rest = code_command lmap switch_defs body in
       let* branch_codes =
-        code_methods_sparse lmap switch_defs captured_ctx branches base_lab get_original_index
+        code_methods_sparse lmap switch_defs unique captured_ctx branches
+          base_lab get_original_index
       in
       return (
         stores @
@@ -1006,11 +1050,13 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let arg_expected_reg = symbol_location2 param_ctx param in
       (* tail_ctx for load/release = [param] *)
       let tail_ctx = [(param, Prd (Ext ty))] in
-      let* stores = store ~closure:true captured_ctx remaining_ctx in
+      let* stores =
+        store ~closure:true ~unread:true captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
-      (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx. *)
-      let* loads = load ~closure:true captured_ctx tail_ctx in
+      (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx.
+        A continuation: linear in the Axil check, so its blocks are not shared. *)
+      let* loads = load ~closure:true ~unique:true captured_ctx tail_ctx in
       let* method_body = code_command lmap switch_defs branch_body in
       (* After stores, block pointer is at fresh_location1 remaining_ctx.
         Set k's two registers: r1 = block, r2 = code address *)
@@ -1043,11 +1089,13 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let arg_expected_reg = symbol_location2 d_ctx d in
       (* tail_ctx for load/release = [d] *)
       let tail_ctx = [(d, Prd (Dest ty))] in
-      let* stores = store ~closure:true captured_ctx remaining_ctx in
+      let* stores =
+        store ~closure:true ~unread:true captured_ctx remaining_ctx in
       let* base_lab = fresh_label in
       let* cont = code_command lmap switch_defs cont_body in
-      (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx. *)
-      let* loads = load ~closure:true captured_ctx tail_ctx in
+      (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx.
+        A continuation: linear in the Axil check, so its blocks are not shared. *)
+      let* loads = load ~closure:true ~unique:true captured_ctx tail_ctx in
       let* method_body = code_command lmap switch_defs branch_body in
       (* After stores, block pointer is at fresh_location1 remaining_ctx.
         Set k's two registers: r1 = block, r2 = code address *)
@@ -1349,23 +1397,26 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
 (** Compile a clause (branch of switch).
     tail_ctx: context after consuming scrutinee
     branch.args: binders introduced by this branch
-    branch.branch_ctx = branch.args @ tail_ctx *)
-and code_clause (lmap: label_map) (switch_defs: switch_defs_map) (tail_ctx: ctx) 
-    (branch: checked_branch) : code state =
+    branch.branch_ctx = branch.args @ tail_ctx
+    unique: what is matched is linear, so its blocks are not shared *)
+and code_clause (lmap: label_map) (switch_defs: switch_defs_map)
+    (unique: bool) (tail_ctx: ctx) (branch: checked_branch) : code state =
   (* Load args into HEAD positions, tail_ctx stays at TAIL *)
-  let* loads = load branch.args tail_ctx in
+  let* loads = load ~unique branch.args tail_ctx in
   let* body_code = code_command lmap switch_defs branch.body in
   return (loads @ body_code)
 
-and code_clauses (lmap: label_map) (switch_defs: switch_defs_map) (tail_ctx: ctx) 
+and code_clauses (lmap: label_map) (switch_defs: switch_defs_map)
+    (unique: bool) (tail_ctx: ctx)
     (branches: checked_branch list) (base_lab: int) (branch_idx: int) 
     : code list state =
   match branches with
     [] -> return []
   | branch :: rest ->
-      let* clause = code_clause lmap switch_defs tail_ctx branch in
+      let* clause = code_clause lmap switch_defs unique tail_ctx branch in
       let* rest_clauses =
-        code_clauses lmap switch_defs tail_ctx rest base_lab (branch_idx + 1) in
+        code_clauses lmap switch_defs unique tail_ctx rest base_lab
+          (branch_idx + 1) in
       let labeled = 
         LAB ("lab" ^ string_of_int base_lab ^ "b" ^ string_of_int branch_idx) :: 
         clause in
@@ -1373,16 +1424,18 @@ and code_clauses (lmap: label_map) (switch_defs: switch_defs_map) (tail_ctx: ctx
 
 (** The clauses of a match, each with the original_index of its constructor
     and the number of its arguments: see dispatch *)
-and code_clauses_sparse (lmap: label_map) (switch_defs: switch_defs_map) (tail_ctx: ctx) 
+and code_clauses_sparse (lmap: label_map) (switch_defs: switch_defs_map)
+    (unique: bool) (tail_ctx: ctx) 
     (branches: checked_branch list)
     (get_original_index: Path.t -> int)
     : (int * int * code) list state =
   match branches with
     [] -> return []
   | branch :: rest ->
-      let* clause = code_clause lmap switch_defs tail_ctx branch in
+      let* clause = code_clause lmap switch_defs unique tail_ctx branch in
       let* rest_clauses =
-        code_clauses_sparse lmap switch_defs tail_ctx rest get_original_index in
+        code_clauses_sparse lmap switch_defs unique tail_ctx rest
+          get_original_index in
       return (
         (get_original_index branch.xtor, List.length branch.args, clause) ::
         rest_clauses)
@@ -1390,23 +1443,28 @@ and code_clauses_sparse (lmap: label_map) (switch_defs: switch_defs_map) (tail_c
 (** Compile a method (branch of new/codata).
     captured_ctx: the context captured when creating the codata
     branch.args: arguments passed to this method
-    branch.branch_ctx = captured_ctx @ args *)
-and code_method (lmap: label_map) (switch_defs: switch_defs_map) (captured_ctx: ctx) 
+    branch.branch_ctx = captured_ctx @ args
+    unique: the closure is linear, so its blocks are not shared *)
+and code_method (lmap: label_map) (switch_defs: switch_defs_map)
+    (unique: bool) (captured_ctx: ctx) 
     (branch: checked_branch) : code state =
   let args = branch.args in
-  let* loads = load ~closure:true captured_ctx args in
+  let* loads = load ~closure:true ~unique captured_ctx args in
   let* body_code = code_command lmap switch_defs branch.body in
   return (loads @ body_code)
 
-and code_methods (lmap: label_map) (switch_defs: switch_defs_map) (captured_ctx: ctx)
+and code_methods (lmap: label_map) (switch_defs: switch_defs_map)
+    (unique: bool) (captured_ctx: ctx)
     (branches: checked_branch list) (base_lab: int) (branch_idx: int) 
     : code list state =
   match branches with
     [] -> return []
   | branch :: rest ->
-      let* method_code = code_method lmap switch_defs captured_ctx branch in
+      let* method_code =
+        code_method lmap switch_defs unique captured_ctx branch in
       let* rest_methods =
-        code_methods lmap switch_defs captured_ctx rest base_lab (branch_idx + 1) in
+        code_methods lmap switch_defs unique captured_ctx rest base_lab
+          (branch_idx + 1) in
       let labeled =
         LAB ("lab" ^ string_of_int base_lab ^ "b" ^ string_of_int branch_idx) ::
         method_code in
@@ -1415,17 +1473,20 @@ and code_methods (lmap: label_map) (switch_defs: switch_defs_map) (captured_ctx:
 (** Compile methods with sparse indexing based on original_index.
     Used for CNew when xtors may be filtered due to GADT instantiation.
     Each method is labeled with its xtor's original_index, not sequential index. *)
-and code_methods_sparse (lmap: label_map) (switch_defs: switch_defs_map) (captured_ctx: ctx) 
+and code_methods_sparse (lmap: label_map) (switch_defs: switch_defs_map)
+    (unique: bool) (captured_ctx: ctx) 
     (branches: checked_branch list) (base_lab: int)
     (get_original_index: Path.t -> int)
     : code list state =
   match branches with
     [] -> return []
   | branch :: rest ->
-      let* method_code = code_method lmap switch_defs captured_ctx branch in
+      let* method_code =
+        code_method lmap switch_defs unique captured_ctx branch in
       let original_idx = get_original_index branch.xtor in
       let* rest_methods =
-        code_methods_sparse lmap switch_defs captured_ctx rest base_lab get_original_index in
+        code_methods_sparse lmap switch_defs unique captured_ctx rest
+          base_lab get_original_index in
       let labeled = 
         LAB ("lab" ^ string_of_int base_lab ^ "b" ^ string_of_int original_idx) :: 
         method_code in
@@ -1452,12 +1513,13 @@ let compile_def (lmap: label_map) (switch_defs: switch_defs_map)
         | None -> 0
       in
       (* The clauses, with a direct-entry label after the load of each *)
+      let* unique = linear dec ~producer:true in
       let* clauses = 
         let rec compile_branches = function
             [] -> return []
           | branch :: rest ->
               let original_idx = get_original_index branch.xtor in
-              let* loads = load branch.args tail_ctx in
+              let* loads = load ~unique branch.args tail_ctx in
               let* body_code = code_command lmap switch_defs branch.body in
               let* rest_branches = compile_branches rest in
               let clause =
@@ -1496,11 +1558,12 @@ let assemble (start_label: int) (sections: code list) : code =
   aux start_label sections
 
 (** Main compilation entry point for checked definitions *)
-let compile_checked (defs: checked_definition Path.tbl) : code * int =
+let compile_checked (decs: dec Path.tbl) (defs: checked_definition Path.tbl)
+    : code * int =
   let lmap = make_label_map defs in
   let switch_defs = make_switch_defs_map defs in
   let num_defs = List.length (Path.to_list defs) in
-  let sections = run_state (translate lmap switch_defs defs) num_defs in
+  let sections = run_state (translate lmap switch_defs defs) num_defs decs in
   let main_args = match Path.to_list defs with
       [] -> 0
     | (_, def) :: _ -> List.length def.params
@@ -1508,18 +1571,20 @@ let compile_checked (defs: checked_definition Path.tbl) : code * int =
   (assemble 0 sections, main_args)
 
 (** Main entry point: takes unchecked definitions, checks them, and compiles.
-    This is the interface used by the pipeline. *)
-let compile (main: Axil.Terms.definition) (defs: Axil.Terms.definition Path.tbl) 
-    : code * int =
+    This is the interface used by the pipeline. The declarations are those
+    that the Axil check had: the code relies on its usages. *)
+let compile (decs: dec Path.tbl) (main: Axil.Terms.definition)
+    (defs: Axil.Terms.definition Path.tbl) : code * int =
   if List.exists (fun (_, ct) -> is_float_type ct) main.term_params then
     failwith "main takes a float: its parameters are ints";
   let all_defs = Path.add main.path main defs in
   let checked_defs = check_definitions all_defs in
-  compile_checked checked_defs
+  compile_checked decs checked_defs
 
 (** Compile to assembly string *)
-let compile_to_string (name: string) (main: Axil.Terms.definition) 
-    (defs: Axil.Terms.definition Path.tbl) : string =
-  let (code, arg_num) = compile main defs in
+let compile_to_string (name: string) (decs: dec Path.tbl)
+    (main: Axil.Terms.definition) (defs: Axil.Terms.definition Path.tbl)
+    : string =
+  let (code, arg_num) = compile decs main defs in
   let prog = Code.emit_all code in
   Code.into_aarch64_routine name prog arg_num

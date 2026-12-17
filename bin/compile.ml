@@ -47,9 +47,9 @@ let compile_sources (files: string list) (output_name: string)
     : string Pipe.checked =
   let* program = Pipe.LangStage.files_to_melcore ~read files in
   let* checked = Pipe.MelcoreStage.type_check program in
-  let* (axil_main, axil_defs) = Pipe.lower checked in
+  let* (axil_decs, axil_main, axil_defs) = Pipe.lower checked in
   Pipe.EmitStage.compile_to_string Pipe.EmitStage.AARCH64 output_name
-    axil_main axil_defs
+    axil_decs axil_main axil_defs
 
 let write_file (path: string) (content: string) : unit =
   let oc = open_out path in

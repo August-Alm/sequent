@@ -366,27 +366,31 @@ module EmitStage = struct
 
   open Common.Identifiers
   module ATm = Axil.Terms
+  module ATypes = Axil.Types.AxilTypes
   module ACode = Aarch64.Code
   module AMachine = Aarch64.Semantics
   
   type architecture = AARCH64
 
-  (** Compile Axil to assembly code list *)
-  let compile (target: architecture) (main: ATm.definition) (defs: ATm.definition Path.tbl)
+  (** Compile Axil to assembly code list. The declarations are those of
+      the Axil check. *)
+  let compile (target: architecture) (decs: ATypes.dec Path.tbl)
+      (main: ATm.definition) (defs: ATm.definition Path.tbl)
       : (ACode.code * int) checked =
     match target with
       AARCH64 ->
-        stage "Emit" (fun () -> Compile_aarch64.compile main defs)
+        stage "Emit" (fun () -> Compile_aarch64.compile decs main defs)
 
   (** Compile Axil to assembly string *)
   let compile_to_string
       (target: architecture) 
-      (name: string) (main: ATm.definition) (defs: ATm.definition Path.tbl)
+      (name: string) (decs: ATypes.dec Path.tbl)
+      (main: ATm.definition) (defs: ATm.definition Path.tbl)
       : string checked =
     match target with
       AARCH64 ->
         stage "Emit" (fun () ->
-          Compile_aarch64.compile_to_string name main defs)
+          Compile_aarch64.compile_to_string name decs main defs)
 
   (** Evaluate compiled assembly using abstract machine semantics: the
       result, what the program wrote to the outputs, and its files. It is
@@ -406,10 +410,12 @@ module EmitStage = struct
 end
 
 (* A checked program through the stages after Melcore, up to the last
-  check: main and the definitions that the assembly is made from *)
+  check: the declarations, main and the definitions that the assembly is
+  made from *)
 let lower ((decs, typed_defs):
       Melcore.Types.MelcoreTypes.dec list * Melcore.Terms.typed_definitions)
-    : (Axil.Terms.definition
+    : (Axil.Types.AxilTypes.dec Common.Identifiers.Path.tbl
+       * Axil.Terms.definition
        * Axil.Terms.definition Common.Identifiers.Path.tbl) checked =
   let origins = Origins.of_definitions typed_defs in
   let typed_defs = MelcoreStage.prune typed_defs in
@@ -428,7 +434,7 @@ let lower ((decs, typed_defs):
   let* (axil_decs, axil_main, axil_defs) =
     AxilStage.linearize ~origins focused_decs reduced_main reduced_defs in
   let* _ = AxilStage.type_check ~origins axil_decs axil_main axil_defs in
-  Ok (axil_main, axil_defs)
+  Ok (axil_decs, axil_main, axil_defs)
 
 (* What is wrong with a program, without compiling it *)
 module Check = struct

@@ -196,7 +196,8 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
 
     (* Stage 11: Compile to Aarch64 *)
     let* (asm_code, _arg_count) =
-      Pipe.EmitStage.compile Pipe.EmitStage.AARCH64 axil_main axil_defs in
+      Pipe.EmitStage.compile Pipe.EmitStage.AARCH64 axil_decs axil_main
+        axil_defs in
     print_endline "11. Compile to Aarch64: OK";
     let* () = match undefined_labels asm_code with
         [] -> Ok ()
@@ -366,6 +367,139 @@ let run_fault_test ~name =
   | Error reports, _ ->
       Printf.printf "FAIL ✗:\n%s\n" (Diagnostic.render_all reports)
   | Ok (), _ -> Printf.printf "FAIL ✗ (no report)\n");
+  print_newline ()
+
+(** The Axil check has continuations linear: a substitute neither copies
+    nor drops one, and only a continuation holds one; what holds a linear
+    value is linear. The code generator never tests the count of what is
+    linear, and takes the same judgement for a declaration. No source
+    gives such terms, so they are written in Axil here. *)
+let run_continuation_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open Axil.Types.AxilBase in
+  let open Axil.Types.AxilTypes in
+  let int = Ext Common.External.Int in
+  let k = Ident.mk "k" and x = Ident.mk "x" and f = Ident.mk "f" in
+  let r = Ident.mk "r" in
+  let k1 = Ident.mk "k1" and k2 = Ident.mk "k2" in
+  let dec name data_sort usage xtors: dec =
+    { name; data_sort; usage; param_kinds = []; type_args = []; xtors } in
+  (* A type of data with one constructor, of one field *)
+  let data name usage (field: chiral_typ): dec * xtor =
+    let path = Path.of_string name in
+    let xtor: xtor =
+      { name = Path.of_string (name ^ "_mk"); quantified = []
+      ; existentials = []; argument_types = [field]; main = Sgn (path, [])
+      ; original_index = 0 } in
+    (dec path Common.Types.Data usage [xtor], xtor) in
+  let unr = Common.Uses.Unr and lin = Common.Uses.Lin in
+  let obj = dec (Path.of_string "obj") Common.Types.Codata unr [] in
+  let lin_obj = dec (Path.of_string "lin_obj") Common.Types.Codata lin [] in
+  let res = dec (Path.of_string "res") Common.Types.Data lin [] in
+  let res_typ = Prd (Sgn (res.name, [])) in
+  let (box, hold) = data "box" unr (Cns int) in
+  let (lin_box, lin_hold) = data "lin_box" lin (Cns int) in
+  let (wrap, wrap_mk) = data "wrap" unr res_typ in
+  let (lin_wrap, lin_wrap_mk) = data "lin_wrap" lin res_typ in
+  let decs = Path.of_list (List.map (fun (d: dec) -> (d.name, d))
+    [obj; lin_obj; res; box; lin_box; wrap; lin_wrap]) in
+  (* The definition has the binding and then an int *)
+  let check (held: Ident.t * chiral_typ) (body: ATerms.command) =
+    let def: ATerms.definition =
+      { path = Path.of_string "d"; term_params = [held; (x, Prd int)]; body } in
+    let defs = Path.of_list [(def.path, def)] in
+    ATerms.check_def (ATerms.make_tc_context decs defs) def in
+  let cont = (k, Cns int) and value = (r, res_typ) in
+  let closure (v, _) dec branches: ATerms.command =
+    ATerms.New { v = f; dec; captured_ctx = [v]; remaining_ctx = [x]; branches
+               ; body = ATerms.End } in
+  let built (v, _) dec (xtor: xtor): ATerms.command =
+    ATerms.Let { v = f; dec; xtor = xtor.name; captured_ctx = [v]
+               ; remaining_ctx = [x]; body = ATerms.End } in
+  let accepted = function Ok _ -> true | Error _ -> false in
+  let used (uses: Common.Uses.use) = function
+      Error (ATerms.UsageViolation { var; declared = Common.Uses.Lin; uses = u }) ->
+        Ident.equal var k && u = uses
+    | _ -> false in
+  let continuation_held = function
+      Error (ATerms.ContinuationHeld { var; by }) ->
+        Ident.equal var k && Ident.equal by f
+    | _ -> false in
+  let linear_held = function
+      Error (ATerms.LinearHeld { var; by }) ->
+        Ident.equal var r && Ident.equal by f
+    | _ -> false in
+  let cases =
+    [ "a continuation copied",
+      check cont (ATerms.Substitute ([(k1, k); (k2, k); (x, x)], ATerms.End)),
+      used unr
+    ; "a continuation dropped",
+      check cont (ATerms.Substitute ([(x, x)], ATerms.End)), used Common.Uses.Era
+    ; "a continuation passed on once",
+      check cont (ATerms.Substitute ([(x, x); (k, k)], ATerms.End)), accepted
+    ; "a continuation held by an object",
+      check cont (closure cont obj []), continuation_held
+    ; "a continuation held by a linear object",
+      check cont (closure cont lin_obj []), continuation_held
+    ; "a continuation held by a value",
+      check cont (built cont box hold), continuation_held
+    ; "a continuation held by a linear value",
+      check cont (built cont lin_box lin_hold), continuation_held
+    ; "a continuation held by a continuation",
+      check cont (closure cont box [(hold.name, [], [k1], ATerms.End)]),
+      accepted
+    ; "a linear value held by an object",
+      check value (closure value obj []), linear_held
+    ; "a linear value held by a linear object",
+      check value (closure value lin_obj []), accepted
+    ; "a linear value held by a value",
+      check value (built value wrap wrap_mk), linear_held
+    ; "a linear value held by a linear value",
+      check value (built value lin_wrap lin_wrap_mk), accepted
+    ; "a linear value held by a continuation",
+      check value (closure value box [(hold.name, [], [k1], ATerms.End)]),
+      accepted
+    ] in
+  List.iter (fun (what, result, _) ->
+    Printf.printf "%s: %s\n" what
+      (match result with
+        Ok _ -> "accepted"
+      | Error e -> APrint.check_error_to_string e)) cases;
+  (* What the code generator takes as never shared, and as that whatever
+    the type arguments are *)
+  let pair_of (arg: dec): dec =
+    { (dec (Path.of_string "pair") Common.Types.Data unr []) with
+      type_args = [Sgn (arg.name, [])] } in
+  let judged (d: dec) ~producer =
+    (ATerms.dec_linear decs d ~producer,
+     ATerms.dec_linear ~always:true decs d ~producer) in
+  let judgements =
+    [ "a continuation", judged box ~producer:false, (true, true)
+    ; "a call that waits", judged obj ~producer:true, (true, true)
+    ; "an object", judged obj ~producer:false, (false, false)
+    ; "a linear object", judged lin_obj ~producer:false, (true, true)
+    ; "a value", judged box ~producer:true, (false, false)
+    ; "a linear value", judged lin_box ~producer:true, (true, true)
+    ; "a pair of a linear value", judged (pair_of res) ~producer:true,
+      (true, false)
+    ; "a pair of a value", judged (pair_of box) ~producer:true, (false, false)
+    ] in
+  List.iter (fun (what, (linear, always), _) ->
+    Printf.printf "%s: %s\n" what
+      (if always then "linear" else if linear then "linear by its arguments"
+       else "may be shared")) judgements;
+  let wrong =
+    List.filter_map (fun (what, result, expected) ->
+      if expected result then None else Some what) cases @
+    List.filter_map (fun (what, got, expected) ->
+      if got = expected then None else Some what) judgements in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
 (** What the checks without compiling report: [front] are the codes that

@@ -238,6 +238,8 @@ type check_error =
   | ExpectedSignature of typ
   | LinearOrderViolation of { expected: var; got: var }
   | UsageViolation of { var: var; declared: use; uses: use }
+  | LinearHeld of { var: var; by: var }
+  | ContinuationHeld of { var: var; by: var }
   | ContextNotEmpty of (var * chiral_typ) list
 
 type 'a check_result = ('a, check_error) result
@@ -379,18 +381,53 @@ let expect_empty (ctx: context) : unit check_result =
     [] -> Ok ()
   | remaining -> Error (ContextNotEmpty remaining)
 
-(** Usage of a binding. A producer of data and a consumer of codata are
-    values; the other two are continuations, which are unrestricted. *)
-let binding_use (ctx: context) (ct: chiral_typ) : use =
-  let ty = strip_chirality ct in
-  let codata = match ty with
+(** A producer of data and a consumer of codata are values. The other two
+    are continuations: what a value is returned to, and a call that waits. *)
+let is_continuation (ctx: context) (ct: chiral_typ) : bool =
+  let codata = match strip_chirality ct with
       Sgn (name, _) ->
         (match Path.find_opt name ctx.types.decs with
           Some dec -> dec.data_sort = Common.Types.Codata | None -> false)
     | _ -> false
   in
-  if is_producer ct <> codata then typ_usage ctx.types.decs (fun _ -> Unr) ty
-  else Unr
+  is_producer ct = codata
+
+(** Usage of a binding. A value has the usage of its type, a continuation
+    is linear. The code generator relies on it: a block of what is linear
+    here is never shared. *)
+let binding_use (ctx: context) (ct: chiral_typ) : use =
+  if is_continuation ctx ct then Lin
+  else typ_usage ctx.types.decs (fun _ -> Unr) (strip_chirality ct)
+
+(** The same for what a declaration at hand makes: a value that is built
+    or matched (producer), or a closure (consumer).
+    always: whatever the type arguments are, so that every command on the
+    type agrees, also one in code where an argument is a variable *)
+let dec_linear ?(always=false) (decs: dec Path.tbl) (dec: dec)
+    ~(producer: bool) : bool =
+  let data = dec.data_sort = Common.Types.Data in
+  producer <> data
+  || dec.usage = Lin
+  || (not always && data
+      && List.exists (fun a -> typ_usage decs (fun _ -> Unr) a = Lin)
+           dec.type_args)
+
+(** Only a continuation holds a continuation: so whether one is shared
+    never hangs on what a type variable stands for. What holds a linear
+    value is linear: a copy of the holder would be a second way to it. *)
+let check_held (ctx: context) (by: var) (by_typ: chiral_typ)
+    (held: (var * chiral_typ) list) : unit check_result =
+  let first p = List.find_opt (fun (_, ct) -> p ct) held in
+  if is_continuation ctx by_typ then Ok ()
+  else
+    match first (is_continuation ctx) with
+      Some (var, _) -> Error (ContinuationHeld { var; by })
+    | None ->
+        if binding_use ctx by_typ = Lin then Ok ()
+        else
+          match first (fun ct -> binding_use ctx ct = Lin) with
+            Some (var, _) -> Error (LinearHeld { var; by })
+          | None -> Ok ()
 
 (** Check that a chiral type is Prd and extract the type *)
 let expect_prd (ct: chiral_typ) : (typ, check_error) result =
@@ -646,6 +683,8 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
             (* Verify types match xtor args *)
             let* subs' = check_bindings_against_types prefix_bindings inst_args subs in
             let v_typ = prd inst_main in
+            let* () = check_held ctx v (prd (apply_subst subs' inst_main))
+              prefix_bindings in
             (* Check body with v prepended to remaining_ctx *)
             let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
             check_command (prepend remaining_typed_ctx v v_typ) subs' body)
@@ -687,11 +726,13 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
   | New { v; dec; captured_ctx; remaining_ctx; branches; body } ->
       (* Build typed captured context from var list *)
       let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
+      let v_typ = cns (Sgn (dec.name, dec.type_args)) in
+      let* () = check_held ctx v v_typ
+        (Ident.to_list captured_typed_ctx.term_vars) in
       (* Check methods with captured context at head, args at tail *)
       let* _ =
         check_methods captured_typed_ctx dec branches check_command subs
       in
-      let v_typ = cns (Sgn (dec.name, dec.type_args)) in
       (* Check body with v prepended to remaining_ctx only (not full ctx!) *)
       let remaining_typed_ctx = filter_ctx_by_vars ctx remaining_ctx in
       check_command (prepend remaining_typed_ctx v v_typ) subs body

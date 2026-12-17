@@ -18,6 +18,11 @@
   A test that reads nothing but a literal is decided here:
 
     let x = 3; if x < 5 { s1 } else { s2 }    ==>  let x = 3; s1
+
+  A constructed value that nothing reads is not made. Inlining leaves such
+  values behind, like the unit of a fill:
+
+    let v = xtor(args); s                     ==>  s
 *)
 
 open Common.Identifiers
@@ -81,6 +86,7 @@ let rec fuse (cmd: command) : command =
       when Ident.equal v x ->
       let taken = if eval_test (fun _ -> n) test then s1 else s2 in
       if unused v [taken] then taken else Lit (n, v, taken)
+  | Let (v, _, _, _, body) when unused v [body] -> body
   | cmd -> cmd
 
 let fuse_def (def: definition) : definition =

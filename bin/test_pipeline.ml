@@ -6721,7 +6721,7 @@ let keep{a}{m: Nat.nat}{n: Nat.nat}(xs: vec(a)(m))(ys: vec(a)(n)): vec(a)(S.pick
 
 let head{a}{n: Nat.nat}(v: vec(a)(Nat.succ(n))): a =
   match v with
-  { cons{_}{_}(x)(rest) => x
+  { cons(x)(rest) => x
   }
 
 let main: int =
@@ -6777,16 +6777,13 @@ let build(x: int)(d: dest(outer)): unit =
   fill(di)(x)
 
 let get(s: three)(t: three)(x: int): int =
-  match s with
-  { mk3(a1)(b1)(c1) =>
-      match t with
-      { mk3(a)(b)(c) =>
-          let r = update alloc{outer}() with { (d) => build(x)(d) } in
-          let n = size(finalize(r)) in
-          let k = total(churn(20)(inil))(0) in
-          n + unbox(a) + (unbox(b) * 10) + (unbox(c) * 100)
-            + ((unbox(a1) + unbox(b1) + unbox(c1)) * 1000) + (k * 100000)
-      }
+  let mk3(a1)(b1)(c1) = s in
+  let mk3(a)(b)(c) = t in
+  let r = update alloc{outer}() with { (d) => build(x)(d) } in
+  let n = size(finalize(r)) in
+  let k = total(churn(20)(inil))(0) in
+  n + unbox(a) + (unbox(b) * 10) + (unbox(c) * 100)
+    + ((unbox(a1) + unbox(b1) + unbox(c1)) * 1000) + (k * 100000)
   }
 
 let main: int =
@@ -6827,7 +6824,8 @@ let main: int =
   let d = num(4)(3996) in
   iterate(2)(fun(x: int) =>
     let s = a + b + c in
-    total(churn(5)(inil))(0) - 515 + x + s + d)(1)
+    total(churn(5)(inil)
+  )(0) - 515 + x + s + d)(1)
     |};
 
   (* Test 262: The values are read from lists, so the matches stay. With
@@ -6891,6 +6889,135 @@ let main: int =
   areas(more_shapes(dot)(more_shapes(circle(2))(more_shapes(rect(3)(4))(no_shape))))(0)
   + numbers(more_days(sat)(more_days(wed)(more_days(mon)(more_days(fri)(
       more_days(tue)(more_days(thu)(no_day)))))))(0) * 1000
+    |};
+
+  (* Test 263: Nothing reads the unit of the first fill, nor the pair: they
+    are not made. What the pair would hold is read afterwards, and b is
+    shared where the unit was. *)
+  run_test
+    ~name: "Values that nothing reads: the unit of a fill, and a pair"
+    ~expected: 105056
+    {|
+data box: type where
+  { mk: int -> box
+  }
+
+data two: type where
+  { mk2: int -> int -> two
+  }
+
+data pair: type where
+  { both: box -> box -> pair
+  }
+
+let unbox(b: box): int = match b with { mk(n) => n }
+
+let work(k: int)(b: box)(d: dest(two)): unit =
+  if(k == 0) then
+    let (d1, d2) = d @ mk2 in
+    let _ = fill(d1)(1) in
+    let x = unbox(b) in
+    let c = mk(x + 100) in
+    let _ = both(b)(c) in
+    fill(d2)(x + unbox(b) * 10 + unbox(c) * 1000)
+  else
+    work(k - 1)(b)(d)
+
+let main: int =
+  let r = update alloc{two}() with { (d) => work(1)(mk(5))(d) } in
+  match finalize(r) with
+  { mk2(p)(q) => p + q
+  }
+    |};
+
+  (* Test 264 *)
+  run_continuation_test ~name: "Axil check: a continuation is linear";
+
+  (* Test 265: Blocks of linear things have no count and are read without
+    a test: a value of two blocks, a one-shot function, an object. The
+    list is shared meanwhile and takes their blocks again. A pair is
+    linear by its argument only: the method is used at two types, so it
+    matches the pair at a variable and tests the count, which the pair
+    therefore has. *)
+  run_test
+    ~name: "Linear values, functions and objects next to shared ones"
+    ~expected: 801
+    {|
+data pair: type -> type -> type where
+  { mk_pair: {a}{b} a -> b -> pair(a)(b)
+  }
+
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data lin acc: type where
+  { acc: int -> int -> int -> list -> acc
+  }
+
+code lin counter: type where
+  { step: counter -> int -> counter
+  ; stop: counter -> int
+  }
+
+code swapper: type where
+  { swap: {lin a} swapper -> pair(a)(int) -> pair(int)(a)
+  }
+
+let upto(n: int)(xs: list): list =
+  if(n == 0) then xs else upto(n - 1)(cons(n)(xs))
+
+let sum(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => sum(rest)(s + x)
+  }
+
+let total(a: acc): int =
+  match a with
+  { acc(x)(y)(z)(xs) => x + 2 * y + 3 * z + sum(xs)(0)
+  }
+
+let grow(a: acc)(n: int): acc =
+  if(n == 0) then a
+  else
+    match a with
+    { acc(x)(y)(z)(xs) => grow(acc(y)(z)(x + y)(cons(z)(xs)))(n - 1)
+    }
+
+let later(a: acc)(k: int): int -o int = fun n =o total(a) + n * k
+
+let once(f: int -o int)(n: int): int = f(n)
+
+let count(n: int)(a: acc): counter =
+  new counter
+  { step(k) => count(n + k)(grow(a)(1))
+  ; stop => n + total(a)
+  }
+
+let run(c: counter)(i: int): int =
+  if(i == 0) then stop(c) else run(step(c)(i))(i - 1)
+
+let turn(): swapper =
+  new
+  { swap{a}(p) =>
+      let mk_pair(x)(n) = p in mk_pair{int}{a}(n + 1)(x)
+  }
+
+let work(s: swapper)(i: int)(done: int): int =
+  if(i == 0) then done
+  else
+    let xs = upto(i)(nil) in
+    let a = grow(acc(1)(2)(3)(xs))(i) in
+    let mk_pair(n)(b) = swap(s)(mk_pair(a)(i)) in
+    let mk_pair(m)(ys) = swap(s)(mk_pair(xs)(n)) in
+    let f = later(b)(m) in
+    let c = count(i)(acc(i)(0)(0)(xs)) in
+    work(s)(i - 1)(done + once(f)(i) + run(c)(3) + sum(ys)(0))
+    
+
+let main: int = work(turn())(6)(0)
     |};
 
   print_summary ()

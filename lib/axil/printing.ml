@@ -322,6 +322,12 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       "usage violation: " ^ pp_var var ^ " has usage " ^
       Common.Uses.Use.pp declared ^ ", but substitute gives it usage " ^
       Common.Uses.Use.pp uses
+  | LinearHeld { var; by } ->
+      "usage violation: " ^ pp_var var ^ " is linear, but " ^ pp_var by ^
+      ", which holds it, is not"
+  | ContinuationHeld { var; by } ->
+      "usage violation: " ^ pp_var var ^ " is a continuation, but " ^
+      pp_var by ^ ", which holds it, is a value"
   | ContextNotEmpty remaining ->
       let pp_binding (v, ct) = pp_var v ^ " : " ^ pp_chiral_typ ~cfg ct in
       "context not empty after command: remaining bindings [" ^
