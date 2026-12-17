@@ -6784,7 +6784,6 @@ let get(s: three)(t: three)(x: int): int =
   let k = total(churn(20)(inil))(0) in
   n + unbox(a) + (unbox(b) * 10) + (unbox(c) * 100)
     + ((unbox(a1) + unbox(b1) + unbox(c1)) * 1000) + (k * 100000)
-  }
 
 let main: int =
   get(mk3(mk(4))(mk(5))(mk(6)))(mk3(mk(1))(mk(2))(mk(3)))(5)
@@ -7019,5 +7018,72 @@ let work(s: swapper)(i: int)(done: int): int =
 
 let main: int = work(turn())(6)(0)
     |};
+
+  (* Test 266: A block that is given back and needed again at once is not
+    given back. Calls in a row use one frame: a and xs wait in it, a is
+    read meanwhile. The frame of a call becomes the block of a function
+    that is shared and dropped: it needs a count, and a 0 beside its
+    ints, which the long list at the end reads when it takes the dropped
+    blocks. A linear value is built again in its own block. *)
+  run_test
+    ~name: "Blocks used again: frames of calls in a row, a value rebuilt"
+    ~expected: 6454
+    {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data lin acc: type where
+  { acc: int -> int -> int -> list -> acc
+  }
+
+let upto(n: int)(xs: list): list =
+  if(n == 0) then xs else upto(n - 1)(cons(n)(xs))
+
+let sum(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => sum(rest)(s + x)
+  }
+
+let thrice(a: int)(xs: list)(n: int): int =
+  let x = sum(xs)(n) in
+  let y = sum(xs)(x + a) in
+  let z = sum(xs)(y) in
+  a + x + y + z
+
+let adder(a: int)(xs: list): int -> int =
+  let s = sum(xs)(a) in
+  fun n => a + s + n
+
+let bump(v: acc)(n: int): acc =
+  if(n == 0) then v
+  else
+    match v with
+    { acc(x)(y)(z)(xs) => bump(acc(x)(y + n)(z)(xs))(n - 1)
+    }
+
+let total(v: acc): int =
+  match v with
+  { acc(x)(y)(z)(xs) => x + 2 * y + 3 * z + sum(xs)(0)
+  }
+
+let work(i: int)(done: int): int =
+  if(i == 0) then done
+  else
+    let xs = upto(i)(nil) in
+    let f = adder(i)(xs) in
+    let g = adder(i + 1)(xs) in
+    let t = thrice(i)(xs)(1) in
+    let v = bump(acc(i)(0)(7)(xs))(i) in
+    let used = if(i / 2 * 2 == i) then g(1) else 0 in
+    work(i - 1)(done + t + f(1) + f(2) + used + total(v))
+
+let main: int = work(7)(0) + sum(upto(100)(nil))(0)
+    |};
+
+  (* Test 267 *)
+  run_held_register_test ~name: "The register of a held block is free";
 
   print_summary ()

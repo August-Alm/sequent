@@ -14,6 +14,8 @@ module Register: sig
     val location: int -> t
     val float_location: int -> t
     val float_temp: t
+    val held: t
+    val below_held: int -> bool
     val temp: t
     val heap: t
     val free: t
@@ -68,6 +70,13 @@ end = struct
     else mk (16 + n)
 
   let float_temp: t = mk 31
+
+  (** A block waits here between its release and the store that takes it
+      again, in code whose values leave the last place free *)
+  let held: t = location 25
+
+  (** Whether the places up to n are other registers than held *)
+  let below_held n = n < 25
 
   let to_string r = "X" ^ string_of_int r
 

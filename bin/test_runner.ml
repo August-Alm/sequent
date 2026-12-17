@@ -502,6 +502,36 @@ let run_continuation_test ~name =
   | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
+(** A block waits in Register.held only where no value has that register,
+    nor one more value that a command makes. No program within the limit
+    of registers shows a slip here, so the places are looked at one by one. *)
+let run_held_register_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let module R = ACode.Register in
+  let free_up_to n =
+    List.for_all (fun m -> not (R.equal (R.location m) R.held))
+      (List.init (n + 1) Fun.id) in
+  let places = List.filter (fun n -> R.below_held n <> free_up_to n)
+    (List.init 26 Fun.id) in
+  let ctx n = List.init n (fun i ->
+    (Ident.mk ("v" ^ string_of_int i),
+     Axil.Types.AxilBase.Prd (Axil.Types.AxilTypes.Ext Common.External.Int))) in
+  let values = List.filter (fun n ->
+    Sequent.Compile_aarch64.leaves_held (ctx n) <> free_up_to (2 * n + 1))
+    (List.init 13 Fun.id) in
+  let most = List.length (List.filter (fun n ->
+    Sequent.Compile_aarch64.leaves_held (ctx n)) (List.init 13 Fun.id)) - 1 in
+  Printf.printf "held: %s, beside up to %d values\n" (R.to_string R.held) most;
+  (match places, values with
+    [], [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | n :: _, _ -> Printf.printf "FAIL ✗ (place %d)\n" n
+  | [], n :: _ -> Printf.printf "FAIL ✗ (%d values)\n" n);
+  print_newline ()
+
 (** What the checks without compiling report: [front] are the codes that
     the type check gives, [whole] those of all checks. Each report is also
     written as JSON and read back. *)

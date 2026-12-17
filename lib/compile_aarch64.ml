@@ -16,13 +16,23 @@ open Aarch64.Code
 open Aarch64.Substitution
 
 (* ========================================================================= *)
-(* State Monad: fresh labels, code that lies aside, the declarations         *)
+(* State Monad: fresh labels, code that lies aside, the declarations, and   *)
+(* a block that is held                                                      *)
 (* ========================================================================= *)
+
+(* What a block is for: the list that it comes from and goes back to *)
+type kind = Closure | Data
+
+(* A value that is still in its field of the held block: the variable that
+  has it now, and whether it was loaded from there *)
+type kept = { var: var; field: int; loaded: bool }
 
 type progress =
   { next_label: int
   ; aside: code list   (* The latest first *)
   ; decs: dec Path.tbl
+  (* A released block of that kind is in Register.held *)
+  ; held: (kind * kept list) option
   }
 
 type 'a state = progress -> 'a * progress
@@ -33,11 +43,53 @@ let bind (m: 'a state) (f: 'a -> 'b state) : 'b state =
 let ( let* ) = bind
 
 let run_state (m: 'a state) (label: int) (decs: dec Path.tbl) : 'a =
-  let (a, s) = m { next_label = label; aside = []; decs } in
+  let (a, s) = m { next_label = label; aside = []; decs; held = None } in
   if s.aside <> [] then failwith "code left aside at the end" else a
 
 let fresh_label : int state =
   fun s -> (s.next_label, { s with next_label = s.next_label + 1 })
+
+let declarations : dec Path.tbl state = fun s -> (s.decs, s)
+
+let hold (kind: kind) (kept: kept list) : unit state =
+  fun s -> ((), { s with held = Some (kind, kept) })
+
+(** The values kept in the held block of the kind, if one is held: this
+    takes it *)
+let take_held (kind: kind) : kept list option state =
+  fun s ->
+    match s.held with
+      Some (k, kept) when k = kind -> (Some kept, { s with held = None })
+    | _ -> (None, s)
+
+let nothing_held : unit state =
+  fun s ->
+    if s.held = None then ((), s) else failwith "a held block was not taken"
+
+(** The kept values after a substitute, given as (target, source): each
+    goes on under the name of its target. One that is copied or dropped
+    is read for that: it has to be loaded. *)
+let moved (mapping: (var * var) list) (kept: kept list) : kept list =
+  List.concat_map (fun c ->
+    match List.filter (fun (_, src) -> Ident.equal src c.var) mapping with
+      [(tgt, _)] -> [{ c with var = tgt }]
+    | copies ->
+        List.map (fun (tgt, _) -> { c with var = tgt; loaded = true }) copies
+  ) kept
+
+(** At a substitute: the kept values follow it. The variables whose values
+    were not loaded: their registers hold nothing to move. *)
+let substitute_held (mapping: (var * var) list) : var list state =
+  fun s ->
+    match s.held with
+      None -> ([], s)
+    | Some (kind, kept) ->
+        let after = moved mapping kept in
+        let unloaded = List.filter (fun c -> not c.loaded) in
+        if List.length (unloaded after) <> List.length (unloaded kept) then
+          failwith "a value that was not loaded is used";
+        (List.map (fun c -> c.var) (unloaded kept),
+         { s with held = Some (kind, after) })
 
 (** Whether the Axil check has as linear what the declaration makes, a
     value (producer) or a closure: then no block of it is ever shared or
@@ -337,31 +389,39 @@ let rec store_zeroes (into: Register.t) (k: int) : code =
 (** Store multiple values into a block.
     vs: values to store (in order)
     as_ctx: tail context (after vs)
-    unread: see store *)
-let rec store_values ?(unread=false) (vs: ctx) (as_ctx: ctx)
+    unread: see store
+    kept: the values that are in their fields already *)
+let rec store_values ?(unread=false) ?(kept=[]) (vs: ctx) (as_ctx: ctx)
     (into: Register.t) (k: int) : code state =
   match vs with
     [] -> return (if unread then [] else store_zeroes into k)
   | _ when k = 0 -> return []
   | (v, ct) :: rest_vs ->
       let v_ctx = vs @ as_ctx in
-      let* this_store = store_value ~unread v ct v_ctx into (k - 1) in
-      let* rest_store = store_values ~unread rest_vs as_ctx into (k - 1) in
+      let stays =
+        List.exists (fun c -> Ident.equal c.var v && c.field = k - 1) kept in
+      let* this_store =
+        if stays then return []
+        else store_value ~unread v ct v_ctx into (k - 1) in
+      let* rest_store =
+        store_values ~unread ~kept rest_vs as_ctx into (k - 1) in
       return (this_store @ rest_store)
 
 (** Load multiple binders from a block.
     xs: binders to load (in order)
     as_ctx: tail context (after xs)
-    After load, the full context is: xs @ as_ctx *)
-let rec load_binders (xs: ctx) (as_ctx: ctx) (from: Register.t) (k: int) 
-    : code =
+    After load, the full context is: xs @ as_ctx
+    skip: the fields that are not loaded *)
+let rec load_binders ?(skip=[]) (xs: ctx) (as_ctx: ctx) (from: Register.t)
+    (k: int) : code =
   match xs with
     [] -> []
   | _ when k = 0 -> []
   | (x, ct) :: rest_xs ->
       let x_ctx = xs @ as_ctx in
-      load_binder x ct x_ctx from (k - 1) @
-      load_binders rest_xs as_ctx from (k - 1)
+      (if List.mem (k - 1) skip then []
+       else load_binder x ct x_ctx from (k - 1)) @
+      load_binders ~skip rest_xs as_ctx from (k - 1)
 
 (** Helper to split list into chunks *)
 let take n lst = 
@@ -408,7 +468,9 @@ let rec store_rest ?(unread=false) (vs: ctx) (as_ctx: ctx) : code state =
     closure: the first block is one that a closure gave back, if there is
     one: see release_block
     unread: the blocks are never shared or dropped, so nobody reads their
-    counts or the words that hold no value: those are not written *)
+    counts or the words that hold no value: those are not written
+    A held block of the kind is the first block: no list is touched, and
+    the values that it keeps are not stored. *)
 let store ?(closure=false) ?(unread=false) (vs: ctx) (as_ctx: ctx)
     : code state =
   match vs with
@@ -421,7 +483,29 @@ let store ?(closure=false) ?(unread=false) (vs: ctx) (as_ctx: ctx)
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* store_rest_code = store_rest ~unread rest as_ctx in
-      if not closure then
+      let clear =
+        if unread then []
+        else
+          MOVI (Register.temp, 0L) ::
+          STR (Register.temp, this, Offset.reference_count) :: [] in
+      let* held = take_held (if closure then Closure else Data) in
+      match held with
+        Some kept ->
+          let in_place c =
+            match List.nth_opt vars (Offset.fields_per_block - 1 - c.field) with
+              Some (v, _) -> Ident.equal v c.var
+            | None -> false in
+          if List.exists (fun c -> not c.loaded && not (in_place c)) kept then
+            failwith "a value that was not loaded is not kept in its field";
+          let* stores =
+            store_values ~unread ~kept vars rest_ctx Register.held
+              Offset.fields_per_block in
+          return (
+            stores @
+            MOVR (this, Register.held) ::
+            clear @
+            store_rest_code)
+      | None when not closure ->
         (* Context for vars is vars @ rest_ctx = vs @ as_ctx *)
         let* stores =
           store_values ~unread vars rest_ctx Register.heap
@@ -431,7 +515,7 @@ let store ?(closure=false) ?(unread=false) (vs: ctx) (as_ctx: ctx)
           stores @
           acquire @
           store_rest_code)
-      else
+      | None ->
         (* A block that a closure gave back, if there is one; the path for
           one as for data lies aside *)
         let* stores =
@@ -440,11 +524,6 @@ let store ?(closure=false) ?(unread=false) (vs: ctx) (as_ctx: ctx)
         let* others =
           store_values ~unread vars rest_ctx Register.heap
             Offset.fields_per_block in
-        let clear =
-          if unread then []
-          else
-            MOVI (Register.temp, 0L) ::
-            STR (Register.temp, this, Offset.reference_count) :: [] in
         let* other_lab = fresh_label in
         let* back_lab = fresh_label in
         let* from_free_code = from_free accu (label back_lab) in
@@ -501,8 +580,10 @@ let rec load_rest ?(unique=false) (xs: ctx) (as_ctx: ctx) : code state =
     After load, context is xs @ as_ctx (xs at HEAD, as_ctx at TAIL).
     Used by both codeClause and codeMethod - they differ only in what xs and as_ctx are.
     closure: the first block is that of a closure: see release_block
-    unique: no block of the environment is shared *)
-let load ?(closure=false) ?(unique=false) (xs: ctx) (as_ctx: ctx)
+    unique: no block of the environment is shared
+    hold: the first block is not released: it waits in Register.held, and
+    these fields of it are not loaded *)
+let load ?(closure=false) ?(unique=false) ?hold (xs: ctx) (as_ctx: ctx)
     : code state =
   match xs with
     [] -> return []
@@ -513,12 +594,16 @@ let load ?(closure=false) ?(unique=false) (xs: ctx) (as_ctx: ctx)
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
       let* load_rest_code = load_rest ~unique rest as_ctx in
-      let* release = release_block ~closure ~unique accu this
-        (block_fields vars (Offset.fields_per_block - 1)) in
+      let* release =
+        match hold with
+          Some _ -> return (MOVR (Register.held, this) :: [])
+        | None ->
+            release_block ~closure ~unique accu this
+              (block_fields vars (Offset.fields_per_block - 1)) in
       return (
         load_rest_code @
         release @
-        load_binders vars rest_ctx this Offset.fields_per_block)
+        load_binders ?skip:hold vars rest_ctx this Offset.fields_per_block)
 
 (* ========================================================================= *)
 (* Destinations                                                              *)
@@ -743,6 +828,76 @@ let direct_entry_label (def_idx: int) (branch_idx: int) : string =
   "lab" ^ string_of_int def_idx ^ "d" ^ string_of_int branch_idx
 
 (* ========================================================================= *)
+(* Block Reuse                                                               *)
+(* ========================================================================= *)
+(* A method of a continuation gives its frame back and often makes the next
+  frame at once (two calls in a row); a match on a linear value often
+  builds the next value. The block then waits in Register.held and is the
+  new block: no list is read or written. A value that goes back to its own
+  field is not stored again, like a variable in a stack frame, and not even
+  loaded if nothing reads it on the way. *)
+
+(** Whether the values of a context, and one more, leave Register.held *)
+let leaves_held (ctx: ctx) : bool =
+  Register.below_held (2 * List.length ctx + 1)
+
+(** The store of a block of the kind that the code from a command comes to
+    before it branches or leaves, with Register.held free on the way: None
+    if there is none. Else, of the values kept in a block that was released
+    just before, those that the store would put back as they are: under
+    their names at the store, loaded if something on the way reads them. *)
+let rec stores_next (decs: dec Path.tbl) (kind: kind) (kept: kept list)
+    (cmd: checked_command) : kept list option =
+  let read (vars: var list) =
+    List.map (fun c ->
+      if List.exists (Ident.equal c.var) vars then { c with loaded = true }
+      else c) kept in
+  let on ?(reads=[]) body = stores_next decs kind (read reads) body in
+  (* A block that is unread has no first word for an int. One that is not
+    needs a 0 there, which the block before may not have. *)
+  let put_back ~unread (vs: ctx) =
+    List.concat (List.mapi (fun i (v, ct) ->
+      List.filter (fun c ->
+        Ident.equal c.var v && c.field = Offset.fields_per_block - 1 - i
+        && (unread || not (is_ext_type ct))) kept
+    ) (take Offset.fields_per_block vs)) in
+  if not (leaves_held (get_ctx cmd)) then None
+  else
+  match cmd with
+    CLet { v; dec; args; tail_ctx; body; _ } when kind = Data && args <> [] ->
+      (* Not a value that may go straight to a clause, without a block *)
+      (match body with
+        CJump { args = [(u, _)]; _ } when Ident.equal u v && tail_ctx = [] ->
+          None
+      | _ ->
+          let unread = dec_linear ~always:true decs dec ~producer:true in
+          Some (put_back ~unread args))
+  | CNew { dec; captured_ctx; _ } when kind = Closure && captured_ctx <> [] ->
+      Some (put_back ~unread:(dec_linear decs dec ~producer:false) captured_ctx)
+  | (CNewInt { captured_ctx; _ } | CNewDest { captured_ctx; _ })
+    when kind = Closure && captured_ctx <> [] ->
+      Some (put_back ~unread:true captured_ctx)
+  | CSubstitute { mapping; body; _ } ->
+      stores_next decs kind (moved mapping kept) body
+  | CLet { args; body; _ } -> on ~reads:(List.map fst args) body
+  | CNew { captured_ctx; body; _ } -> on ~reads:(List.map fst captured_ctx) body
+  | CNewInt { captured_ctx; cont_body; _ }
+  | CNewDest { captured_ctx; cont_body; _ } ->
+      on ~reads:(List.map fst captured_ctx) cont_body
+  | CLit { body; _ } | CAlloc { body; _ } -> on body
+  | CBinop { x; y; body; _ } ->
+      on ~reads:(match y with
+          Common.External.Variable y -> [x; y]
+        | Common.External.Literal _ -> [x]) body
+  | CUnop { x; body; _ } -> on ~reads:[x] body
+  | CExtern { args; body; _ } -> on ~reads:args body
+  | CFill { d; v; body; _ } | CPut { p = d; v; body; _ } ->
+      on ~reads:[d; v] body
+  | CUnfold { d; body; _ } | CTake { p = d; body; _ } -> on ~reads:[d] body
+  | CSwitch _ | CInvoke _ | CJump _ | CAxiom _ | CAxiomDest _ | CIf _
+  | CRet _ | CEnd _ -> None
+
+(* ========================================================================= *)
 (* Main Code Generation                                                      *)
 (* ========================================================================= *)
 
@@ -766,7 +921,12 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
     CSubstitute { src_ctx; mapping; tgt_ctx; body } ->
       let usage = transpose src_ctx mapping in
       let* weaken_contract = code_weakening_contraction src_ctx usage in
-      let (graph, floats) = connections src_ctx tgt_ctx usage in
+      (* A value that waits in the held block has no register to move *)
+      let* unloaded = substitute_held mapping in
+      let moves = List.map (fun (v, targets) ->
+        (v, if List.exists (Ident.equal v) unloaded then [] else targets)
+      ) usage in
+      let (graph, floats) = connections src_ctx tgt_ctx moves in
       let exchange = code_exhange graph @ code_float_exchange floats in
       let* rest = code_command lmap switch_defs body in
       return (weaken_contract @ exchange @ rest)
@@ -1056,8 +1216,9 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let* cont = code_command lmap switch_defs cont_body in
       (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx.
         A continuation: linear in the Axil check, so its blocks are not shared. *)
-      let* loads = load ~closure:true ~unique:true captured_ctx tail_ctx in
-      let* method_body = code_command lmap switch_defs branch_body in
+      let* method_code =
+        code_entry lmap switch_defs Closure true captured_ctx tail_ctx
+          branch_body in
       (* After stores, block pointer is at fresh_location1 remaining_ctx.
         Set k's two registers: r1 = block, r2 = code address *)
       let this_reg = fresh_location1 remaining_ctx in
@@ -1072,8 +1233,7 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         (* Move incoming arg directly to expected position (above load range) *)
         (if ty = Float then []
          else MOVR (arg_expected_reg, arg_incoming_reg) :: []) @
-        loads @
-        method_body)
+        method_code)
 
   (* NewDest: create dest consumer (continuation)
     Like CNewInt but for dest(ty) type. *)
@@ -1095,8 +1255,9 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let* cont = code_command lmap switch_defs cont_body in
       (* Method: load captured vars from block. After load, context is captured_ctx @ tail_ctx.
         A continuation: linear in the Axil check, so its blocks are not shared. *)
-      let* loads = load ~closure:true ~unique:true captured_ctx tail_ctx in
-      let* method_body = code_command lmap switch_defs branch_body in
+      let* method_code =
+        code_entry lmap switch_defs Closure true captured_ctx tail_ctx
+          branch_body in
       (* After stores, block pointer is at fresh_location1 remaining_ctx.
         Set k's two registers: r1 = block, r2 = code address *)
       let this_reg = fresh_location1 remaining_ctx in
@@ -1110,8 +1271,7 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         LAB ("lab" ^ string_of_int base_lab) ::
         (* Move incoming arg directly to expected position (above load range) *)
         MOVR (arg_expected_reg, arg_incoming_reg) ::
-        loads @
-        method_body)
+        method_code)
 
   (* Binop: a builtin operator on two values; a bool is 1 or 0. A literal
     is part of the instruction if it fits; else it is loaded into the
@@ -1402,8 +1562,31 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
 and code_clause (lmap: label_map) (switch_defs: switch_defs_map)
     (unique: bool) (tail_ctx: ctx) (branch: checked_branch) : code state =
   (* Load args into HEAD positions, tail_ctx stays at TAIL *)
-  let* loads = load ~unique branch.args tail_ctx in
-  let* body_code = code_command lmap switch_defs branch.body in
+  code_entry lmap switch_defs Data unique branch.args tail_ctx branch.body
+
+(** The load at the entry of a method or a clause, and its body. A first
+    block that is linear, so given back here, is held instead if the body
+    stores a block of its kind next: see stores_next. *)
+and code_entry (lmap: label_map) (switch_defs: switch_defs_map)
+    (kind: kind) (unique: bool) (xs: ctx) (as_ctx: ctx)
+    (body: checked_command) : code state =
+  let* decs = declarations in
+  let first = List.mapi (fun i (x, _) ->
+    { var = x; field = Offset.fields_per_block - 1 - i; loaded = false }
+  ) (take Offset.fields_per_block xs) in
+  let next =
+    if unique && xs <> [] then stores_next decs kind first body else None in
+  (* Under the names that the values have here *)
+  let kept = Option.map (List.map (fun (c: kept) ->
+    { c with var = (List.find (fun (f: kept) -> f.field = c.field) first).var }
+  )) next in
+  let unloaded = Option.map (List.filter_map (fun (c: kept) ->
+    if c.loaded then None else Some c.field)) kept in
+  let* loads =
+    load ~closure:(kind = Closure) ~unique ?hold:unloaded xs as_ctx in
+  let* () = match kept with Some kept -> hold kind kept | None -> return () in
+  let* body_code = code_command lmap switch_defs body in
+  let* () = nothing_held in
   return (loads @ body_code)
 
 and code_clauses (lmap: label_map) (switch_defs: switch_defs_map)
@@ -1448,10 +1631,8 @@ and code_clauses_sparse (lmap: label_map) (switch_defs: switch_defs_map)
 and code_method (lmap: label_map) (switch_defs: switch_defs_map)
     (unique: bool) (captured_ctx: ctx) 
     (branch: checked_branch) : code state =
-  let args = branch.args in
-  let* loads = load ~closure:true ~unique captured_ctx args in
-  let* body_code = code_command lmap switch_defs branch.body in
-  return (loads @ body_code)
+  code_entry lmap switch_defs Closure unique captured_ctx branch.args
+    branch.body
 
 and code_methods (lmap: label_map) (switch_defs: switch_defs_map)
     (unique: bool) (captured_ctx: ctx)
