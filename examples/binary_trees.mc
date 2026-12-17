@@ -1,6 +1,6 @@
 (*
   The binary trees problem from the language benchmark game.
-  With input 21 it runs in 3.6s with the current (17/12 2026)
+  With input 21 it runs in 3.29s with the current (17/12 2026)
   compiler, on an M2 Mac pro.
 *)
 open Stdlib

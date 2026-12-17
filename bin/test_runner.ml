@@ -1026,6 +1026,127 @@ let run_split_test ~name =
   | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
+(** The matches that the root of an alloc can come to: only those look for
+    one. A root is followed under its names, into a field and out of it,
+    into a definition, into a closure and to a method; one that is filled
+    into a destination is lost from sight, and then every match looks. *)
+let run_roots_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open Axil.Types.AxilBase in
+  let open Axil.Types.AxilTypes in
+  let int = Ext Common.External.Int in
+  let var = Ident.mk in
+  let dec name data_sort xtors: dec =
+    { name; data_sort; usage = Common.Uses.Unr; param_kinds = []
+    ; type_args = []; xtors } in
+  let xtor name arguments main: xtor =
+    { name = Path.of_string name; quantified = []; existentials = []
+    ; argument_types = arguments; main = Sgn (main, []); original_index = 0 }
+  in
+  let item_path = Path.of_string "item" in
+  let item_typ = Sgn (item_path, []) in
+  let mk = xtor "item_mk" [Prd int] item_path in
+  let item = dec item_path Common.Types.Data [mk] in
+  let pair_path = Path.of_string "pair" in
+  let pair_mk = xtor "pair_mk" [Prd item_typ; Prd item_typ] pair_path in
+  let pair = dec pair_path Common.Types.Data [pair_mk] in
+  let obj_path = Path.of_string "obj" in
+  let run = xtor "obj_run" [Prd item_typ; Prd item_typ] obj_path in
+  let obj = dec obj_path Common.Types.Codata [run] in
+  let decs = Path.of_list
+    (List.map (fun (d: dec) -> (d.name, d)) [item; pair; obj]) in
+  let same = List.map (fun u -> (u, u)) in
+  let keep vars body = ATerms.Substitute (same vars, body) in
+  (* A match of u, an item, which has to be the head of the context *)
+  let opened u body =
+    ATerms.Switch (u, item, [(mk.name, [], [var "n"], body)]) in
+  (* let v = item_mk(1), beside rest *)
+  let made v rest body =
+    let h = var "h" in
+    ATerms.Lit (1L, h, ATerms.Let
+      { v; dec = item; xtor = mk.name; captured_ctx = [h]
+      ; remaining_ctx = rest; body }) in
+  let def name params body: ATerms.definition =
+    { path = Path.of_string name; term_params = params; body } in
+  let r = var "r" and d = var "d" in
+  let alloc body = ATerms.Alloc (r, d, item_typ, body) in
+  let a = var "a" and b = var "b" and v = var "v" and p = var "p" in
+  let x = var "x" and y = var "y" and q = var "q" and f = var "f" in
+  let rc = var "rc" and ri = var "ri" and s = var "s" and t = var "t" in
+  let pb = var "pb" and r2 = var "r2" and d2 = var "d2" in
+  let dest = Prd (Dest item_typ) in
+  let unpack = def "unpack" [(pb, Prd (Sgn (pair_path, []))); (d, dest)]
+    (ATerms.Switch (pb, pair, [(pair_mk.name, [], [x; y],
+      opened x (keep [y; d] (opened y ATerms.End)))])) in
+  let taken = def "taken" [(q, Prd item_typ); (d, dest)]
+    (opened q ATerms.End) in
+  let defs =
+    [ def "direct" [] (alloc (keep [r; d] (opened r ATerms.End)))
+    ; def "copied" []
+        (alloc (ATerms.Substitute ((a, r) :: (b, r) :: same [d],
+          opened a ATerms.End)))
+    ; def "built" [] (made v [] (opened v ATerms.End))
+    ; def "packed" []
+        (alloc (made v [d; r] (keep [r; v; d] (ATerms.Let
+          { v = p; dec = pair; xtor = pair_mk.name; captured_ctx = [r; v]
+          ; remaining_ctx = [d]
+          ; body = ATerms.Jump (unpack.path, [p; d]) }))))
+    ; unpack
+    ; def "passed" [] (alloc (keep [r; d] (ATerms.Jump (taken.path, [r; d]))))
+    ; taken
+    ; def "held" []
+        (alloc (ATerms.Substitute ((rc, r) :: (ri, r) :: same [d],
+          ATerms.New
+            { v = f; dec = obj; captured_ctx = [rc]; remaining_ctx = [ri; d]
+            ; branches = [(run.name, [], [s; t],
+                opened rc (keep [s; t]
+                  (opened s (keep [t] (opened t ATerms.End)))))]
+            ; body = made v [f; ri; d] (keep [f; ri; v; d]
+                (ATerms.Invoke (f, obj, run.name, [ri; v]))) })))
+    ] in
+  let filled = def "filled" []
+    (alloc (ATerms.Alloc (r2, d2, item_typ,
+      keep [d2; r; r2; d] (ATerms.Fill (d2, r, item_typ, ATerms.End))))) in
+  let judged (defs: ATerms.definition list) =
+    let table = Path.of_list
+      (List.map (fun (def: ATerms.definition) -> (def.path, def)) defs) in
+    let ctx = ATerms.make_tc_context decs table in
+    let refused = List.find_map (fun (def: ATerms.definition) ->
+      match ATerms.check_def ctx def with
+        Ok _ -> None
+      | Error e ->
+          Some (Path.name def.path ^ ": " ^ APrint.check_error_to_string e)
+    ) defs in
+    let roots = Sequent.Compile_aarch64.root_matches
+      (Axil.Checked.check_definitions table) in
+    let matched = List.sort compare (List.filter_map (function
+        Axil.Checked.CSwitch { v; _ } -> Some (Ident.name v)
+      | _ -> None) roots.matches) in
+    (refused, roots.anywhere, matched) in
+  let show (refused, anywhere, matched) =
+    match refused with
+      Some report -> "refused: " ^ report
+    | None ->
+        (if anywhere then "every match"
+         else "the matches of " ^ String.concat ", " matched) in
+  let cases =
+    [ "the definitions", judged defs,
+      (None, false, ["a"; "q"; "r"; "rc"; "s"; "x"])
+    ; "with a root that is filled into a destination",
+      judged (filled :: defs), (None, true, ["a"; "q"; "r"; "rc"; "s"; "x"])
+    ] in
+  let wrong = List.filter_map (fun (what, got, expected) ->
+    Printf.printf "%s: %s\n" what (show got);
+    if got = expected then None else Some what) cases in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
 (** What the checks without compiling report: [front] are the codes that
     the type check gives, [whole] those of all checks. Each report is also
     written as JSON and read back. *)

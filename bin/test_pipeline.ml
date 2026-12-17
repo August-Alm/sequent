@@ -7311,4 +7311,7 @@ let main: int = work(5)(0) + sum(upto(100)(nil))(0)
   (* Test 274 *)
   run_split_test ~name: "What a let or a new holds is the head of the context";
 
+  (* Test 275 *)
+  run_roots_test ~name: "Which matches the root of an alloc can come to";
+
   print_summary ()

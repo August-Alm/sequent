@@ -506,6 +506,10 @@ let step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       write st mem_ref addr value;
       { st with counter = st.counter + 4; memory = !mem_ref }
 
+  | STRZ (rn, offset) ->
+      write st mem_ref (address st.registers rn + offset) 0L;
+      { st with counter = st.counter + 4; memory = !mem_ref }
+
   (* Bytes are only those of the runtime: a block is made of words *)
   | LDRB (rt, rn, offset) ->
       let addr = address st.registers rn + offset in

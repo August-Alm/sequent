@@ -127,6 +127,8 @@ type instruction =
   | MOVI of Register.t * Stdint.int64
   | LDR of Register.t * Register.t * int
   | STR of Register.t * Register.t * int
+  (* 0 to an address *)
+  | STRZ of Register.t * int
   (* The byte at an address, as a word *)
   | LDRB of Register.t * Register.t * int
   (* The low byte of a word to an address *)
@@ -276,6 +278,7 @@ module Code = struct
     | MOVI (rd, imm) -> emit_movi rd imm
     | LDR (rt, rn, offset) -> Printf.sprintf "LDR %s, [%s, %d]" (x rt) (x rn) offset
     | STR (rt, rn, offset) -> Printf.sprintf "STR %s, [%s, %d]" (x rt) (x rn) offset
+    | STRZ (rn, offset) -> Printf.sprintf "STR XZR, [%s, %d]" (x rn) offset
     | LDRB (rt, rn, offset) -> Printf.sprintf "LDRB %s, [%s, %d]" (w rt) (x rn) offset
     | STRB (rt, rn, offset) -> Printf.sprintf "STRB %s, [%s, %d]" (w rt) (x rn) offset
     | FMOVR (rd, rn) -> Printf.sprintf "FMOV %s, %s" (d rd) (d rn)

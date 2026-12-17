@@ -60,6 +60,7 @@ let reads : instruction -> Register.t list = function
   | MSUB (_, n, m, a) -> [n; m; a]
   | ADDI (_, n, _) | SUBI (_, n, _) | EORI (_, n, _) | MOVR (_, n)
   | LDR (_, n, _) | LDRB (_, n, _) | LDRD (_, n, _) | STRD (_, n, _)
+  | STRZ (n, _)
   | FMOVDX (_, n) | SCVTF (_, n) | CMPI (n, _) | BR n -> [n]
   | _ -> []
 
@@ -94,6 +95,7 @@ let renamed (r: Register.t -> Register.t) (w: Register.t -> Register.t)
   | LDRB (d, n, o) -> LDRB (w d, r n, o)
   | STR (t, n, o) -> STR (r t, r n, o)
   | STRB (t, n, o) -> STRB (r t, r n, o)
+  | STRZ (n, o) -> STRZ (r n, o)
   | LDRD (d, n, o) -> LDRD (d, r n, o)
   | STRD (d, n, o) -> STRD (d, r n, o)
   | FMOVXD (d, n) -> FMOVXD (w d, n)
