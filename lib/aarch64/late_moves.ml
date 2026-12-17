@@ -109,6 +109,7 @@ let renamed (r: Register.t -> Register.t) (w: Register.t -> Register.t)
   | CSETLT d -> CSETLT (w d)
   | BR n -> BR (r n)
   | ( B _ | BEQ _ | BNE _ | BLT _ | BGE _ | BPL _ | LAB _ | CALL _ | LIVE _
+    | PUT _
     | FMOVR _ | FADD _ | FSUB _ | FMUL _ | FDIV _ | FCMP _ ) as i -> i
 
 (** The moves that take every value from where it is to where it shall be,
@@ -311,6 +312,22 @@ let run ~(entered: string -> bool) (code: code) : code =
           if not (pinned name)
              && not (List.exists (fun r -> number r = name) live)
           then where.(name) <- -1) where
+    | PUT (d, s) ->
+        let where = here () in
+        let name = number d in
+        let from = where.(number s) and has = where.(name) in
+        let alone =
+          not (Array.exists Fun.id (Array.mapi (fun other q ->
+            other <> name && q = has) where)) in
+        (* What the other path writes under the name goes here too *)
+        let into =
+          if has >= 0 then (if alone && not (pinned has) then has else -1)
+          else if occupied where name then -1
+          else name in
+        if from >= 0 && into >= 0 && into <> from then begin
+          emit (MOVR (Register.mk into, Register.mk from));
+          where.(name) <- into
+        end else where.(name) <- from
     | MOVR (d, s) when number d = number s -> ignore (here ())
     | MOVR (d, s) when not (pinned (number d)) && not (pinned (number s)) ->
         let where = here () in
@@ -326,4 +343,7 @@ let run ~(entered: string -> bool) (code: code) : code =
 
 (** code without its markers *)
 let plain (code: code) : code =
-  List.filter (function LIVE _ -> false | _ -> true) code
+  List.filter_map (function
+      LIVE _ -> None
+    | PUT (d, s) -> Some (MOVR (d, s))
+    | i -> Some i) code

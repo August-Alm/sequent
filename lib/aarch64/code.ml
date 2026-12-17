@@ -173,6 +173,10 @@ type instruction =
     held one, only these hold something that is read later. For
     Late_moves, which takes it out. *)
   | LIVE of Register.t list
+  (* A move as MOVR. Late_moves makes it at once, into the register that
+    the target has, if nothing else is there: before a label where another
+    path comes in that writes the target. *)
+  | PUT of Register.t * Register.t
 
 type code = instruction list
 
@@ -307,6 +311,7 @@ module Code = struct
     | CALL (name, args, res, live) -> emit_call name args res live
     | LIVE live ->
         "// live: " ^ String.concat ", " (List.map x live)
+    | PUT (rd, rm) -> Printf.sprintf "MOV %s, %s" (x rd) (x rm)
 
   let emit_all code = String.concat "\n" (List.map emit code)
 

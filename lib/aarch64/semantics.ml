@@ -460,6 +460,10 @@ let step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       set st.registers rd value;
       { st with counter = st.counter + 4 }
 
+  | PUT (rd, rs) ->
+      set st.registers rd (get st.registers rs);
+      { st with counter = st.counter + 4 }
+
   | MOVI (rd, imm) ->
       let value = imm in
       if !trace_enabled && value = trace_target then

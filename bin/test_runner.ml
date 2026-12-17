@@ -601,6 +601,33 @@ let run_late_moves_test ~name =
     ; "with every register in use a swap cannot be made late",
       swap 3 4 @ [B "out"],
       None
+    ; "a move for where paths join is made at once, where the other path writes",
+      [ LIVE [x 3; x 4; x 5]; CMPI (x 5, 0); BEQ "side"
+      ; move 9 3; PUT (x 4, x 9); LIVE [x 4]; LAB "join"; LIVE [x 4]; B "out"
+      ; LAB "side"; ADDI (x 4, x 5, 1); B "join" ],
+      Some
+        [ CMPI (x 5, 0); BEQ "side"; move 4 3; LAB "join"; B "out"
+        ; LAB "side"; ADDI (x 4, x 5, 1); B "join" ]
+    ; "it is no move if the value is there",
+      [move 9 4; PUT (x 4, x 9); LIVE [x 4]; B "out"],
+      Some [B "out"]
+    ; "it waits if another value is there",
+      [move 4 5; move 9 3; PUT (x 4, x 9); LIVE [x 4; x 5]; B "out"],
+      Some [move 4 3; B "out"]
+    ; "a name without a value takes its own register",
+      [move 9 3; LIVE [x 9]; PUT (x 4, x 9); LIVE [x 4]; LAB "join"; B "out"],
+      Some [move 4 3; LAB "join"; B "out"]
+    ; "unless another value is there",
+      [ move 6 4; move 9 3; LIVE [x 6; x 9]; PUT (x 4, x 9); LIVE [x 4; x 6]
+      ; B "out" ],
+      Some [move 6 4; move 4 3; B "out"]
+    ; "the register it took is in use from then on",
+      [ LIVE [x 3; x 5; x 8]; move 9 8; LIVE [x 3; x 5; x 9]; PUT (x 4, x 9)
+      ; move 7 5; move 5 3; ADDI (x 3, x 3, 1)
+      ; LIVE [x 3; x 4; x 5; x 7]; B "out" ],
+      Some
+        [ move 4 8; move 6 3; ADDI (x 3, x 3, 1); move 7 5; move 5 6
+        ; B "out" ]
     ] in
   let late code =
     try Some (Aarch64.Late_moves.run ~entered:(( = ) "entry") code)
@@ -611,11 +638,20 @@ let run_late_moves_test ~name =
         String.concat "; " (List.map (fun i ->
           match i with
             CALL (f, _, _, _) -> "CALL " ^ f
+          | PUT (d, s) ->
+              Printf.sprintf "PUT %s, %s" (Register.to_string d)
+                (Register.to_string s)
           | i -> String.trim (Code.emit i)) code) in
   let wrong = List.filter_map (fun (what, code, expected) ->
     let got = late code in
     Printf.printf "%s:\n  %s\n  => %s\n" what (show (Some code)) (show got);
     if got = expected then None else Some what) cases in
+  (* Code that is used as it was written: without the markers *)
+  let written =
+    Aarch64.Late_moves.plain [LIVE [x 9]; PUT (x 4, x 9); B "out"] in
+  Printf.printf "as it was written:\n  => %s\n" (show (Some written));
+  let wrong =
+    wrong @ (if written = [move 4 9; B "out"] then [] else ["as written"]) in
   (match wrong with
     [] ->
       Printf.printf "PASS ✓\n";
@@ -709,6 +745,117 @@ let run_lent_test ~name =
         Some (source, copy) -> source ^ " is lent as " ^ copy
       | None -> "nothing is lent");
     if got = expected then None else Some what) cases in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
+(** The store that takes the block of a matched value, and what stays in
+    the block: what the code generator finds after a clause, for a value
+    that may be shared (the code up to the store is then made twice) and
+    for one that is linear. The clause is cell_mk(n, b), beside w. *)
+let run_reuse_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open Axil.Types.AxilBase in
+  let open Axil.Types.AxilTypes in
+  let module C = Sequent.Compile_aarch64 in
+  let module E = Common.External in
+  let int = Ext E.Int in
+  let var = Ident.mk in
+  let dec name data_sort xtors: dec =
+    { name = Path.of_string name; data_sort; usage = Common.Uses.Unr
+    ; param_kinds = []; type_args = []; xtors } in
+  let xtor name args (main: string): xtor =
+    { name = Path.of_string name; quantified = []; existentials = []
+    ; argument_types = args; main = Sgn (Path.of_string main, [])
+    ; original_index = 0 } in
+  let box_mk = xtor "box_mk" [Prd int] "box" in
+  let box = dec "box" Common.Types.Data [box_mk] in
+  let box_typ = Sgn (box.name, []) in
+  let cell_mk = xtor "cell_mk" [Prd int; Prd box_typ] "cell" in
+  let cell = dec "cell" Common.Types.Data [cell_mk] in
+  let cell_typ = Sgn (cell.name, []) in
+  let obj = dec "obj" Common.Types.Codata [] in
+  let decs = Path.of_list
+    (List.map (fun (d: dec) -> (d.name, d)) [box; cell; obj]) in
+  let c = var "c" and n = var "n" and b = var "b" and w = var "w" in
+  let d = var "d" and dn = var "dn" and db = var "db" in
+  let v = var "v" and m = var "m" and f = var "f" in
+  let a = var "a" and e = var "e" in
+  let same = List.map (fun u -> (u, u)) in
+  let keep vars body = ATerms.Substitute (same vars, body) in
+  let built held rest body =
+    ATerms.Let
+      { v; dec = cell; xtor = cell_mk.name; captured_ctx = held
+      ; remaining_ctx = rest; body } in
+  let after: ATerms.definition =
+    { path = Path.of_string "after"; term_params = [(v, Prd cell_typ)]
+    ; body = ATerms.End } in
+  (* What stays, by its name at the store, for a clause with this body *)
+  let next ?(dest=false) ~tested (body: ATerms.command) =
+    let def: ATerms.definition =
+      { path = Path.of_string "d"
+      ; term_params =
+          [(c, Prd cell_typ); (w, Prd box_typ)] @
+          (if dest then [(d, Prd (Dest cell_typ))] else [])
+      ; body = ATerms.Switch (c, cell, [(cell_mk.name, [], [n; b], body)]) } in
+    let defs = Path.of_list [(def.path, def); (after.path, after)] in
+    match (Axil.Checked.check_definition defs def).body with
+      Axil.Checked.CSwitch { branches = [branch]; _ } ->
+        let first = List.mapi (fun i (x, _) ->
+          { C.var = x; field = ACode.Offset.fields_per_block - 1 - i
+          ; loaded = false }) branch.args in
+        (match C.stores_next decs C.Data ~tested first branch.body with
+          None -> "no store"
+        | Some [] -> "a store, nothing stays"
+        | Some kept ->
+            "a store, stay: " ^ String.concat ", " (List.map (fun (k: C.kept) ->
+              Ident.name k.var ^ (if k.loaded then " (read)" else "")) kept))
+    | _ -> failwith "not a match" in
+  let both body = (next ~tested:true body, next ~tested:false body) in
+  let cases =
+    [ "the same values are stored again",
+      both (built [n; b] [w] ATerms.End),
+      ("a store, stay: n, b", "a store, stay: b")
+    ; "another value takes a field",
+      both (keep [n; w; b] (built [n; w] [b] ATerms.End)),
+      ("a store, stay: n", "a store, nothing stays")
+    ; "a value is read on the way",
+      both (ATerms.Binop (E.Add, n, E.Variable n, m,
+        keep [n; b; w] (built [n; b] [w] ATerms.End))),
+      ("a store, stay: n (read), b", "a store, stay: b")
+    ; "a closure is made on the way",
+      both (ATerms.New
+        { v = f; dec = obj; captured_ctx = []; remaining_ctx = [n; b; w]
+        ; branches = []; body = keep [n; b; w] (built [n; b] [w] ATerms.End) }),
+      ("no store", "a store, stay: b")
+    ; "a copy is lent on the way",
+      both (ATerms.Substitute ([(n, n); (a, b); (e, b); (w, w)],
+        built [n; a] [e; w]
+          (ATerms.Switch (e, box, [(box_mk.name, [], [m], ATerms.End)])))),
+      ("no store", "a store, stay: a (read)")
+    ; "an unfold takes the block",
+      (let body =
+         keep [d; n; b; w] (ATerms.Unfold ([dn; db], d, cell, cell_mk.name,
+           keep [dn; n; db; b; w] (ATerms.Fill (dn, n, int,
+             ATerms.Fill (db, b, box_typ, ATerms.End))))) in
+       (next ~dest:true ~tested:true body, next ~dest:true ~tested:false body)),
+      ("a store, nothing stays", "a store, nothing stays")
+    ; "a branch comes first",
+      both (ATerms.If (E.Nonzero n,
+        built [n; b] [w] ATerms.End, built [n; b] [w] ATerms.End)),
+      ("no store", "no store")
+    ; "the value goes straight to a clause, without a block",
+      both (keep [n; b] (built [n; b] [] (ATerms.Jump (after.path, [v])))),
+      ("no store", "no store")
+    ] in
+  let wrong = List.filter_map (fun (what, (tested, linear), expected) ->
+    Printf.printf "%s:\n  may be shared: %s\n  linear: %s\n" what tested linear;
+    if (tested, linear) = expected then None else Some what) cases in
   (match wrong with
     [] ->
       Printf.printf "PASS ✓\n";

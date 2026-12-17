@@ -7314,4 +7314,256 @@ let main: int = work(5)(0) + sum(upto(100)(nil))(0)
   (* Test 275 *)
   run_roots_test ~name: "Which matches the root of an alloc can come to";
 
+  (* Test 276: The block of a matched value is the block of the value that
+    is built next. Each loop runs on a value of its own and on one that
+    is kept, so shared: that one stays as it is. Values stay in their
+    fields (rev, step, turn: a value in two blocks, whose tag is in the
+    other one), a constructor of another size and tag takes the block
+    (grow), an unfold takes it, also that of a linear value, and at
+    the root gives it back. nest is entered without a block. The values
+    are used more than once and dropped, and a list takes the dropped
+    blocks while what they held before is still in use (start): it
+    reads their first words. *)
+  run_test
+    ~name: "Blocks used again at a match: a cell taken and a cell made"
+    ~expected: 151755
+    {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data state: type where
+  { state: int -> int -> list -> state
+  }
+
+data shape: type where
+  { one: int -> shape
+  ; two: int -> list -> shape
+  ; three: int -> int -> int -> shape
+  }
+
+data wide: type where
+  { wide: int -> list -> int -> list -> list -> wide
+  ; thin: int -> wide
+  }
+
+data lin chain: type where
+  { stop: chain
+  ; link: int -> chain -> chain
+  }
+
+data pair: type -> type where
+  { pair: {a} a -> a -> pair(a)
+  }
+
+let upto(n: int)(xs: list): list =
+  if(n == 0) then xs else upto(n - 1)(cons(n)(xs))
+
+let sum(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => sum(rest)(s + x)
+  }
+
+let digest(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => digest(rest)((s * 3 + x) % 1000003)
+  }
+
+let rev(xs: list)(acc: list): list =
+  match xs with
+  { nil => acc
+  ; cons(x)(rest) => rev(rest)(cons(x)(acc))
+  }
+
+let inc(xs: list)(acc: list): list =
+  match xs with
+  { nil => acc
+  ; cons(x)(rest) => inc(rest)(cons(x + 1)(acc))
+  }
+
+let step(s: state)(n: int): state =
+  if(n == 0) then s
+  else
+    match s with
+    { state(a)(b)(xs) => step(state(a + n)(b)(xs))(n - 1)
+    }
+
+let total(s: state): int =
+  match s with
+  { state(a)(b)(xs) => a + 2 * b + sum(xs)(0)
+  }
+
+let grow(s: shape)(ys: list)(n: int): shape =
+  if(n == 0) then s
+  else
+    match s with
+    { one(a) => grow(two(a + 1)(ys))(ys)(n - 1)
+    ; two(a)(xs) => grow(three(a)(7)(9))(ys)(n - 1)
+    ; three(a)(b)(c) => grow(one(a + b + c))(ys)(n - 1)
+    }
+
+let weigh(s: shape): int =
+  match s with
+  { one(a) => a
+  ; two(a)(xs) => a + 10 * sum(xs)(0)
+  ; three(a)(b)(c) => a + 100 * b + 1000 * c
+  }
+
+let weighs(s: shape)(n: int)(acc: int): int =
+  if(n == 0) then acc else weighs(s)(n - 1)(acc + weigh(s))
+
+--- The last value is dropped as it is: for n = 2 a three whose block held
+--- ys where its 7 is now
+let burn(s: shape)(ys: list)(n: int): int =
+  if(n == 0) then n
+  else
+    match s with
+    { one(a) => burn(two(a + 1)(ys))(ys)(n - 1)
+    ; two(a)(xs) => burn(three(a)(7)(9))(ys)(n - 1)
+    ; three(a)(b)(c) => burn(one(a + b + c))(ys)(n - 1)
+    }
+
+--- The same with a one whose block held ys in a field that it leaves empty
+let melt(s: shape)(ys: list)(n: int): int =
+  if(n == 0) then n
+  else
+    match s with
+    { one(a) => melt(two(a + 1)(ys))(ys)(n - 1)
+    ; two(a)(xs) => melt(one(a + 1))(ys)(n - 1)
+    ; three(a)(b)(c) => melt(one(a))(ys)(n - 1)
+    }
+
+let turn(w: wide)(n: int): wide =
+  if(n == 0) then w
+  else
+    match w with
+    { thin(a) => turn(wide(a)(nil)(a + 1)(nil)(nil))(n - 1)
+    ; wide(a)(xs)(b)(ys)(zs) => turn(wide(b)(xs)(a + 1)(zs)(ys))(n - 1)
+    }
+
+let span(w: wide): int =
+  match w with
+  { thin(a) => a
+  ; wide(a)(xs)(b)(ys)(zs) =>
+      a + 10 * b + sum(xs)(0) + 100 * sum(ys)(0) + 1000 * sum(zs)(0)
+  }
+
+let spans(w: wide)(n: int)(acc: int): int =
+  if(n == 0) then acc else spans(w)(n - 1)(acc + span(w))
+
+let double_into(xs: list)(d: dest(list)): unit =
+  match xs with
+  { nil => fill(d)(nil)
+  ; cons(x)(rest) =>
+      let (dx, ds) = d @ cons in
+      let _ = fill(dx)(x * 2) in
+      double_into(rest)(ds)
+  }
+
+let double(xs: list): list =
+  let init = alloc{list}() in
+  let r = update init with { (d) => double_into(xs)(d) } in
+  finalize(r)
+
+let count(n: int)(c: chain): chain =
+  if(n == 0) then c else count(n - 1)(link(n)(c))
+
+let copy_into(c: chain)(d: dest(list)): unit =
+  match c with
+  { stop => fill(d)(nil)
+  ; link(x)(rest) =>
+      let (dx, ds) = d @ cons in
+      let _ = fill(dx)(x) in
+      copy_into(rest)(ds)
+  }
+
+let to_list(c: chain): list =
+  let init = alloc{list}() in
+  let r = update init with { (d) => copy_into(c)(d) } in
+  finalize(r)
+
+let first{a}(p: pair(a)): a =
+  match p with
+  { pair{_}(x)(y) => x
+  }
+
+--- Its code is entered with x, y and n, without a block for them
+let nest{a}(x: a)(y: a)(n: int): pair(a) =
+  let p = pair{a}(y)(x) in
+  if(n == 0) then p else nest{a}(first{a}(p))(y)(n - 1)
+
+let tens(p: pair(int)): int =
+  match p with
+  { pair{_}(a)(b) => 10 * a + b
+  }
+
+let sums(p: pair(list)): int =
+  match p with
+  { pair{_}(a)(b) => 10 * sum(a)(0) + sum(b)(0)
+  }
+
+let lists(i: int): int =
+  let xs = upto(i + 3)(nil) in
+  let r1 = rev(upto(i + 3)(nil))(nil) in
+  let r2 = rev(xs)(nil) in
+  let r3 = inc(xs)(nil) in
+  let r4 = inc(upto(i)(nil))(cons(0)(nil)) in
+  digest(r1)(1) + digest(r2)(2) + digest(r3)(3) + digest(r4)(4) + digest(xs)(5)
+
+let states(i: int): int =
+  let xs = upto(i)(nil) in
+  let s0 = state(i)(5)(xs) in
+  let s1 = step(s0)(i) in
+  let s2 = step(state(1)(2)(upto(2)(nil)))(i + 1) in
+  total(s0) + 3 * total(s1) + 5 * total(s2) + sum(xs)(0)
+
+let shapes(i: int): int =
+  let ys = upto(i)(nil) in
+  let g = grow(one(i))(ys)(i + 4) in
+  let h = grow(two(i)(ys))(ys)(i) in
+  weighs(g)(i)(0) + weighs(h)(i + 1)(0) + sum(ys)(0)
+
+let wides(i: int): int =
+  let xs = upto(i)(nil) in
+  let w0 = wide(i)(xs)(2)(upto(2)(nil))(upto(3)(nil)) in
+  let w1 = turn(w0)(3) in
+  let w2 = turn(wide(1)(nil)(2)(xs)(nil))(i) in
+  let w3 = turn(thin(i))(2) in
+  spans(w0)(1)(0) + spans(w1)(3)(0) + spans(w2)(5)(0) + spans(w3)(7)(0)
+
+let dests(i: int): int =
+  let xs = upto(i + 1)(nil) in
+  let m1 = double(upto(i + 2)(nil)) in
+  let m2 = double(xs) in
+  let c = to_list(count(i + 2)(stop)) in
+  digest(m1)(5) + digest(m2)(6) + digest(c)(7) + digest(c)(8) + digest(xs)(9)
+
+let pairs(i: int): int =
+  let xs = upto(i)(nil) in
+  tens(nest{int}(i)(i + 1)(i)) + sums(nest{list}(xs)(cons(i)(xs))(0))
+
+let work(i: int)(done: int): int =
+  if(i == 0) then done
+  else
+    work(i - 1)(done + lists(i) + states(i) + shapes(i) + wides(i) + dests(i)
+      + pairs(i))
+
+--- Before anything else, so that no blocks wait: burn and melt drop
+--- values whose blocks held ys, the next list takes those blocks, and ys
+--- is read after that
+let start(i: int): int =
+  let ys = upto(i)(nil) in
+  let a = burn(one(i))(ys)(2) + melt(one(i))(ys)(2) in
+  let b = sum(upto(30)(nil))(a) in
+  digest(ys)(b % 7)
+
+let main: int = work(3)(start(3))
+    |};
+
+  (* Test 277 *)
+  run_reuse_test ~name: "Which store takes the block of a match, and what stays";
+
   print_summary ()
