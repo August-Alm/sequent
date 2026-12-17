@@ -103,8 +103,10 @@ let linear ?always (dec: dec) ~(producer: bool) : bool state =
 let aside (code: code) : unit state =
   fun s -> ((), { s with aside = code :: s.aside })
 
+(* The latest first: a path that branches to another one put aside comes
+  later than that one, and Late_moves wants to see the branch first *)
 let take_aside : code state =
-  fun s -> (List.concat (List.rev s.aside), { s with aside = [] })
+  fun s -> (List.concat s.aside, { s with aside = [] })
 
 (** The code of a command, followed by what was put aside meanwhile *)
 let with_aside (code: code) : code state =
@@ -178,6 +180,25 @@ let registers_in_use (ctx: ctx) : place list =
   List.init (2 * List.length ctx) (fun n -> X (Register.location n)) @
   List.filter_map (fun (x, ct) ->
     if is_float_type ct then Some (D (symbol_float ctx x)) else None) ctx
+
+(** The integer registers that hold a value of a context: one for an int,
+    none for a float, none for the variables left out *)
+let live ?(without=[]) (ctx: ctx) : Register.t list =
+  List.concat_map (fun (x, ct) ->
+    if is_float_type ct || List.exists (Ident.equal x) without then []
+    else if is_ext_type ct then [symbol_location2 ctx x]
+    else [symbol_location1 ctx x; symbol_location2 ctx x]) ctx
+
+(** For Late_moves: what holds a value where a command begins. A held
+    block does; a kept value that was not loaded has no register. *)
+let live_at (ctx: ctx) : instruction state =
+  fun s ->
+    match s.held with
+      None -> (LIVE (live ctx), s)
+    | Some (_, kept) ->
+        let without = List.filter_map (fun c ->
+          if c.loaded then None else Some c.var) kept in
+        (LIVE (Register.held :: live ~without ctx), s)
 
 (* ========================================================================= *)
 (* Control Flow Helpers                                                      *)
@@ -911,8 +932,9 @@ let rec stores_next (decs: dec Path.tbl) (kind: kind) (kept: kept list)
 
 let rec code_command (lmap: label_map) (switch_defs: switch_defs_map)
     (cmd: checked_command) : code state =
+  let* live = live_at (get_ctx cmd) in
   let* code = command_code lmap switch_defs cmd in
-  with_aside code
+  with_aside (live :: code)
 
 and command_code (lmap: label_map) (switch_defs: switch_defs_map)
     (cmd: checked_command) : code state =
@@ -940,6 +962,7 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         We build a graph of register moves and use exchange algorithm. *)
       let graph = Array.make 32 [] in
       let floats = Array.make 32 [] in
+      let targets = ref [] in
       List.iteri (fun i (arg, ct) ->
         let src_r2 = symbol_location2 ctx arg in
         let tgt_pos = num_args - 1 - i in
@@ -947,19 +970,21 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         if is_float_type ct then
           floats.(Register.to_int (symbol_float ctx arg)) <-
             [Register.float_location tgt_pos]
-        else if is_ext_type ct then
-          graph.(Register.to_int src_r2) <- [tgt_r2]
-        else begin
+        else if is_ext_type ct then begin
+          graph.(Register.to_int src_r2) <- [tgt_r2];
+          targets := tgt_r2 :: !targets
+        end else begin
           let src_r1 = symbol_location1 ctx arg in
           let tgt_r1 = Register.location (2 * tgt_pos) in
           graph.(Register.to_int src_r1) <- [tgt_r1];
-          graph.(Register.to_int src_r2) <- [tgt_r2]
+          graph.(Register.to_int src_r2) <- [tgt_r2];
+          targets := tgt_r1 :: tgt_r2 :: !targets
         end
       ) args;
       let exchange =
         code_exhange (Array.to_list graph) @
         code_float_exchange (Array.to_list floats) in
-      return (exchange @ [B ("lab" ^ string_of_int idx)])
+      return (exchange @ [LIVE !targets; B ("lab" ^ string_of_int idx)])
 
   (* Let: construct data value 
      
@@ -1149,8 +1174,11 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       if not (Register.equal block_reg this_reg) then
         graph.(Register.to_int block_reg) <- this_reg :: graph.(Register.to_int block_reg);
       let substitute = code_exhange (Array.to_list graph) in
+      (* The method reads its block and its arguments, the jump the address *)
+      let live = LIVE (this_reg :: Register.temp :: live args) in
       return (
         substitute @
+        live ::
         (if max_idx < 1 then
           BR Register.temp :: []
         else
@@ -1170,6 +1198,8 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let k_code_reg = symbol_location2 ctx k in
       return (
         MOVR (Register.temp, k_code_reg) ::   (* Save code ptr to X2 *)
+        LIVE (Register.temp :: List.filter (fun r ->
+          not (Register.equal r k_code_reg)) (live ctx)) ::
         BR Register.temp :: [])               (* Branch via X2 *)
 
   (* AxiomDest: cut between dest producer and dest consumer
@@ -1178,6 +1208,8 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let k_code_reg = symbol_location2 ctx k in
       return (
         MOVR (Register.temp, k_code_reg) ::   (* Save code ptr to X2 *)
+        LIVE (Register.temp :: List.filter (fun r ->
+          not (Register.equal r k_code_reg)) (live ctx)) ::
         BR Register.temp :: [])               (* Branch via X2 *)
 
   (* Literal: create integer value *)
@@ -1548,11 +1580,12 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
   | CRet { ctx; v; _ } ->
       (match symbol_place ctx v with
         D _ -> failwith "main returns a float: its result is an int"
-      | X reg -> return (MOVR (Register.return2, reg) :: B "cleanup" :: []))
+      | X reg ->
+          return (MOVR (Register.return2, reg) :: LIVE [] :: B "cleanup" :: []))
 
   (* End: terminal *)
   | CEnd _ ->
-      return (B "cleanup" :: [])
+      return (LIVE [] :: B "cleanup" :: [])
 
 (** Compile a clause (branch of switch).
     tail_ctx: context after consuming scrutinee
@@ -1587,7 +1620,8 @@ and code_entry (lmap: label_map) (switch_defs: switch_defs_map)
   let* () = match kept with Some kept -> hold kind kept | None -> return () in
   let* body_code = code_command lmap switch_defs body in
   let* () = nothing_held in
-  return (loads @ body_code)
+  (* What comes in: the block, and the values beside it *)
+  return (LIVE (fresh_location1 as_ctx :: live as_ctx) :: loads @ body_code)
 
 and code_clauses (lmap: label_map) (switch_defs: switch_defs_map)
     (unique: bool) (tail_ctx: ctx)
@@ -1704,6 +1738,7 @@ let compile_def (lmap: label_map) (switch_defs: switch_defs_map)
               let* body_code = code_command lmap switch_defs branch.body in
               let* rest_branches = compile_branches rest in
               let clause =
+                LIVE (fresh_location1 tail_ctx :: live tail_ctx) ::
                 loads @
                 LAB (direct_entry_label def_idx original_idx) ::
                 body_code in
@@ -1712,7 +1747,7 @@ let compile_def (lmap: label_map) (switch_defs: switch_defs_map)
         in compile_branches branches
       in
       let* load = load_tag block_reg tag_reg in
-      with_aside (load @ dispatch tag_reg base_lab clauses)
+      with_aside (LIVE (live ctx) :: load @ dispatch tag_reg base_lab clauses)
   | _ ->
       (* Normal definition - just compile the body *)
       code_command lmap switch_defs def.body
@@ -1738,6 +1773,10 @@ let assemble (start_label: int) (sections: code list) : code =
   in
   aux start_label sections
 
+(* Of the program compiled last: the definitions that Late_moves gave up
+  on, whose moves are as written *)
+let given_up = ref 0
+
 (** Main compilation entry point for checked definitions *)
 let compile_checked (decs: dec Path.tbl) (defs: checked_definition Path.tbl)
     : code * int =
@@ -1745,6 +1784,21 @@ let compile_checked (decs: dec Path.tbl) (defs: checked_definition Path.tbl)
   let switch_defs = make_switch_defs_map defs in
   let num_defs = List.length (Path.to_list defs) in
   let sections = run_state (translate lmap switch_defs defs) num_defs decs in
+  (* The labels of the definitions, and of their clauses that a
+    constructor jumps to: "lab" and a number below num_defs, then "d.." *)
+  let entered (l: string) : bool =
+    let name = String.sub l 3 (String.length l - 3) in
+    match String.index_opt name 'd', int_of_string_opt name with
+      Some _, _ -> true
+    | None, Some n -> n < num_defs
+    | None, None -> false in
+  given_up := 0;
+  let late (section: code) : code =
+    try Aarch64.Late_moves.run ~entered section
+    with Aarch64.Late_moves.Stuck _ ->
+      incr given_up;
+      Aarch64.Late_moves.plain section in
+  let sections = List.map late sections in
   let main_args = match Path.to_list defs with
       [] -> 0
     | (_, def) :: _ -> List.length def.params

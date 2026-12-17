@@ -657,6 +657,7 @@ let step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       { st with counter = st.counter + 4 }
   
   | LAB _ -> failwith "jumped between instructions (label)"
+  | LIVE _ -> failwith "a marker of live registers in code that runs"
 
 (** Create initial state from code. The program is run with the arguments,
     its name first. *)

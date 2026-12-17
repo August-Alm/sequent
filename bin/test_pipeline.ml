@@ -7086,4 +7086,7 @@ let main: int = work(7)(0) + sum(upto(100)(nil))(0)
   (* Test 267 *)
   run_held_register_test ~name: "The register of a held block is free";
 
+  (* Test 268 *)
+  run_late_moves_test ~name: "Moves between registers are made late";
+
   print_summary ()

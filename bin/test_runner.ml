@@ -205,6 +205,13 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
           Error [Diagnostic.internal ~stage:"Emit"
             ("undefined labels: " ^ String.concat ", " labels)]
     in
+    (* Right code, but no test should lose the late moves unnoticed *)
+    let* () = match !Sequent.Compile_aarch64.given_up with
+        0 -> Ok ()
+      | n ->
+          Error [Diagnostic.internal ~stage:"Emit"
+            (Printf.sprintf "moves are not made late in %d definitions" n)]
+    in
 
     (* Print generated Aarch64 code *)
     if print_asm then begin
@@ -530,6 +537,90 @@ let run_held_register_test ~name =
       incr pass_count
   | n :: _, _ -> Printf.printf "FAIL ✗ (place %d)\n" n
   | [], n :: _ -> Printf.printf "FAIL ✗ (%d values)\n" n);
+  print_newline ()
+
+(** Moves made late: each piece of code and what becomes of it. A marker
+    says which registers hold a value; "entry" is entered from elsewhere,
+    "out" is not in the code. *)
+let run_late_moves_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open ACode in
+  let x = Register.mk in
+  let move d s = MOVR (x d, x s) in
+  let swap a b = [move 2 a; move a b; move b 2] in
+  let cases =
+    [ "a chain of moves is one move",
+      [move 4 3; move 5 4; LIVE [x 5]; B "out"],
+      Some [move 5 3; B "out"]
+    ; "a move of a register to itself is none",
+      [move 4 4; LIVE [x 4]; B "out"],
+      Some [B "out"]
+    ; "a value is read where it is",
+      [move 4 3; STR (x 4, x 6, 16); LIVE []; B "out"],
+      Some [STR (x 3, x 6, 16); B "out"]
+    ; "a swap and the same swap again are nothing",
+      swap 3 4 @ swap 3 4 @ [LIVE [x 3; x 4]; B "out"],
+      Some [B "out"]
+    ; "a swap goes through a register that is free",
+      swap 3 4 @ [LIVE [x 3; x 4]; B "out"],
+      Some [move 5 3; move 3 4; move 4 5; B "out"]
+    ; "a copy is made when the register is written",
+      [move 4 3; ADDI (x 3, x 3, 1); LIVE [x 3; x 4]; B "out"],
+      Some [move 4 3; ADDI (x 3, x 3, 1); B "out"]
+    ; "a path aside and back finds the values where they are",
+      [ move 4 3; LIVE [x 4]; CMPI (x 4, 0); BEQ "side"; ADDI (x 4, x 4, 1)
+      ; LAB "back"; LIVE [x 4]; B "out"
+      ; LAB "side"; ADDI (x 4, x 4, 2); B "back" ],
+      Some
+        [ CMPI (x 3, 0); BEQ "side"; ADDI (x 3, x 3, 1)
+        ; LAB "back"; move 4 3; B "out"
+        ; LAB "side"; ADDI (x 3, x 3, 2); B "back" ]
+    ; "a path aside puts a value back before it joins",
+      [ LIVE [x 4]; CMPI (x 4, 0); BEQ "side"
+      ; LAB "back"; LIVE [x 4]; B "out"
+      ; LAB "side"; move 6 4; ADDI (x 6, x 6, 2); move 4 6; B "back" ],
+      Some
+        [ CMPI (x 4, 0); BEQ "side"
+        ; LAB "back"; B "out"
+        ; LAB "side"; ADDI (x 6, x 4, 2); move 4 6; B "back" ]
+    ; "a jump by register reads the address where it is",
+      [move 2 6; LIVE [x 2; x 4]; BR (x 2)],
+      Some [BR (x 6)]
+    ; "a label entered from elsewhere has the values at home",
+      [move 4 3; LIVE [x 4]; LAB "entry"; B "out"],
+      Some [move 4 3; LAB "entry"; B "out"]
+    ; "a call of C has them at home too",
+      [ move 4 3; LIVE [x 4]
+      ; CALL ("f", [X (x 4)], X (x 5), [X (x 4)]); LIVE [x 5]; B "out" ],
+      Some [move 4 3; CALL ("f", [X (x 4)], X (x 5), [X (x 4)]); B "out"]
+    ; "the list of blocks stays in its register",
+      [move 4 0; MOVR (x 0, x 5); LIVE [x 4]; B "out"],
+      Some [move 4 0; MOVR (x 0, x 5); B "out"]
+    ; "with every register in use a swap cannot be made late",
+      swap 3 4 @ [B "out"],
+      None
+    ] in
+  let late code =
+    try Some (Aarch64.Late_moves.run ~entered:(( = ) "entry") code)
+    with Aarch64.Late_moves.Stuck _ -> None in
+  let show = function
+      None -> "  (as it was)"
+    | Some code ->
+        String.concat "; " (List.map (fun i ->
+          match i with
+            CALL (f, _, _, _) -> "CALL " ^ f
+          | i -> String.trim (Code.emit i)) code) in
+  let wrong = List.filter_map (fun (what, code, expected) ->
+    let got = late code in
+    Printf.printf "%s:\n  %s\n  => %s\n" what (show (Some code)) (show got);
+    if got = expected then None else Some what) cases in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
 (** What the checks without compiling report: [front] are the codes that

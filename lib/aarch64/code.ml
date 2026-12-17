@@ -167,6 +167,10 @@ type instruction =
     result goes, and the registers that are in use and have to survive the
     call *)
   | CALL of string * place list * place * place list
+  (* No instruction: of the registers for values, the scratch one and the
+    held one, only these hold something that is read later. For
+    Late_moves, which takes it out. *)
+  | LIVE of Register.t list
 
 type code = instruction list
 
@@ -298,6 +302,8 @@ module Code = struct
     | BPL label -> Printf.sprintf "BPL %s" label
     | LAB label -> Printf.sprintf "\n%s:" label
     | CALL (name, args, res, live) -> emit_call name args res live
+    | LIVE live ->
+        "// live: " ^ String.concat ", " (List.map x live)
 
   let emit_all code = String.concat "\n" (List.map emit code)
 
