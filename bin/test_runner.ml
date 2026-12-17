@@ -623,6 +623,409 @@ let run_late_moves_test ~name =
   | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
+(** A copy that is matched next is lent: what the code generator finds at
+    a substitute. No source gives a drop between a copy and its match, so
+    the terms are written in Axil here. *)
+let run_lent_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open Axil.Types.AxilBase in
+  let open Axil.Types.AxilTypes in
+  let int = Ext Common.External.Int in
+  let v = Ident.mk "v" and w = Ident.mk "w" and x = Ident.mk "x" in
+  let a = Ident.mk "a" and b = Ident.mk "b" and c = Ident.mk "c" in
+  let n = Ident.mk "n" in
+  let d = Path.of_string "d" in
+  let path = Path.of_string "box" in
+  let mk: xtor =
+    { name = Path.of_string "box_mk"; quantified = []; existentials = []
+    ; argument_types = [Prd int]; main = Sgn (path, []); original_index = 0 } in
+  let box: dec =
+    { name = path; data_sort = Common.Types.Data; usage = Common.Uses.Unr
+    ; param_kinds = []; type_args = []; xtors = [mk] } in
+  let box_typ = Prd (Sgn (path, [])) in
+  let matched u = ATerms.Switch (u, box, [(mk.name, [], [n], ATerms.End)]) in
+  let sub mapping body = ATerms.Substitute (mapping, body) in
+  let same = List.map (fun u -> (u, u)) in
+  let copy = (a, v) :: (b, v) :: same [w; x] in
+  let values = [(v, box_typ); (w, box_typ); (x, Prd int)] in
+  let copies = [(a, box_typ); (b, box_typ); (w, box_typ); (x, Prd int)] in
+  let after: ATerms.definition =
+    { path = Path.of_string "after"; term_params = copies
+    ; body = ATerms.End } in
+  (* At the substitute that a definition of these parameters starts with *)
+  let lent params (body: ATerms.command) =
+    let def: ATerms.definition = { path = d; term_params = params; body } in
+    let defs = Path.of_list [(def.path, def); (after.path, after)] in
+    match (Axil.Checked.check_definition defs def).body with
+      Axil.Checked.CSubstitute { src_ctx; mapping; body; _ } ->
+        Option.map (fun (source, copy) -> (Ident.name source, Ident.name copy))
+          (Sequent.Compile_aarch64.lent_copy src_ctx mapping body)
+    | _ -> failwith "not a substitute" in
+  let again = sub ((c, a) :: (n, a) :: same [b; w; x]) (matched c) in
+  let cases =
+    [ "a copy is matched at once",
+      lent values (sub copy (matched a)), Some ("v", "a")
+    ; "one of three copies is matched",
+      lent values (sub ((c, v) :: copy) (matched c)), Some ("v", "c")
+    ; "a value is built between",
+      lent values (sub copy (ATerms.Lit (1L, n, ATerms.Let
+        { v = c; dec = box; xtor = mk.name; captured_ctx = [n]
+        ; remaining_ctx = [a; b; w; x]
+        ; body = sub (same [a; c; b; w; x]) (matched a) }))),
+      Some ("v", "a")
+    ; "the copy gets another name between",
+      lent values (sub copy (sub ((c, a) :: same [b; w; x]) (matched c))),
+      Some ("v", "a")
+    ; "an int is dropped between",
+      lent values (sub copy (sub (same [a; b; w]) (matched a))),
+      Some ("v", "a")
+    ; "a value is dropped where the copy is made",
+      lent values (sub ((a, v) :: (b, v) :: same [x]) (matched a)),
+      Some ("v", "a")
+    ; "another value is dropped between",
+      lent values (sub copy (sub (same [a; b; x]) (matched a))), None
+    ; "the other copy is dropped between",
+      lent values (sub copy (sub (same [a; w; x]) (matched a))), None
+    ; "the copy is copied again: where it is made", lent values (sub copy again),
+      None
+    ; "the copy is copied again: where that is", lent copies again,
+      Some ("a", "c")
+    ; "a value is moved and matched",
+      lent values (sub ((a, v) :: same [w; x]) (matched a)), None
+    ; "another value is matched",
+      lent values (sub ((w, w) :: (a, v) :: (b, v) :: same [x]) (matched w)),
+      None
+    ; "a jump comes before the match",
+      lent values (sub copy (ATerms.Jump (after.path, [a; b; w; x]))), None
+    ; "a branch comes before the match",
+      lent values (sub copy (ATerms.If
+        (Common.External.Nonzero x, matched a, matched a))), None
+    ] in
+  let wrong = List.filter_map (fun (what, got, expected) ->
+    Printf.printf "%s: %s\n" what
+      (match got with
+        Some (source, copy) -> source ^ " is lent as " ^ copy
+      | None -> "nothing is lent");
+    if got = expected then None else Some what) cases in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
+(** A main written in Axil, with the definitions it jumps to: they have
+    to pass the Axil check, and are compiled and run *)
+let run_axil_program ?(defs=[]) ~name ~expected
+    (decs: Axil.Types.AxilTypes.dec list) (body: ATerms.command) =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let main: ATerms.definition =
+    { path = Path.of_string "main"; term_params = []; body } in
+  let decs = Path.of_list
+    (List.map (fun (d: Axil.Types.AxilTypes.dec) -> (d.name, d)) decs) in
+  List.iter (fun (def: ATerms.definition) ->
+    Printf.printf "%s:\n%s\n\n" (Path.name def.path)
+      (APrint.command_to_string def.body)) (main :: defs);
+  let table = Path.of_list
+    (List.map (fun (def: ATerms.definition) -> (def.path, def)) defs) in
+  let ctx = ATerms.make_tc_context decs table in
+  let checked = List.find_map (fun def ->
+    match ATerms.check_def ctx def with Ok _ -> None | Error e -> Some e)
+    (main :: defs) in
+  let ran =
+    match Pipe.EmitStage.compile Pipe.EmitStage.AARCH64 decs main table with
+      Ok (code, _) -> Pipe.EmitStage.eval ~max_steps:5000 code
+    | Error reports -> Error (Diagnostic.render_all reports) in
+  (match checked, ran with
+    Some e, _ ->
+      Printf.printf "FAIL ✗ (%s)\n" (APrint.check_error_to_string e)
+  | None, Error msg -> Printf.printf "FAIL ✗: %s\n" msg
+  | None, Ok (actual, _, _) when actual <> expected ->
+      Printf.printf "FAIL ✗ (expected %d, got %d)\n" expected actual
+  | None, Ok _ when !Sequent.Compile_aarch64.given_up <> 0 ->
+      Printf.printf "FAIL ✗ (moves are not made late)\n"
+  | None, Ok _ ->
+      Printf.printf "PASS ✓ (expected %d)\n" expected;
+      incr pass_count);
+  print_newline ()
+
+(** A lent match that is run, on terms that no source gives. The root of
+    an alloc is copied and matched while it leads to the value it was
+    filled with. Of three copies one is matched and one dropped. Blocks
+    are taken after each: one that was given back too early is written
+    over before its other copy is read. *)
+let run_lent_axil_test ~name ~expected =
+  let open Axil.Types.AxilBase in
+  let open Axil.Types.AxilTypes in
+  let module E = Common.External in
+  let var = Ident.mk in
+  let path = Path.of_string "box" in
+  let mk: xtor =
+    { name = Path.of_string "box_mk"; quantified = []; existentials = []
+    ; argument_types = [Prd (Ext E.Int)]; main = Sgn (path, [])
+    ; original_index = 0 } in
+  let box: dec =
+    { name = path; data_sort = Common.Types.Data; usage = Common.Uses.Unr
+    ; param_kinds = []; type_args = []; xtors = [mk] } in
+  let box_typ = Sgn (path, []) in
+  let same = List.map (fun u -> (u, u)) in
+  let keep vars body = ATerms.Substitute (same vars, body) in
+  (* let g = box_mk(n), beside the values of rest *)
+  let boxed n g rest body =
+    let h = var "h" in
+    ATerms.Lit (n, h, ATerms.Let
+      { v = g; dec = box; xtor = mk.name; captured_ctx = [h]
+      ; remaining_ctx = rest; body }) in
+  let rec built boxes made rest body =
+    match boxes with
+      [] -> body
+    | (g, n) :: more ->
+        boxed n g (made @ rest) (built more (g :: made) rest body) in
+  let opened u n body = ATerms.Switch (u, box, [(mk.name, [], [n], body)]) in
+  (* into = x * weight + y *)
+  let added x weight y into body =
+    let t = var "t" in
+    ATerms.Binop (E.Mul, x, E.Literal weight, t,
+      ATerms.Binop (E.Add, t, E.Variable y, into, body)) in
+  let rec opened_all boxes sum body =
+    match boxes with
+      [] -> body sum
+    | (g, _) :: more ->
+        let n = var ("n" ^ Ident.name g) and next = var ("s" ^ Ident.name g) in
+        keep (g :: List.map fst more @ [sum])
+          (opened g n (added n 1L sum next (opened_all more next body))) in
+  let v = var "v" and d = var "d" and b = var "b" in
+  let a = var "a" and c = var "c" and e = var "e" in
+  let e1 = var "e1" and e2 = var "e2" and e3 = var "e3" in
+  let f1 = var "f1" and g0 = var "g0" in
+  let m = var "m" and k = var "k" and j = var "j" and i = var "i" in
+  let s1 = var "s1" and s2 = var "s2" and s3 = var "s3" in
+  let boxes = [(var "g1", 9L); (var "g2", 11L); (var "g3", 13L); (var "g4", 15L)] in
+  let result sum = keep [sum] (ATerms.Ret (Ext E.Int, sum)) in
+  (* In e, s1: a value is built and e1 gets another name before it is
+    matched; e3 is dropped after that, and e2 is read last *)
+  let three =
+    ATerms.Substitute ((e1, e) :: (e2, e) :: (e3, e) :: same [s1],
+      boxed 1L g0 [e1; e2; e3; s1]
+        (ATerms.Substitute ((f1, e1) :: same [g0; e2; e3; s1],
+          opened f1 j (added j 1L s1 s2
+            (keep [e2; s2]
+              (built boxes [] [e2; s2]
+                (keep (e2 :: List.map fst boxes @ [s2])
+                  (opened e2 i
+                    (added i 3L s2 s3 (opened_all boxes s3 result))))))))))
+  in
+  (* The root v is filled with b; c is read after a block was taken *)
+  let body =
+    ATerms.Alloc (v, d, box_typ,
+      boxed 7L b [d; v]
+        (keep [d; b; v]
+          (ATerms.Fill (d, b, box_typ,
+            ATerms.Substitute ([(a, v); (c, v)],
+              opened a m
+                (boxed 100L e [m; c]
+                  (keep [c; e; m]
+                    (opened c k
+                      (added k 10L m s1 (keep [e; s1] three)))))))))) in
+  run_axil_program ~name ~expected [box] body
+
+(** Thunks that are run, on terms that no source gives. A thunk is the
+    words of its closure, and the root of an alloc at its type is told
+    from it by its second word. Such a root is copied, and one copy called
+    while the other still needs the root; the other goes into a second
+    root and is called through both, by a definition that starts with the
+    match. Then a thunk that is no root, called as a copy and once more:
+    a block is taken between, so a closure given back at the first call
+    is written over. The last thunk goes straight to the clause of a
+    definition. *)
+let run_thunk_axil_test ~name ~expected =
+  let open Axil.Types.AxilBase in
+  let open Axil.Types.AxilTypes in
+  let module E = Common.External in
+  let module Prim = Common.Types.Prim in
+  let var = Ident.mk in
+  let int = Ext E.Int in
+  let fn_path = Path.of_string "fn" in
+  let apply: xtor =
+    { name = Path.of_string "fn_apply"; quantified = []; existentials = []
+    ; argument_types = [Cns int; Prd int]; main = Sgn (fn_path, [])
+    ; original_index = 0 } in
+  let fn: dec =
+    { name = fn_path; data_sort = Common.Types.Codata; usage = Common.Uses.Unr
+    ; param_kinds = []; type_args = []; xtors = [apply] } in
+  let thunk: xtor =
+    { name = Prim.thunk_sym; quantified = []; existentials = []
+    ; argument_types = [Cns (Sgn (fn_path, []))]
+    ; main = Sgn (Prim.raise_sym, []); original_index = 0 } in
+  let raise_dec: dec =
+    { name = Prim.raise_sym; data_sort = Common.Types.Data
+    ; usage = Common.Uses.Unr; param_kinds = []; type_args = []
+    ; xtors = [thunk] } in
+  let thunk_typ = Sgn (Prim.raise_sym, []) in
+  let same = List.map (fun u -> (u, u)) in
+  let keep vars body = ATerms.Substitute (same vars, body) in
+  (* c = new { apply(k, x) => k(x op h) }, which holds h, beside rest *)
+  let closure op h c rest body =
+    let k = var "k" and x = var "x" and r = var "r" in
+    ATerms.New
+      { v = c; dec = fn; captured_ctx = [h]; remaining_ctx = rest
+      ; branches = [(apply.name, [], [k; x],
+          ATerms.Binop (op, x, E.Variable h, r,
+            keep [k; r] (ATerms.Axiom (E.Int, r, k))))]
+      ; body } in
+  let wrapped c t rest body =
+    ATerms.Let
+      { v = t; dec = raise_dec; xtor = thunk.name; captured_ctx = [c]
+      ; remaining_ctx = rest; body } in
+  (* let t = thunk(a closure for x op n), beside rest *)
+  let func op n t rest body =
+    let h = var "h" and c = var "c" in
+    ATerms.Lit (n, h, closure op h c rest (wrapped c t rest body)) in
+  let invoked g k x = ATerms.Invoke (g, fn, apply.name, [k; x]) in
+  (* call(f, k, x) = k(f(x)): it starts with the match of f *)
+  let call: ATerms.definition =
+    let f = var "f" and g = var "g" and k = var "k" and x = var "x" in
+    { path = Path.of_string "call"
+    ; term_params = [(f, Prd thunk_typ); (k, Cns int); (x, Prd int)]
+    ; body = ATerms.Switch (f, raise_dec,
+        [(thunk.name, [], [g], invoked g k x)]) } in
+  (* finish(f) returns f(20) *)
+  let finish: ATerms.definition =
+    let f = var "f" and g = var "g" and k = var "k" and x = var "x" in
+    let q = var "q" and r = var "r" and fin = var "fin" in
+    { path = Path.of_string "finish"; term_params = [(f, Prd thunk_typ)]
+    ; body = ATerms.Switch (f, raise_dec, [(thunk.name, [], [g],
+        ATerms.Lit (20L, x, ATerms.Lit (0L, q,
+          keep [q; g; x] (ATerms.NewInt
+            { ty = E.Int; k; v = r; captured_ctx = [q]
+            ; remaining_ctx = [g; x]
+            ; branch = ATerms.Binop (E.Add, r, E.Variable q, fin,
+                keep [fin] (ATerms.Ret (int, fin)))
+            ; cont = keep [g; k; x] (invoked g k x) }))))]) } in
+  (* r = f(x), then the rest with what is kept; f is not kept. What a
+    closure holds is at the head of the context when it is made. *)
+  let called ?(by_jump=false) f x r kept rest =
+    let k = var "k" and g = var "g" in
+    keep (kept @ [f; x]) (ATerms.NewInt
+      { ty = E.Int; k; v = r; captured_ctx = kept; remaining_ctx = [f; x]
+      ; branch = rest
+      ; cont = keep [f; k; x]
+          (if by_jump then ATerms.Jump (call.path, [f; k; x])
+           else ATerms.Switch (f, raise_dec,
+             [(thunk.name, [], [g], invoked g k x)]))
+      }) in
+  let v1 = var "v1" and d1 = var "d1" and v2 = var "v2" and d2 = var "d2" in
+  let t = var "t" and a = var "a" and b = var "b" in
+  let t2 = var "t2" and t3 = var "t3" and t4 = var "t4" in
+  let x = var "x" and z = var "z" and w = var "w" in
+  let r1 = var "r1" and r2 = var "r2" and r3 = var "r3" and r4 = var "r4" in
+  let s2 = var "s2" and out = var "out" in
+  let c5 = var "c5" and t5 = var "t5" in
+  (* In w, r4: a thunk that is made and passed on alone *)
+  let last =
+    ATerms.Binop (E.Add, r4, E.Variable w, out,
+      keep [out]
+        (closure E.Add out c5 []
+          (wrapped c5 t5 [] (ATerms.Jump (finish.path, [t5]))))) in
+  (* In z, r2: a thunk that is no root, called as a copy and once more *)
+  let twice =
+    ATerms.Binop (E.Add, r2, E.Variable z, s2,
+      keep [s2]
+        (func E.Mul 7L t2 [s2]
+          (ATerms.Substitute ((t3, t2) :: (t4, t2) :: same [s2],
+            called t3 s2 r3 [t4]
+              (ATerms.Lit (3L, w, called t4 r3 r4 [w] last)))))) in
+  (* In b, r1: the root b goes into a second root, which call gets *)
+  let nested =
+    ATerms.Alloc (v2, d2, thunk_typ,
+      keep [d2; b; v2; r1]
+        (ATerms.Fill (d2, b, thunk_typ,
+          ATerms.Lit (1000L, z, called ~by_jump:true v2 r1 r2 [z] twice)))) in
+  let body =
+    ATerms.Alloc (v1, d1, thunk_typ,
+      func E.Add 5L t [d1; v1]
+        (keep [d1; t; v1]
+          (ATerms.Fill (d1, t, thunk_typ,
+            ATerms.Substitute ([(a, v1); (b, v1)],
+              ATerms.Lit (1L, x, called a x r1 [b] nested)))))) in
+  run_axil_program ~defs:[call; finish] ~name ~expected [fn; raise_dec] body
+
+(** What a let or a new holds is the head of the context, and the rest of
+    it goes on in its order: the code generator reads the values by their
+    places. The Axil check refuses every other split; a substitute before
+    the binding makes the right one. *)
+let run_split_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open Axil.Types.AxilBase in
+  let open Axil.Types.AxilTypes in
+  let int = Ext Common.External.Int in
+  let a = Ident.mk "a" and b = Ident.mk "b" and c = Ident.mk "c" in
+  let f = Ident.mk "f" and p = Ident.mk "p" in
+  let dec name data_sort xtors: dec =
+    { name; data_sort; usage = Common.Uses.Unr; param_kinds = []
+    ; type_args = []; xtors } in
+  let obj = dec (Path.of_string "obj") Common.Types.Codata [] in
+  let box_path = Path.of_string "box" in
+  let mk: xtor =
+    { name = Path.of_string "box_mk"; quantified = []; existentials = []
+    ; argument_types = [Prd int]; main = Sgn (box_path, [])
+    ; original_index = 0 } in
+  let box = dec box_path Common.Types.Data [mk] in
+  let decs = Path.of_list [(obj.name, obj); (box.name, box)] in
+  (* The context is a, b, c *)
+  let check (body: ATerms.command) =
+    let def: ATerms.definition =
+      { path = Path.of_string "d"
+      ; term_params = [(a, Prd int); (b, Prd int); (c, Prd int)]; body } in
+    let defs = Path.of_list [(def.path, def)] in
+    ATerms.check_def (ATerms.make_tc_context decs defs) def in
+  let forms: (string * (Ident.t list -> Ident.t list -> ATerms.command)) list =
+    [ "let", (fun held rest -> ATerms.Let
+        { v = f; dec = box; xtor = mk.name; captured_ctx = held
+        ; remaining_ctx = rest; body = ATerms.End })
+    ; "new", (fun held rest -> ATerms.New
+        { v = f; dec = obj; captured_ctx = held; remaining_ctx = rest
+        ; branches = []; body = ATerms.End })
+    ; "new at an int", (fun held rest -> ATerms.NewInt
+        { ty = Common.External.Int; k = f; v = p; captured_ctx = held
+        ; remaining_ctx = rest; branch = ATerms.End; cont = ATerms.End })
+    ; "new at a destination", (fun held rest -> ATerms.NewDest
+        { k = f; d = p; ty = int; captured_ctx = held; remaining_ctx = rest
+        ; branch = ATerms.End; cont = ATerms.End })
+    ] in
+  let accepted = function Ok _ -> true | Error _ -> false in
+  let refused = function
+      Error (ATerms.ContextSplit _) -> true | _ -> false in
+  let splits =
+    [ "the head held", [a], [b; c], accepted
+    ; "another value held", [b], [a; c], refused
+    ; "the rest in another order", [a], [c; b], refused
+    ; "a value neither held nor passed on", [a], [b], refused
+    ; "a value held and passed on", [a], [a; b; c], refused
+    ] in
+  let names vars = String.concat ", " (List.map Ident.name vars) in
+  let wrong = List.concat_map (fun (form, term) ->
+    List.filter_map (fun (what, held, rest, expected) ->
+      let result = check (term held rest) in
+      Printf.printf "%s holds %s, then %s: %s\n" form (names held) (names rest)
+        (match result with
+          Ok _ -> "accepted"
+        | Error e -> APrint.check_error_to_string e);
+      if expected result then None else Some (form ^ ", " ^ what)) splits
+  ) forms in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
 (** What the checks without compiling report: [front] are the codes that
     the type check gives, [whole] those of all checks. Each report is also
     written as JSON and read back. *)

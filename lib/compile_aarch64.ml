@@ -33,6 +33,8 @@ type progress =
   ; decs: dec Path.tbl
   (* A released block of that kind is in Register.held *)
   ; held: (kind * kept list) option
+  (* A copy that was made without a count: the next match only reads it *)
+  ; lent: var option
   }
 
 type 'a state = progress -> 'a * progress
@@ -43,7 +45,8 @@ let bind (m: 'a state) (f: 'a -> 'b state) : 'b state =
 let ( let* ) = bind
 
 let run_state (m: 'a state) (label: int) (decs: dec Path.tbl) : 'a =
-  let (a, s) = m { next_label = label; aside = []; decs; held = None } in
+  let (a, s) =
+    m { next_label = label; aside = []; decs; held = None; lent = None } in
   if s.aside <> [] then failwith "code left aside at the end" else a
 
 let fresh_label : int state =
@@ -65,6 +68,33 @@ let take_held (kind: kind) : kept list option state =
 let nothing_held : unit state =
   fun s ->
     if s.held = None then ((), s) else failwith "a held block was not taken"
+
+let lend (v: var) : unit state =
+  fun s ->
+    if s.lent <> None then failwith "two values are lent at once";
+    ((), { s with lent = Some v })
+
+(** Whether the value that a match takes is the one lent: this ends it *)
+let take_lent (v: var) : bool state =
+  fun s ->
+    match s.lent with
+      Some x when Ident.equal x v -> (true, { s with lent = None })
+    | _ -> (false, s)
+
+let nothing_lent : unit state =
+  fun s ->
+    if s.lent = None then ((), s) else failwith "a lent value was not matched"
+
+(** At a substitute, given as (target, source): the lent value goes on
+    under the name of its target *)
+let substitute_lent (mapping: (var * var) list) : unit state =
+  fun s ->
+    match s.lent with
+      None -> ((), s)
+    | Some x ->
+        (match List.filter (fun (_, src) -> Ident.equal src x) mapping with
+          [(tgt, _)] -> ((), { s with lent = Some tgt })
+        | _ -> failwith "a lent value is copied or dropped")
 
 (** The kept values after a substitute, given as (target, source): each
     goes on under the name of its target. One that is copied or dropped
@@ -575,7 +605,8 @@ let block_fields (vars: ctx) (first: int) : int list =
     if is_ext_type ct then [] else [first - i]) vars)
 
 (** Load remaining values from linked blocks. *)
-let rec load_rest ?(unique=false) (xs: ctx) (as_ctx: ctx) : code state =
+let rec load_rest ?(unique=false) ?(borrowed=false) (xs: ctx) (as_ctx: ctx)
+    : code state =
   match xs with
   | [] -> return []
   | _ ->
@@ -584,11 +615,14 @@ let rec load_rest ?(unique=false) (xs: ctx) (as_ctx: ctx) : code state =
       let rest_ctx = rest @ as_ctx in
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
-      let* load_rest_code = load_rest ~unique rest as_ctx in
+      let* load_rest_code = load_rest ~unique ~borrowed rest as_ctx in
+      let values = block_fields vars (Offset.fields_per_block - 2) in
       (* The last field links the block before *)
-      let* release = release_block ~unique accu this
-        ((Offset.fields_per_block - 1) ::
-         block_fields vars (Offset.fields_per_block - 2)) in
+      let* release =
+        if borrowed then share_fields accu this values
+        else
+          release_block ~unique accu this
+            ((Offset.fields_per_block - 1) :: values) in
       return (
         load_rest_code @
         release @
@@ -603,9 +637,11 @@ let rec load_rest ?(unique=false) (xs: ctx) (as_ctx: ctx) : code state =
     closure: the first block is that of a closure: see release_block
     unique: no block of the environment is shared
     hold: the first block is not released: it waits in Register.held, and
-    these fields of it are not loaded *)
-let load ?(closure=false) ?(unique=false) ?hold (xs: ctx) (as_ctx: ctx)
-    : code state =
+    these fields of it are not loaded
+    borrowed: the value stays with another name of it: no block is given
+    back or tested, and what the blocks hold is shared *)
+let load ?(closure=false) ?(unique=false) ?(borrowed=false) ?hold
+    (xs: ctx) (as_ctx: ctx) : code state =
   match xs with
     [] -> return []
   | _ ->
@@ -614,13 +650,13 @@ let load ?(closure=false) ?(unique=false) ?hold (xs: ctx) (as_ctx: ctx)
       let rest_ctx = rest @ as_ctx in
       let this = fresh_location1 rest_ctx in
       let accu = fresh_location2 rest_ctx in
-      let* load_rest_code = load_rest ~unique rest as_ctx in
+      let* load_rest_code = load_rest ~unique ~borrowed rest as_ctx in
+      let values = block_fields vars (Offset.fields_per_block - 1) in
       let* release =
         match hold with
           Some _ -> return (MOVR (Register.held, this) :: [])
-        | None ->
-            release_block ~closure ~unique accu this
-              (block_fields vars (Offset.fields_per_block - 1)) in
+        | None when borrowed -> share_fields accu this values
+        | None -> release_block ~closure ~unique accu this values in
       return (
         load_rest_code @
         release @
@@ -644,18 +680,23 @@ let clear_blocks (into: Register.t) (fields: int list) : code =
     MOVI (Register.temp, 0L) ::
     List.map (fun k -> STR (Register.temp, into, Offset.field1 k)) fields
 
-(** Leaves the tag of the value in tag_reg and its constructor block in
-    block_reg. The block of a filled root destination is followed aside. *)
-let load_tag (block_reg: Register.t) (tag_reg: Register.t) : code state =
-  let* loop_lab = fresh_label in
+(** Aside: from the root of an alloc in block_reg to the value that it was
+    filled with, block and second word, and on to the label [back]. Gives
+    the label of that path.
+    borrowed: see load; the root stays as it is. *)
+let follow_root ~(borrowed: bool) (block_reg: Register.t)
+    (word_reg: Register.t) (back: string) : string state =
   let* follow_lab = fresh_label in
   let* owned_lab = fresh_label in
-  let* done_lab = fresh_label in
   let lab n = "lab" ^ string_of_int n in
   let* share = share_block block_reg in
   let* () = aside (
     LAB (lab follow_lab) ::
-    LDR (tag_reg, block_reg, Offset.field2 0) ::
+    LDR (word_reg, block_reg, Offset.field2 0) ::
+    (if borrowed then
+      LDR (block_reg, block_reg, Offset.field1 0) ::
+      B back :: []
+    else
     LDR (Register.temp, block_reg, Offset.reference_count) ::
     CMPI (Register.temp, 0) ::
     BEQ (lab owned_lab) ::
@@ -664,22 +705,61 @@ let load_tag (block_reg: Register.t) (tag_reg: Register.t) : code state =
     STR (Register.temp, block_reg, Offset.reference_count) ::
     LDR (block_reg, block_reg, Offset.field1 0) ::
     share @
-    B (lab loop_lab) ::
+    B back ::
     (* Unique: the value moves out and the block is freed *)
     LAB (lab owned_lab) ::
     LDR (Register.temp, block_reg, Offset.field1 0) ::
     STR (Register.heap, block_reg, Offset.next_element) ::
     MOVR (Register.heap, block_reg) ::
     MOVR (block_reg, Register.temp) ::
-    B (lab loop_lab) :: []) in
+    B back :: [])) in
+  return (lab follow_lab)
+
+(** Leaves the tag of the value in tag_reg and its constructor block in
+    block_reg. The block of a filled root destination is followed aside.
+    borrowed: see load; the root stays as it is. *)
+let load_tag ?(borrowed=false) (block_reg: Register.t) (tag_reg: Register.t)
+    : code state =
+  let* loop_lab = fresh_label in
+  let* done_lab = fresh_label in
+  let lab n = "lab" ^ string_of_int n in
+  let* follow = follow_root ~borrowed block_reg tag_reg (lab loop_lab) in
   return (
     LAB (lab loop_lab) ::
     CMPI (block_reg, 0) ::
     BEQ (lab done_lab) ::
     LDR (tag_reg, block_reg, Offset.data_tag) ::
     CMPI (tag_reg, indirect_tag) ::
-    BEQ (lab follow_lab) ::
+    BEQ follow ::
     LAB (lab done_lab) :: [])
+
+(* ========================================================================= *)
+(* Thunks                                                                    *)
+(* ========================================================================= *)
+(* raise.thunk has one constructor and one field, a closure. The types need
+  it; in memory a thunk is the two words of its closure. No block is made
+  for it and its match loads nothing. The only other value of such a type
+  is the root of an alloc: its second word is the mark of alloc, which no
+  address of code is. *)
+
+let is_thunk (xtor: Path.t) : bool =
+  Path.equal xtor Common.Types.Prim.thunk_sym
+
+(** The match of a thunk: its registers have what it holds, or the root of
+    an alloc, which is followed aside.
+    borrowed: another name of the value has its count; what it holds gets
+    one of its own. *)
+let unwrap_thunk ?(borrowed=false) (block_reg: Register.t)
+    (code_reg: Register.t) : code state =
+  let* test_lab = fresh_label in
+  let test = "lab" ^ string_of_int test_lab in
+  let* follow = follow_root ~borrowed block_reg code_reg test in
+  let* share = if borrowed then share_block block_reg else return [] in
+  return (
+    LAB test ::
+    CMPI (code_reg, Int64.to_int Offset.alloc_sentinel) ::
+    BEQ follow ::
+    share)
 
 (* ========================================================================= *)
 (* Branch Table Generation                                                   *)
@@ -885,7 +965,8 @@ let rec stores_next (decs: dec Path.tbl) (kind: kind) (kept: kept list)
   if not (leaves_held (get_ctx cmd)) then None
   else
   match cmd with
-    CLet { v; dec; args; tail_ctx; body; _ } when kind = Data && args <> [] ->
+    CLet { v; dec; xtor; args; tail_ctx; body; _ }
+    when kind = Data && args <> [] && not (is_thunk xtor) ->
       (* Not a value that may go straight to a clause, without a block *)
       (match body with
         CJump { args = [(u, _)]; _ } when Ident.equal u v && tail_ctx = [] ->
@@ -919,6 +1000,67 @@ let rec stores_next (decs: dec Path.tbl) (kind: kind) (kept: kept list)
   | CRet _ | CEnd _ -> None
 
 (* ========================================================================= *)
+(* A Copy That Is Matched                                                    *)
+(* ========================================================================= *)
+(* A value is copied and one copy matched at once: a function is kept for
+  later and called now. The copy would raise the count, and the match
+  find the block shared, lower the count and share what the block holds.
+  Instead the copy gets no count and the match shares what the block
+  holds: the count is not read or written. Between the two the count is
+  one too low, so nothing may drop a value there: it could be another
+  copy, and its block would be taken for free. *)
+
+(** The variable that the code from a command matches before it branches
+    or leaves, under its name at the command, if it is neither copied nor
+    bound on the way and no value with a block is dropped there *)
+let rec matched_next (cmd: checked_command) : var option =
+  (* Through a command that leaves these variables as they are *)
+  let after ?(but=[]) (rest: ctx) body =
+    match matched_next body with
+      Some v when List.exists (fun (x, _) -> Ident.equal x v) rest
+          && not (List.exists (Ident.equal v) but) ->
+        Some v
+    | _ -> None in
+  match cmd with
+    CSwitch { v; _ } -> Some v
+  | CSubstitute { src_ctx; mapping; body; _ } ->
+      let targets x = List.filter (fun (_, src) -> Ident.equal src x) mapping in
+      let drops = List.exists (fun (x, ct) ->
+        not (is_ext_type ct) && targets x = []) src_ctx in
+      (match matched_next body with
+        Some v when not drops ->
+          (match List.find_opt (fun (tgt, _) -> Ident.equal tgt v) mapping with
+            Some (_, src) when List.length (targets src) = 1 -> Some src
+          | _ -> None)
+      | _ -> None)
+  | CLet { tail_ctx; body; _ } | CFill { tail_ctx; body; _ }
+  | CUnfold { tail_ctx; body; _ } -> after tail_ctx body
+  | CNew { remaining_ctx; body; _ } -> after remaining_ctx body
+  | CNewInt { remaining_ctx; cont_body; _ }
+  | CNewDest { remaining_ctx; cont_body; _ } -> after remaining_ctx cont_body
+  | CLit { ctx; body; _ } | CBinop { ctx; body; _ } | CUnop { ctx; body; _ }
+  | CExtern { ctx; body; _ } | CAlloc { ctx; body; _ } -> after ctx body
+  | CTake { ctx; p; body; _ } -> after ~but:[p] ctx body
+  | CPut { ctx; p; v; body; _ } -> after ~but:[p; v] ctx body
+  | CInvoke _ | CJump _ | CAxiom _ | CAxiomDest _ | CIf _ | CRet _
+  | CEnd _ -> None
+
+(** At a substitute, given as (target, source): a source with a block that
+    is copied, and the copy of it that the body matches next *)
+let lent_copy (src_ctx: ctx) (mapping: (var * var) list)
+    (body: checked_command) : (var * var) option =
+  match matched_next body with
+    None -> None
+  | Some v ->
+      List.find_map (fun (tgt, src) ->
+        let copies =
+          List.filter (fun (_, s) -> Ident.equal s src) mapping in
+        if Ident.equal tgt v && List.length copies > 1
+           && List.exists (fun (x, ct) ->
+                Ident.equal x src && not (is_ext_type ct)) src_ctx
+        then Some (src, v) else None) mapping
+
+(* ========================================================================= *)
 (* Main Code Generation                                                      *)
 (* ========================================================================= *)
 
@@ -942,7 +1084,16 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
   (* Substitute: explicit structural rules *)
     CSubstitute { src_ctx; mapping; tgt_ctx; body } ->
       let usage = transpose src_ctx mapping in
-      let* weaken_contract = code_weakening_contraction src_ctx usage in
+      let* () = substitute_lent mapping in
+      (* A copy that the code matches next is lent: it is not counted *)
+      let lent = lent_copy src_ctx mapping body in
+      let* () = match lent with Some (_, v) -> lend v | None -> return () in
+      let counted = List.map (fun (x, targets) ->
+        match lent with
+          Some (y, v) when Ident.equal x y ->
+            (x, List.filter (fun t -> not (Ident.equal t v)) targets)
+        | _ -> (x, targets)) usage in
+      let* weaken_contract = code_weakening_contraction src_ctx counted in
       (* A value that waits in the held block has no register to move *)
       let* unloaded = substitute_held mapping in
       let moves = List.map (fun (v, targets) ->
@@ -951,6 +1102,7 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let (graph, floats) = connections src_ctx tgt_ctx moves in
       let exchange = code_exhange graph @ code_float_exchange floats in
       let* rest = code_command lmap switch_defs body in
+      let* () = nothing_lent in
       return (weaken_contract @ exchange @ rest)
 
   (* Jump to label - move args to target positions then branch *)
@@ -1018,6 +1170,9 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         Some (target_idx, branch_idx) ->
           (* With both tails empty the args already sit where the branch expects them *)
           return [B (direct_entry_label target_idx branch_idx)]
+      | None when is_thunk xtor ->
+          (* v has the registers of what the thunk holds *)
+          code_command lmap switch_defs body
       | None ->
           (* Normal path: construct the value *)
           let new_ctx = (v, v_typ) :: tail_ctx in
@@ -1069,6 +1224,13 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
     
     A value with a block has its tag in the block; a zero-arg constructor
     has no block and its tag in the register. *)
+  | CSwitch { ctx; v; branches = [{ xtor; body; _ }]; _ } when is_thunk xtor ->
+      let* borrowed = take_lent v in
+      let* body_code = code_command lmap switch_defs body in
+      let* unwrap =
+        unwrap_thunk ~borrowed (symbol_location1 ctx v) (symbol_location2 ctx v)
+      in
+      return (unwrap @ body_code)
   | CSwitch { ctx; v; v_typ=_; dec; tail_ctx; branches; _ } ->
       let tag_reg = symbol_location2 ctx v in
       let block_reg = symbol_location1 ctx v in
@@ -1080,11 +1242,13 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         | None -> 0  (* fallback - shouldn't happen *)
       in
       let* unique = linear dec ~producer:true in
+      let* borrowed = take_lent v in
+      if borrowed && unique then failwith "a linear value is lent";
       let* clauses =
-        code_clauses_sparse lmap switch_defs unique tail_ctx branches
+        code_clauses_sparse lmap switch_defs ~borrowed unique tail_ctx branches
           get_original_index
       in
-      let* load = load_tag block_reg tag_reg in
+      let* load = load_tag ~borrowed block_reg tag_reg in
       return (load @ dispatch tag_reg base_lab clauses)
 
   (* New: create codata value 
@@ -1517,6 +1681,9 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
     The root of an alloc has its block already. Any other destination is
     a field, like the tail of a list: the value gets a new block, and the
     field the address of that block. *)
+  | CUnfold { xtor; _ } when is_thunk xtor ->
+      (* A fill takes a producer: no closure could go where the thunk does *)
+      failwith "unfold of a thunk"
   | CUnfold { ctx; xi_vars; d; dec; xtor; tail_ctx; body } ->
       if List.length xi_vars > Offset.fields_per_block then
         failwith ("unfold of a constructor with more than " ^
@@ -1591,17 +1758,20 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
     tail_ctx: context after consuming scrutinee
     branch.args: binders introduced by this branch
     branch.branch_ctx = branch.args @ tail_ctx
-    unique: what is matched is linear, so its blocks are not shared *)
+    unique: what is matched is linear, so its blocks are not shared
+    borrowed: what is matched stays with another name: see load *)
 and code_clause (lmap: label_map) (switch_defs: switch_defs_map)
-    (unique: bool) (tail_ctx: ctx) (branch: checked_branch) : code state =
+    ?(borrowed=false) (unique: bool) (tail_ctx: ctx) (branch: checked_branch)
+    : code state =
   (* Load args into HEAD positions, tail_ctx stays at TAIL *)
-  code_entry lmap switch_defs Data unique branch.args tail_ctx branch.body
+  code_entry lmap switch_defs ~borrowed Data unique branch.args tail_ctx
+    branch.body
 
 (** The load at the entry of a method or a clause, and its body. A first
     block that is linear, so given back here, is held instead if the body
     stores a block of its kind next: see stores_next. *)
 and code_entry (lmap: label_map) (switch_defs: switch_defs_map)
-    (kind: kind) (unique: bool) (xs: ctx) (as_ctx: ctx)
+    ?(borrowed=false) (kind: kind) (unique: bool) (xs: ctx) (as_ctx: ctx)
     (body: checked_command) : code state =
   let* decs = declarations in
   let first = List.mapi (fun i (x, _) ->
@@ -1616,7 +1786,8 @@ and code_entry (lmap: label_map) (switch_defs: switch_defs_map)
   let unloaded = Option.map (List.filter_map (fun (c: kept) ->
     if c.loaded then None else Some c.field)) kept in
   let* loads =
-    load ~closure:(kind = Closure) ~unique ?hold:unloaded xs as_ctx in
+    load ~closure:(kind = Closure) ~unique ~borrowed ?hold:unloaded xs as_ctx
+  in
   let* () = match kept with Some kept -> hold kind kept | None -> return () in
   let* body_code = code_command lmap switch_defs body in
   let* () = nothing_held in
@@ -1642,16 +1813,17 @@ and code_clauses (lmap: label_map) (switch_defs: switch_defs_map)
 (** The clauses of a match, each with the original_index of its constructor
     and the number of its arguments: see dispatch *)
 and code_clauses_sparse (lmap: label_map) (switch_defs: switch_defs_map)
-    (unique: bool) (tail_ctx: ctx) 
+    ?(borrowed=false) (unique: bool) (tail_ctx: ctx) 
     (branches: checked_branch list)
     (get_original_index: Path.t -> int)
     : (int * int * code) list state =
   match branches with
     [] -> return []
   | branch :: rest ->
-      let* clause = code_clause lmap switch_defs unique tail_ctx branch in
+      let* clause =
+        code_clause lmap switch_defs ~borrowed unique tail_ctx branch in
       let* rest_clauses =
-        code_clauses_sparse lmap switch_defs unique tail_ctx rest
+        code_clauses_sparse lmap switch_defs ~borrowed unique tail_ctx rest
           get_original_index in
       return (
         (get_original_index branch.xtor, List.length branch.args, clause) ::
@@ -1715,8 +1887,16 @@ and code_methods_sparse (lmap: label_map) (switch_defs: switch_defs_map)
 let compile_def (lmap: label_map) (switch_defs: switch_defs_map) 
     (def_idx: int) (def: checked_definition) : code state =
   match def.body with
+    (* A thunk has what it holds in place: see unwrap_thunk *)
+    CSwitch { ctx; v; branches = [{ xtor; body; _ }]; _ } when is_thunk xtor ->
+      let* body_code = code_command lmap switch_defs body in
+      let* unwrap =
+        unwrap_thunk (symbol_location1 ctx v) (symbol_location2 ctx v) in
+      with_aside (
+        LIVE (live ctx) :: unwrap @
+        LAB (direct_entry_label def_idx 0) :: body_code)
     (* Definition starts with CSwitch - emit direct-entry labels for each branch *)
-    CSwitch { ctx; v; dec; tail_ctx; branches; _ } ->
+  | CSwitch { ctx; v; dec; tail_ctx; branches; _ } ->
       let tag_reg = symbol_location2 ctx v in
       let block_reg = symbol_location1 ctx v in
       let* base_lab = fresh_label in

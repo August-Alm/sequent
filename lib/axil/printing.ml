@@ -332,6 +332,10 @@ let pp_check_error ?(cfg=default_config) (err: check_error) : string =
       let pp_binding (v, ct) = pp_var v ^ " : " ^ pp_chiral_typ ~cfg ct in
       "context not empty after command: remaining bindings [" ^
       comma_sep (List.map pp_binding remaining) ^ "]"
+  | ContextSplit { context; held; rest } ->
+      let vars vs = "[" ^ comma_sep (List.map pp_var vs) ^ "]" in
+      "context split: the context " ^ vars context ^ " is not what is held " ^
+      vars held ^ " and then what goes on " ^ vars rest
 
 let check_error_to_string = pp_check_error ~cfg:default_config
 

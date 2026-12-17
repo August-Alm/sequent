@@ -7089,4 +7089,226 @@ let main: int = work(7)(0) + sum(upto(100)(nil))(0)
   (* Test 268 *)
   run_late_moves_test ~name: "Moves between registers are made late";
 
+  (* Test 269: A value that is copied and matched at once is only read by
+    the match: its count stays, and what its blocks hold is shared. The
+    function of map and fold holds a list. In heads the other copy is
+    used up while the rest goes on, and blocks are taken meanwhile; the
+    first list is the root of an alloc, and its values are those of a
+    shared function. In first the other copy is dropped or used. The
+    value of spread is in two blocks. The long list at the end takes the
+    dropped blocks. *)
+  run_test
+    ~name: "A copy that is matched at once: a function called, a list, a wide value"
+    ~expected: 39493
+    {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data wide: type where
+  { wide: int -> list -> int -> list -> list -> wide
+  }
+
+let upto(n: int)(xs: list): list =
+  if(n == 0) then xs else upto(n - 1)(cons(n)(xs))
+
+let sum(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => sum(rest)(s + x)
+  }
+
+let map(f: int -> int)(xs: list): list =
+  match xs with
+  { nil => nil
+  ; cons(x)(rest) => cons(f(x))(map(f)(rest))
+  }
+
+let fold(f: int -> int -> int)(xs: list)(z: int): int =
+  match xs with
+  { nil => z
+  ; cons(x)(rest) => f(x)(fold(f)(rest)(z))
+  }
+
+let plus(ys: list): int -> int = fun x => x + sum(ys)(0)
+
+let scaled(ys: list): int -> int -> int =
+  fun x => fun a => a + x * sum(ys)(0)
+
+let heads(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => heads(rest)(s + x * sum(upto(2)(xs))(0))
+  }
+
+let first(xs: list)(keep: int): int =
+  match xs with
+  { nil => 0
+  ; cons(x)(rest) => if(keep == 0) then x else x + sum(xs)(0)
+  }
+
+let spread(w: wide)(n: int): int =
+  match w with
+  { wide(a)(xs)(b)(ys)(zs) =>
+      if(n == 0) then a + b + sum(xs)(0) + sum(zs)(0)
+      else a * sum(ys)(0) + spread(w)(n - 1)
+  }
+
+let made(xs: list): list =
+  let r = update alloc{list}() with { (d) => fill(d)(xs) } in
+  finalize(r)
+
+let work(i: int)(done: int): int =
+  if(i == 0) then done
+  else
+    let xs = upto(i)(nil) in
+    let f = plus(xs) in
+    let ys = map(f)(xs) in
+    let g = scaled(ys) in
+    let w = wide(i)(xs)(2)(ys)(upto(3)(nil)) in
+    work(i - 1)(done + fold(g)(xs)(f(1)) + heads(made(ys))(0)
+      + first(xs)(i - i / 2 * 2) + first(ys)(0) + spread(w)(i))
+
+let main: int = work(6)(0) + sum(upto(100)(nil))(0)
+    |};
+
+  (* Test 270 *)
+  run_lent_test ~name: "Which copy is lent to a match";
+
+  (* Test 271: 7 * 10 + 7, then 100 + 3 * 100, then 9 + 11 + 13 + 15 *)
+  run_lent_axil_test
+    ~name: "A lent match in Axil: the root of an alloc, one of three copies"
+    ~expected: 525;
+
+  (* Test 272: A function value is its closure: no block for the thunk
+    around it. Functions are made and called per element (sum_k, tower),
+    kept in fields and shared there, dropped without a call (skip), made
+    without anything to hold (twice), linear (after, run), and filled
+    into an alloc (rooted). In through a linear value is matched and a
+    function passed on: its block is not kept for the thunk. The long
+    list at the end takes the dropped blocks. *)
+  run_test
+    ~name: "Function values: made per element, in fields, dropped, linear, in an alloc"
+    ~expected: 6618
+    {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data funs: type where
+  { none: funs
+  ; more: (int -> int) -> funs -> funs
+  }
+
+code lin counter: type where
+  { step: counter -> int -> counter
+  ; stop: counter -> int
+  }
+
+let upto(n: int)(xs: list): list =
+  if(n == 0) then xs else upto(n - 1)(cons(n)(xs))
+
+let sum(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => sum(rest)(s + x)
+  }
+
+let sum_k(xs: list)(k: int -> int): int =
+  match xs with
+  { nil => k(0)
+  ; cons(x)(rest) => sum_k(rest)(fun(s: int) => k(s + x))
+  }
+
+let adders(n: int)(ys: list)(fs: funs): funs =
+  if(n == 0) then fs
+  else adders(n - 1)(ys)(more(fun(x: int) => x + n + sum(ys)(0))(fs))
+
+let apply_each(fs: funs)(x: int)(s: int): int =
+  match fs with
+  { none => s
+  ; more(f)(rest) => apply_each(rest)(x)(s + f(x))
+  }
+
+let skip(fs: funs)(n: int): funs =
+  if(n == 0) then fs
+  else
+    match fs with
+    { none => none
+    ; more(f)(rest) => skip(rest)(n - 1)
+    }
+
+let twice(f: int -> int)(xs: list)(s: int): int =
+  match xs with
+  { nil => s
+  ; cons(x)(rest) => twice(f)(rest)(s + f(f(x)))
+  }
+
+let tower(n: int)(f: int -> int): int -> int =
+  if(n == 0) then f else tower(n - 1)(fun(x: int) => f(x + n))
+
+let scale(i: int): int -o int = fun x =o x * i
+
+let after(n: int)(f: int -o int)(x: int): int =
+  if(n == 0) then f(x) else after(n - 1)(f)(x + n)
+
+let count(n: int): counter =
+  new counter
+  { step(k) => count(n + k)
+  ; stop => n
+  }
+
+let run(c: counter)(i: int): int =
+  if(i == 0) then stop(c) else run(step(c)(i))(i - 1)
+
+let fill_fun(d: dest(int -> int))(n: int)(xs: list): unit =
+  if(n == 0) then fill(d)(fun(x: int) => x + sum(xs)(0))
+  else fill_fun(d)(n - 1)(cons(n)(xs))
+
+let rooted(n: int): int =
+  let r = update alloc{int -> int}() with { (d) => fill_fun(d)(n)(nil) } in
+  let f = finalize(r) in
+  f(1) + twice(f)(upto(n)(nil))(0)
+
+data lin cell: type where
+  { cell: int -> list -> cell
+  }
+
+let cells(n: int)(xs: list)(c: cell): cell =
+  if(n == 0) then c
+  else
+    match c with
+    { cell(m)(ys) => cells(n - 1)(xs)(cell(m + n)(xs))
+    }
+
+let through(c: cell)(i: int): int =
+  let j = i + 1 in
+  match c with
+  { cell(n)(xs) => twice(fun(x: int) => x + n + j)(xs)(0)
+  }
+
+let work(i: int)(done: int): int =
+  if(i == 0) then done
+  else
+    let xs = upto(i)(nil) in
+    let fs = adders(i)(xs)(none) in
+    work(i - 1)(done + sum_k(xs)(fun(s: int) => s + i)
+      + apply_each(fs)(1)(0) + apply_each(skip(fs)(2))(10)(0)
+      + twice(fun(x: int) => x + 1)(xs)(0) + tower(i)(fun(x: int) => x * 2)(3)
+      + after(i)(scale(i))(1) + run(count(i))(3) + rooted(i)
+      + through(cells(i)(xs)(cell(0)(nil)))(i))
+
+let main: int = work(5)(0) + sum(upto(100)(nil))(0)
+    |};
+
+  (* Test 273: 1 + 5, + 5, + 1000, * 7, * 7, + 3, + 20 *)
+  run_thunk_axil_test
+    ~name: "Thunks in Axil: a root at a thunk type, a root in a root, a copy called"
+    ~expected: 49562;
+
+  (* Test 274 *)
+  run_split_test ~name: "What a let or a new holds is the head of the context";
+
   print_summary ()

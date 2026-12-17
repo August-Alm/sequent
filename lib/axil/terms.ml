@@ -241,6 +241,7 @@ type check_error =
   | LinearHeld of { var: var; by: var }
   | ContinuationHeld of { var: var; by: var }
   | ContextNotEmpty of (var * chiral_typ) list
+  | ContextSplit of { context: var list; held: var list; rest: var list }
 
 type 'a check_result = ('a, check_error) result
 
@@ -380,6 +381,15 @@ let expect_empty (ctx: context) : unit check_result =
   match Ident.to_list ctx.term_vars with
     [] -> Ok ()
   | remaining -> Error (ContextNotEmpty remaining)
+
+(** The context at a binding that holds values is what it holds, then what
+    goes on, each in its order: the code generator finds the values by
+    their places, and only a substitute copies, drops or moves one. *)
+let expect_split (ctx: context) (held: var list) (rest: var list)
+    : unit check_result =
+  let context = List.map fst (Ident.to_list ctx.term_vars) in
+  if List.equal Ident.equal context (held @ rest) then Ok ()
+  else Error (ContextSplit { context; held; rest })
 
 (** A producer of data and a consumer of codata are values. The other two
     are continuations: what a value is returned to, and a call that waits. *)
@@ -677,6 +687,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
               ; got = List.length captured_ctx
               })
           else
+            let* () = expect_split ctx captured_ctx remaining_ctx in
             (* Build captured context bindings *)
             let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
             let prefix_bindings = Ident.to_list captured_typed_ctx.term_vars in
@@ -724,6 +735,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
     - remaining_ctx = Γ (continues to body with v prepended)
     Methods get captured_ctx at head, args Γi at tail. *)
   | New { v; dec; captured_ctx; remaining_ctx; branches; body } ->
+      let* () = expect_split ctx captured_ctx remaining_ctx in
       (* Build typed captured context from var list *)
       let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
       let v_typ = cns (Sgn (dec.name, dec.type_args)) in
@@ -891,6 +903,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
     Branch runs in captured_ctx @ [v] (v at TAIL, like method args) *)
   | NewInt { ty; k; v; captured_ctx; remaining_ctx; branch; cont } ->
       let int_ty = Ext ty in
+      let* () = expect_split ctx captured_ctx remaining_ctx in
       (* Build typed contexts from var lists - preserves captured_ctx order *)
       let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
       (* Branch: captured_ctx at head, v at tail (like New methods) *)
@@ -908,6 +921,7 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
      Branch runs in captured_ctx @ [d] (d at TAIL, like method args) *)
   | NewDest { k; d; ty; captured_ctx; remaining_ctx; branch; cont } ->
       let dest_ty = Dest ty in
+      let* () = expect_split ctx captured_ctx remaining_ctx in
       (* Build typed contexts from var lists - preserves captured_ctx order *)
       let captured_typed_ctx = filter_ctx_by_vars ctx captured_ctx in
       (* Branch: captured_ctx at head, d at tail (like New methods) *)
