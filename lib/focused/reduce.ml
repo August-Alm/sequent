@@ -17,12 +17,103 @@
        ==> ... body[p := x] ...  (for ALL such switches)
      - lower.return: new k = { lower.return(p) => body }; ... k.lower.return(x) ...
        ==> ... body[p := x] ...  (for ALL such invokes)
+
+  4. Joins. Where a continuation is returned to from several places, its
+     body is not copied to each of them at once. It becomes a join, and the
+     places jump to it:
+       new k = { v => branch }; cont   with several ⟨r | k⟩ in cont
+       ==>  join l(v) = branch; cont[⟨r | k⟩ := jump l(r)]
+     Focus makes joins of its own, for what follows a value of several
+     constructors. An object that is only invoked, in the frame that made
+     it, needs no closure either: each method is a join, each invoke a
+     jump. A join is copied to its jumps after all if that adds
+     few commands (copy_limit): always if there is one jump, and where the
+     body is a switch on the value that each jump has just built, since
+     every copy keeps one clause. What stays a join, Lift makes a
+     definition of.
 *)
 
 open Common.Identifiers
 open Common.Types
 
 open Terms
+open Types.FocusedBase
+open Types.FocusedTypes
+
+(* ========================================================================= *)
+(* The Commands Inside a Command                                             *)
+(* ========================================================================= *)
+
+(* The commands directly inside a command *)
+let parts (cmd: command) : command list =
+  let bodies = List.map (fun (_, _, _, body) -> body) in
+  match cmd with
+    Let (_, _, _, _, body) | Lit (_, _, body) | Binop (_, _, _, _, body)
+  | Unop (_, _, _, body) | Extern (_, _, _, body) | Alloc (_, _, _, body)
+  | Fill (_, _, _, body) | Unfold (_, _, _, _, body) | Take (_, _, _, body)
+  | Put (_, _, _, body) -> [body]
+  | Switch (_, _, branches) -> bodies branches
+  | New (_, _, branches, cont) -> bodies branches @ [cont]
+  | NewInt (_, _, _, s1, s2) | NewDest (_, _, _, s1, s2)
+  | Join (_, _, s1, s2) | If (_, s1, s2) -> [s1; s2]
+  | Invoke _ | Jump _ | Axiom _ | AxiomDest _ | Ret _ | End -> []
+
+(* f applied to the commands directly inside a command *)
+let inside (f: command -> command) (cmd: command) : command =
+  let branch (xtor, ty_vars, tm_vars, body) = (xtor, ty_vars, tm_vars, f body) in
+  match cmd with
+    Let (v, dec, xtor, args, body) -> Let (v, dec, xtor, args, f body)
+  | Switch (v, dec, branches) -> Switch (v, dec, List.map branch branches)
+  | New (k, dec, branches, cont) ->
+      New (k, dec, List.map branch branches, f cont)
+  | Lit (n, v, body) -> Lit (n, v, f body)
+  | NewInt (t, k, v, branch, cont) -> NewInt (t, k, v, f branch, f cont)
+  | NewDest (k, d, ty, branch, cont) -> NewDest (k, d, ty, f branch, f cont)
+  | Join (label, params, body, rest) -> Join (label, params, f body, f rest)
+  | Binop (op, x, y, r, body) -> Binop (op, x, y, r, f body)
+  | Unop (op, x, r, body) -> Unop (op, x, r, f body)
+  | Extern (name, args, r, body) -> Extern (name, args, r, f body)
+  | If (test, s1, s2) -> If (test, f s1, f s2)
+  | Alloc (v, d, ty, body) -> Alloc (v, d, ty, f body)
+  | Fill (d, v, ty, body) -> Fill (d, v, ty, f body)
+  | Unfold (vars, d, dec, xtor, body) -> Unfold (vars, d, dec, xtor, f body)
+  | Take (p, v, ty, body) -> Take (p, v, ty, f body)
+  | Put (p, v, ty, body) -> Put (p, v, ty, f body)
+  | Invoke _ | Jump _ | Axiom _ | AxiomDest _ | Ret _ | End -> cmd
+
+let rec size (cmd: command) : int =
+  List.fold_left (fun n part -> n + size part) 1 (parts cmd)
+
+let rec count_jumps (label: sym) (cmd: command) : int =
+  match cmd with
+    Jump (l, _) when Path.equal l label -> 1
+  | _ -> List.fold_left (fun n part -> n + count_jumps label part) 0 (parts cmd)
+
+(* The jumps to a join that run in the frame the join is written in: those
+  in no method of an object, nor in a join that such a method jumps to *)
+let rec direct_jumps (label: sym) (cmd: command) : int =
+  let sum = List.fold_left (fun n part -> n + direct_jumps label part) 0 in
+  match cmd with
+    Jump (l, _) when Path.equal l label -> 1
+  | New (_, _, _, cont) -> direct_jumps label cont
+  | Join (inner, _, body, rest) ->
+      direct_jumps label rest +
+      (if runs_in_frame inner rest then direct_jumps label body else 0)
+  | _ -> sum (parts cmd)
+
+and runs_in_frame (label: sym) (rest: command) : bool =
+  direct_jumps label rest = count_jumps label rest
+
+(* The invokes of k that run in the frame they are written in *)
+let rec direct_invokes (k: var) (cmd: command) : int =
+  let sum = List.fold_left (fun n part -> n + direct_invokes k part) 0 in
+  match cmd with
+    Invoke (k', _, _, _) when Ident.equal k k' -> 1
+  | New (_, _, _, cont) -> direct_invokes k cont
+  | Join (label, _, body, rest) ->
+      direct_invokes k rest +
+      (if runs_in_frame label rest then direct_invokes k body else 0)
+  | _ -> sum (parts cmd)
 
 (* ========================================================================= *)
 (* Administrative Shifts Detection                                           *)
@@ -55,6 +146,9 @@ let subst_var (old_v: var) (new_v: var) (cmd: command) : command =
         Invoke (sv v, dec, xtor, svs args)
     | Jump (label, args) ->
         Jump (label, svs args)
+    | Join (label, params, body, rest) ->
+        let shadowed = List.exists (fun (p, _) -> Ident.equal p old_v) params in
+        Join (label, params, (if shadowed then body else go body), go rest)
     | Axiom (ty, v, k) ->
         Axiom (ty, sv v, sv k)
     | AxiomDest (ty, v, k) ->
@@ -124,6 +218,8 @@ let rec count_uses (v: var) (cmd: command) : int =
       cv x + cvs args
   | Jump (_, args) ->
       cvs args
+  | Join (_, _, body, rest) ->
+      count_uses v body + count_uses v rest
   | Axiom (_, x, k) ->
       cv x + cv k
   | AxiomDest (_, x, k) ->
@@ -186,6 +282,8 @@ let rec replace_all_switches_with_args (v: var) (xtor: sym) (ctor_args: var list
       Invoke (x, dec, xt, args)
   | Jump (label, args) ->
       Jump (label, args)
+  | Join (label, params, body, rest) ->
+      Join (label, params, go body, go rest)
   | Axiom (ty, x, k) ->
       Axiom (ty, x, k)
   | AxiomDest (ty, x, k) ->
@@ -236,6 +334,8 @@ let rec replace_all_invokes (k: var) (xtor: sym) (replacement_fn: var list -> co
       New (k', dec, List.map (fun (x, ty, tm, b) -> (x, ty, tm, go b)) branches, go cont)
   | Jump (label, args) ->
       Jump (label, args)
+  | Join (label, params, body, rest) ->
+      Join (label, params, go body, go rest)
   | Axiom (ty, x, k') ->
       Axiom (ty, x, k')
   | AxiomDest (ty, x, k') ->
@@ -303,6 +403,21 @@ let rec find_and_replace_axiom (k: var) (replacement_fn: var -> command) (cmd: c
       | other -> other)
   | Invoke (_, _, _, _) -> NotFound
   | Jump (_, _) -> NotFound
+  (* The body of a join runs where it is jumped to. From a method of an
+    object that is no place to look in, as for New. *)
+  | Join (label, params, body, rest) ->
+      let in_rest () = find_and_replace_axiom k replacement_fn rest in
+      if count_uses k body = 0 || not (runs_in_frame label rest) then
+        (match in_rest () with
+          Found rest' -> Found (Join (label, params, body, rest'))
+        | other -> other)
+      else
+        (match find_and_replace_axiom k replacement_fn body, in_rest () with
+          Found body', Found rest' -> Found (Join (label, params, body', rest'))
+        | Found body', NotFound -> Found (Join (label, params, body', rest))
+        | NotFound, Found rest' -> Found (Join (label, params, body, rest'))
+        | NotFound, NotFound -> NotFound
+        | _ -> MultipleUses)
   | Lit (n, v, body) ->
       (match find_and_replace_axiom k replacement_fn body with
         Found body' -> Found (Lit (n, v, body'))
@@ -442,6 +557,21 @@ let rec find_and_replace_invoke (k: var) (cmd: command)
   | Axiom (_, _, _) -> NotFound
   | AxiomDest (_, _, _) -> NotFound
   | Jump (_, _) -> NotFound
+  | Join (label, params, body, rest) ->
+      let in_body = count_uses k body in
+      let in_rest = count_uses k rest in
+      if in_body > 0 && in_rest > 0 then MultipleUses
+      else if in_body = 0 then
+        (match find_and_replace_invoke k rest with
+          Found (x, a, rebuild) ->
+            Found (x, a, fun r -> Join (label, params, body, rebuild r))
+        | other -> other)
+      else if runs_in_frame label rest then
+        (match find_and_replace_invoke k body with
+          Found (x, a, rebuild) ->
+            Found (x, a, fun r -> Join (label, params, rebuild r, rest))
+        | other -> other)
+      else NotFound
   | Lit (n, v, body) ->
       (match find_and_replace_invoke k body with
        | Found (x, a, rebuild) ->
@@ -561,24 +691,120 @@ and find_invoke_in_branches (k: var) (branches: branch list)
 (* Main Reduction Pass                                                       *)
 (* ========================================================================= *)
 
+(* let v = xtor(args); body, where body is reduced *)
+let reduce_let (v: var) (dec: dec) (xtor: sym) (args: var list)
+    (body: command) : command =
+  (* Special case: raise.thunk is administrative boxing - always inline ALL switches *)
+  if is_raise_thunk xtor then
+    (* Replace all `switch v { raise.thunk(params) => branch }` with branch[params := args] *)
+    let result = replace_all_switches_with_args v xtor args body in
+    (* If v is still used (in non-switch contexts), keep the Let *)
+    if count_uses v result > 0 then Let (v, dec, xtor, args, result)
+    else result
+  else
+    (* Normal case: case-of-known-constructor *)
+    (match body with
+      Switch (v', dec', branches) when Ident.equal v v' && Path.equal dec.name dec'.name ->
+        (* v is used as switch scrutinee - find matching branch *)
+        (match List.find_opt (fun (x, _, _, _) -> Path.equal x xtor) branches with
+          Some (_, _ty_vars, tm_vars, branch_body) ->
+            (* Only inline if v is not used in branch_body *)
+            if count_uses v branch_body = 0 then
+              let pairs = List.combine tm_vars args in
+              subst_vars pairs branch_body
+            else
+              Let (v, dec, xtor, args, body)
+        | None ->
+            (* xtor not found - keep original *)
+            Let (v, dec, xtor, args, body))
+    | _ -> Let (v, dec, xtor, args, body))
+
+(* The commands that copies of a join may add to a definition. With more,
+  the join stays and is jumped to: a taken branch more on that way. *)
+let copy_limit = 32
+
+let joins = ref 0
+
+(* A label for a join. The number is only there for the reader. *)
+let fresh_label () : sym =
+  incr joins;
+  Path.of_ident (Ident.mk ("join" ^ string_of_int !joins))
+
+(* The body of a join in place of the jumps to it. A jump with the value
+  it has just built is a let again, with its reductions. *)
+let rec inline_join (label: sym) (params: (var * chiral_typ) list)
+    (body: command) (cmd: command) : command =
+  let enter args = subst_vars (List.combine (List.map fst params) args) body in
+  match cmd with
+    Let (v, dec, xtor, args, Jump (l, [v']))
+      when Path.equal l label && Ident.equal v v' ->
+      reduce_let v dec xtor args (enter [v])
+  | Jump (l, args) when Path.equal l label -> enter args
+  | _ -> inside (inline_join label params body) cmd
+
+(* join label(params) = body; rest, where body and rest are reduced *)
+let reduce_join (label: sym) (params: (var * chiral_typ) list)
+    (body: command) (rest: command) : command =
+  let jumps = count_jumps label rest in
+  let shared = Join (label, params, body, rest) in
+  if jumps = 0 then rest
+  else if (jumps - 1) * size body <= copy_limit then
+    inline_join label params body rest
+  else match params, body with
+    [(v, _)], Switch (v', _, _) when Ident.equal v v' ->
+      let copied = inline_join label params body rest in
+      if size copied <= size shared + copy_limit then copied else shared
+  | _ -> shared
+
+(* new k = { m(xs) => b, .. }; cont, where cont only invokes k, in the
+  frame it is in: no object is needed. Each method is a join, and an
+  invoke of it a jump:
+    join l(xs) = b; ..; cont[k.m(ys) := jump l(ys)] *)
+let methods_as_joins (k: var) (dec: dec) (branches: branch list)
+    (cont: command) : command option =
+  let typed (xtor, ty_vars, tm_vars, body) =
+    match find_xtor dec xtor with
+      Some x when ty_vars = []
+                  && List.length x.argument_types = List.length tm_vars ->
+        Some (xtor, fresh_label (), List.combine tm_vars x.argument_types, body)
+    | _ -> None in
+  let methods = List.filter_map typed branches in
+  let uses = count_uses k cont in
+  (* Every use is then an invoke: one that passes k on uses it twice *)
+  if List.length methods < List.length branches
+     || uses = 0 || direct_invokes k cont < uses then None
+  else
+    let jumps = List.fold_left (fun cont (xtor, label, _, _) ->
+      replace_all_invokes k xtor (fun args -> Jump (label, args)) cont
+    ) cont methods in
+    Some (List.fold_left (fun rest (_, label, params, body) ->
+      reduce_join label params body rest) jumps methods)
+
 (** Reduce a single command, attempting to inline single-use continuations *)
 let rec reduce_cmd (cmd: command) : command =
   match cmd with
     NewInt (t, k, v, branch, cont) ->
       let branch' = reduce_cmd branch in
       let cont' = reduce_cmd cont in
-      (* Try to inline: find Axiom(ty, r, k) and replace with branch'[v := r] *)
-      (match find_and_replace_axiom k (fun r -> subst_var v r branch') cont' with
-        Found result when count_uses k result = 0 -> result
+      (* Each Axiom(ty, r, k) goes on with branch'[v := r], by a join *)
+      let label = fresh_label () in
+      (match find_and_replace_axiom k (fun r -> Jump (label, [r])) cont' with
+        Found result when count_uses k result = 0 ->
+          reduce_join label [(v, Prd (Ext t))] branch' result
       | _ -> NewInt (t, k, v, branch', cont'))
 
   | NewDest (k, d, ty, branch, cont) ->
       let branch' = reduce_cmd branch in
       let cont' = reduce_cmd cont in
-      (* Try to inline: find AxiomDest(ty, r, k) and replace with branch'[d := r] *)
-      (match find_and_replace_axiom k (fun r -> subst_var d r branch') cont' with
-        Found result when count_uses k result = 0 -> result
+      (* Each AxiomDest(ty, r, k) goes on with branch'[d := r], by a join *)
+      let label = fresh_label () in
+      (match find_and_replace_axiom k (fun r -> Jump (label, [r])) cont' with
+        Found result when count_uses k result = 0 ->
+          reduce_join label [(d, Prd (Dest ty))] branch' result
       | _ -> NewDest (k, d, ty, branch', cont'))
+
+  | Join (label, params, body, rest) ->
+      reduce_join label params (reduce_cmd body) (reduce_cmd rest)
         
   | New (k, dec, branches, cont) ->
       let branches' = List.map reduce_branch branches in
@@ -586,12 +812,19 @@ let rec reduce_cmd (cmd: command) : command =
       (* Special case: lower.return is administrative boxing - always inline ALL invokes *)
       (match branches' with
        [(xtor, _, tm_vars, body)] when is_lower_return xtor ->
-          (* Replace all k.lower.return(args) with body[tm_vars := args] *)
-          let result = replace_all_invokes k xtor 
-            (fun args -> subst_vars (List.combine tm_vars args) body) cont' in
-          (* If k is still used (in non-invoke contexts), keep the New *)
-          if count_uses k result > 0 then New (k, dec, branches', result)
-          else result
+          (* Each k.lower.return(args) goes on with body[tm_vars := args], by a join *)
+          let label = fresh_label () in
+          let jumps = replace_all_invokes k xtor
+            (fun args -> Jump (label, args)) cont' in
+          let types = match find_xtor dec xtor with
+              Some x -> x.argument_types | None -> [] in
+          if count_uses k jumps = 0
+             && List.length types = List.length tm_vars then
+            reduce_join label (List.combine tm_vars types) body jumps
+          else
+            (* k is still used (in non-invoke contexts): the New stays *)
+            New (k, dec, branches', replace_all_invokes k xtor
+              (fun args -> subst_vars (List.combine tm_vars args) body) cont')
       | _ ->
           (* Normal case: try to inline single-use invoke *)
           (match find_and_replace_invoke k cont' with
@@ -608,35 +841,14 @@ let rec reduce_cmd (cmd: command) : command =
               | None ->
                   (* xtor not found - shouldn't happen, keep original *)
                   New (k, dec, branches', cont'))
-          | _ -> New (k, dec, branches', cont')))
+          | _ ->
+              (match methods_as_joins k dec branches' cont' with
+                Some joined -> joined
+              | None -> New (k, dec, branches', cont'))))
 
   (* Recursively reduce in all other constructs *)
   | Let (v, dec, xtor, args, body) ->
-      let body' = reduce_cmd body in
-      (* Special case: raise.thunk is administrative boxing - always inline ALL switches *)
-      if is_raise_thunk xtor then
-        (* Replace all `switch v { raise.thunk(params) => branch }` with branch[params := args] *)
-        let result = replace_all_switches_with_args v xtor args body' in
-        (* If v is still used (in non-switch contexts), keep the Let *)
-        if count_uses v result > 0 then Let (v, dec, xtor, args, result)
-        else result
-      else
-        (* Normal case: case-of-known-constructor *)
-        (match body' with
-          Switch (v', dec', branches) when Ident.equal v v' && Path.equal dec.name dec'.name ->
-            (* v is used as switch scrutinee - find matching branch *)
-            (match List.find_opt (fun (x, _, _, _) -> Path.equal x xtor) branches with
-              Some (_, _ty_vars, tm_vars, branch_body) ->
-                (* Only inline if v is not used in branch_body *)
-                if count_uses v branch_body = 0 then
-                  let pairs = List.combine tm_vars args in
-                  subst_vars pairs branch_body
-                else
-                  Let (v, dec, xtor, args, body')
-            | None ->
-                (* xtor not found - keep original *)
-                Let (v, dec, xtor, args, body'))
-        | _ -> Let (v, dec, xtor, args, body'))
+      reduce_let v dec xtor args (reduce_cmd body)
   | Switch (v, dec, branches) ->
       Switch (v, dec, List.map reduce_branch branches)
   | Invoke (v, dec, xtor, args) ->
@@ -677,7 +889,3 @@ and reduce_branch ((xtor, ty_vars, tm_vars, body): branch) : branch =
 (** Reduce a definition *)
 let reduce_def (def: definition) : definition =
   { def with body = reduce_cmd def.body }
-
-(** Reduce all definitions *)
-let reduce_defs (defs: definition Path.tbl) : definition Path.tbl =
-  Path.map_tbl reduce_def defs

@@ -257,6 +257,9 @@ module Target = struct
     | Extern of Common.External.c_function * Ident.t list * Ident.t * command
     | If of Ident.t * command * command
     | Call of Path.t * CTy.typ list * Ident.t list
+    (* join l(x) = s1; s2 and jump l(v): s1 is where branches of s2 go on *)
+    | LetJoin of Path.t * Ident.t * CTy.typ * command * command
+    | JumpJoin of Path.t * Ident.t
     (* Destination primitives *)
     | Alloc of Ident.t * Ident.t * CTy.typ * command
     | Fill of Ident.t * Ident.t * CTy.typ * command
@@ -329,6 +332,10 @@ module Target = struct
           rename (Sub.add k k' h) cont)
     | If (v, s1, s2) -> If (Sub.apply h v, rename h s1, rename h s2)
     | Call (p, tys, args) -> Call (p, tys, List.map (Sub.apply h) args)
+    | LetJoin (label, x, ty, body, cont) ->
+        let x' = Ident.fresh () in
+        LetJoin (label, x', ty, rename (Sub.add x x' h) body, rename h cont)
+    | JumpJoin (label, v) -> JumpJoin (label, Sub.apply h v)
     | Alloc (v, d, ty, cont) ->
         let v' = Ident.fresh () in let d' = Ident.fresh () in
         Alloc (v', d', ty, rename (Sub.add d d' (Sub.add v v' h)) cont)
@@ -385,6 +392,21 @@ module Transform = struct
   and transform_branches (ctx: focus_ctx) (branches: CTm.branch list) (h: Sub.t) : Target.branch list =
     List.map (fun b -> transform_branch ctx b h) branches
 
+  (* A value of a declared type is taken apart and built again: bind gives
+    each of its xtors a branch that builds it as z and goes on with rest z.
+    With several xtors what follows is made once, as a join that every
+    branch jumps to; else each branch had a copy of it. *)
+  and rebuilt (ty: CTy.typ) (dec: CTy.dec) (rest: Ident.t -> Target.command)
+      (bind: (Ident.t -> Target.command) -> Target.command) : Target.command =
+    match dec.xtors with
+      _ :: _ :: _ ->
+        let label = Focused.Reduce.fresh_label () in
+        let z = Ident.fresh () in
+        let after = rest z in
+        Target.LetJoin (label, z, ty, after,
+          bind (fun z -> Target.JumpJoin (label, z)))
+    | _ -> bind rest
+
   (*
     - Variable: k Keep (rename h x)
     - Constructor: bindTerms args h (\i vs => LetConstructor n vs (k (Comp i Weak) Z))
@@ -431,16 +453,17 @@ module Transform = struct
           For primitives: inline k at the cut point *)
         (match get_dec_from_type ctx ty with
           Some dec ->
-            let branches = List.map (fun (xtor: CTy.xtor) ->
-              let ps = fresh_params xtor.argument_types in
-              let z = Ident.fresh () in
-              (* For instantiated decs, xtor.existentials has the type params to bind.
-                These are fresh metas created by instantiate_dec/instantiate_xtor. *)
-              let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
-              (xtor.name, ty_vars, ps, Target.LetCtor (dec, xtor.name, ps, z, k Sub.empty z))
-            ) dec.xtors in
-            let x' = Ident.fresh () in
-            Target.LetMatch (dec, branches, x', transform_command ctx s (Sub.add x x' h))
+            rebuilt ty dec (fun z -> k Sub.empty z) (fun after ->
+              let branches = List.map (fun (xtor: CTy.xtor) ->
+                let ps = fresh_params xtor.argument_types in
+                let z = Ident.fresh () in
+                (* For instantiated decs, xtor.existentials has the type params to bind.
+                  These are fresh metas created by instantiate_dec/instantiate_xtor. *)
+                let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
+                (xtor.name, ty_vars, ps, Target.LetCtor (dec, xtor.name, ps, z, after z))
+              ) dec.xtors in
+              let x' = Ident.fresh () in
+              Target.LetMatch (dec, branches, x', transform_command ctx s (Sub.add x x' h)))
         | None ->
             (match ty with
               CTy.Ext t ->
@@ -479,17 +502,18 @@ module Transform = struct
           For primitives: inline k at the cut point *)
         (match get_dec_from_type ctx ty with
           Some dec ->
-            let branches = List.map (fun (xtor: CTy.xtor) ->
-              let ps = fresh_params xtor.argument_types in
-              let z = Ident.fresh () in
-              (* For instantiated decs, xtor.existentials has the type params to bind. *)
-              let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
-              (xtor.name, ty_vars, ps,
-                Target.LetDtor (dec, xtor.name, ps, z, k Sub.empty z))
-            ) dec.xtors in
-            let a' = Ident.fresh () in
-            Target.LetComatch (dec, branches, a',
-              transform_command ctx s (Sub.add a a' h))
+            rebuilt ty dec (fun z -> k Sub.empty z) (fun after ->
+              let branches = List.map (fun (xtor: CTy.xtor) ->
+                let ps = fresh_params xtor.argument_types in
+                let z = Ident.fresh () in
+                (* For instantiated decs, xtor.existentials has the type params to bind. *)
+                let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
+                (xtor.name, ty_vars, ps,
+                  Target.LetDtor (dec, xtor.name, ps, z, after z))
+              ) dec.xtors in
+              let a' = Ident.fresh () in
+              Target.LetComatch (dec, branches, a',
+                transform_command ctx s (Sub.add a a' h)))
         | None ->
             (match ty with
               CTy.Ext _ ->
@@ -750,28 +774,30 @@ module Transform = struct
         (match get_dec_from_type ctx ty with
           Some dec when dec.data_sort = Data ->
             (* Positive: LetMatch (branches: LetCtor ps z (transform r [a->z])) (transform s [x->fresh]) *)
-            let x' = Ident.fresh () in
-            let branches = List.map (fun (xtor: CTy.xtor) ->
-              let ps = fresh_params xtor.argument_types in
-              let z = Ident.fresh () in
-              let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
-              (xtor.name, ty_vars, ps, 
-                Target.LetCtor (dec, xtor.name, ps, z, 
-                  transform_command ctx r (Sub.add a z h)))
-            ) dec.xtors in
-            Target.LetMatch (dec, branches, x', transform_command ctx s (Sub.add x x' h))
+            rebuilt ty dec (fun z -> transform_command ctx r (Sub.add a z h))
+              (fun after ->
+                let x' = Ident.fresh () in
+                let branches = List.map (fun (xtor: CTy.xtor) ->
+                  let ps = fresh_params xtor.argument_types in
+                  let z = Ident.fresh () in
+                  let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
+                  (xtor.name, ty_vars, ps,
+                    Target.LetCtor (dec, xtor.name, ps, z, after z))
+                ) dec.xtors in
+                Target.LetMatch (dec, branches, x', transform_command ctx s (Sub.add x x' h)))
         | Some dec ->
             (* Negative: LetComatch (branches: LetDtor ps z (transform s [x->z])) (transform r [a->fresh]) *)
-            let a' = Ident.fresh () in
-            let branches = List.map (fun (xtor: CTy.xtor) ->
-              let ps = fresh_params xtor.argument_types in
-              let z = Ident.fresh () in
-              let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
-              (xtor.name, ty_vars, ps,
-                Target.LetDtor (dec, xtor.name, ps, z,
-                  transform_command ctx s (Sub.add x z h)))
-            ) dec.xtors in
-            Target.LetComatch (dec, branches, a', transform_command ctx r (Sub.add a a' h))
+            rebuilt ty dec (fun z -> transform_command ctx s (Sub.add x z h))
+              (fun after ->
+                let a' = Ident.fresh () in
+                let branches = List.map (fun (xtor: CTy.xtor) ->
+                  let ps = fresh_params xtor.argument_types in
+                  let z = Ident.fresh () in
+                  let ty_vars = List.map fst (xtor.quantified @ xtor.existentials) in
+                  (xtor.name, ty_vars, ps,
+                    Target.LetDtor (dec, xtor.name, ps, z, after z))
+                ) dec.xtors in
+                Target.LetComatch (dec, branches, a', transform_command ctx r (Sub.add a a' h)))
         | None ->
             (* Not a data/codata type - could be a type variable or external type *)
             (match ty with
@@ -983,6 +1009,9 @@ module Collapse = struct
               Target.Extern (name, args, r, inline_cut_dest cont)
           | Target.If (v, s1, s2) ->
               Target.If (v, inline_cut_dest s1, inline_cut_dest s2)
+          | Target.LetJoin (label, x, ty, body, cont) ->
+              Target.LetJoin (label, x, ty, inline_cut_dest body,
+                inline_cut_dest cont)
           | Target.Alloc (v, d, ty, cont) ->
               Target.Alloc (v, d, ty, inline_cut_dest cont)
           | Target.Fill (d, v, ty, cont) ->
@@ -1049,6 +1078,11 @@ module Collapse = struct
     | Target.Put (p, v, ty, cont) -> FTm.Put (p, v, focus_type ty, collapse_command ctx parity cont)
     | Target.Call (path, [], args) -> FTm.Jump (path, args)
     | Target.Call _ -> failwith " -- not monomorphic"
+    (* What is built again is a producer in Focused, whatever its type *)
+    | Target.LetJoin (label, x, ty, body, cont) ->
+        FTm.Join (label, [(x, FB.Prd (focus_type ty))],
+          collapse_command ctx parity body, collapse_command ctx parity cont)
+    | Target.JumpJoin (label, v) -> FTm.Jump (label, [v])
     | Target.Ret (ty, x) -> FTm.Ret (focus_type ty, x)
     | Target.End -> FTm.End
 

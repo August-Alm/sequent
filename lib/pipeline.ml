@@ -293,10 +293,19 @@ module FocusedStage = struct
   module FMachine = Focused.Semantics
   module FReduce = Focused.Reduce
 
+  (* The joins that the reduction leaves are definitions after it *)
   let reduce (main: FTerms.definition) (defs: FTerms.definition Path.tbl)
       : (FTerms.definition * FTerms.definition Path.tbl) =
     let fuse = Focused.Branch.fuse_def in
-    (fuse (FReduce.reduce_def main), Path.map_tbl fuse (FReduce.reduce_defs defs))
+    let lifted (def: FTerms.definition) =
+      List.map fuse (Focused.Lift.lift_def (FReduce.reduce_def def)) in
+    let add table (def: FTerms.definition) = Path.add def.path def table in
+    match lifted main with
+      [] -> assert false
+    | main :: joins ->
+        let defs = List.concat_map (fun (_, def) -> lifted def)
+          (Path.to_list defs) in
+        (main, List.fold_left add Path.emptytbl (List.rev (defs @ joins)))
 
   let type_check ?origins (decs: FTypes.dec Path.tbl) (main: FTerms.definition)
       (defs: FTerms.definition Path.tbl)

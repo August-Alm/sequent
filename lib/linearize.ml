@@ -196,6 +196,7 @@ let rec free_vars_cmd (cmd: FTm.command) : int VarMap.t =
       add_var v (add_vars args VarMap.empty)
   | FTm.Jump (_label, args) ->
       add_vars args VarMap.empty
+  | FTm.Join _ -> failwith "Linearize: a join that is not lifted"
   | FTm.Axiom (_ty, v, k) ->
       add_vars [v; k] VarMap.empty
   | FTm.AxiomDest (_ty, v, k) ->
@@ -623,6 +624,8 @@ let rec linearize_cmd (st: state) (ctx: Common.Identifiers.Ident.t list)
       wrap_with_reordering ctx subst
         (ATm.Jump (label, consumed_names actual_args subst))
 
+  | FTm.Join _ -> failwith "Linearize: a join that is not lifted"
+
   | FTm.Axiom (ty, v, k) ->
       let actual_v = apply_rename rename_map v in
       let actual_k = apply_rename rename_map k in
@@ -917,6 +920,7 @@ let rec box_holes (boxed: Common.External.ext_type VarMap.t)
           FTm.Unfold (xi_vars, d, dec, xtor, go body)
       | FTm.Take (p, v, ty, body) -> FTm.Take (p, v, ty, go body)
       | FTm.Put (p, v, ty, body) -> FTm.Put (p, v, ty, go body)
+      | FTm.Join _ -> failwith "Linearize: a join that is not lifted"
       | FTm.Invoke _ | FTm.Jump _ | FTm.Axiom _ | FTm.AxiomDest _
       | FTm.Ret _ | FTm.End -> cmd
 

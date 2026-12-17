@@ -1294,6 +1294,470 @@ let run_roots_test ~name =
   | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
+(** What Reduce does with a continuation that is returned to from several
+    places, and what Lift makes of the joins that are left. The terms are
+    written in Focused: no source gives a join for a destination or for a
+    return, nor one that stays for an object. A run of n operators is
+    shown as "n ops". *)
+let run_join_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open Focused.Types.FocusedBase in
+  let open Focused.Types.FocusedTypes in
+  let module T = FTerms in
+  let module R = Focused.Reduce in
+  let module E = Common.External in
+  let module M = Focused.Semantics in
+  let int = Ext E.Int in
+  let var = Ident.mk in
+  let path = Path.of_string in
+  let xtor (name: Path.t) args main: xtor =
+    { name; quantified = []; existentials = []; argument_types = args; main
+    ; original_index = 0 } in
+  let dec (name: Path.t) data_sort type_args xtors: dec =
+    { name; data_sort; usage = Common.Uses.Unr; param_kinds = []; type_args
+    ; xtors } in
+  let shape_path = path "shape" in
+  let shape_typ = Sgn (shape_path, []) in
+  let open_typ = Sgn (shape_path, [TVar (var "i")]) in
+  let dot = xtor (path "dot") [] shape_typ in
+  let line = xtor (path "line") [Prd int] shape_typ in
+  let shape = dec shape_path Common.Types.Data [] [dot; line] in
+  let fn_path = path "fn" in
+  let call = xtor (path "call") [Prd int; Cns int] (Sgn (fn_path, [])) in
+  let fn = dec fn_path Common.Types.Codata [] [call] in
+  let lower_path = Common.Types.Prim.lower_sym in
+  let return =
+    xtor Common.Types.Prim.return_sym [Prd int] (Sgn (lower_path, [int])) in
+  let lower = dec lower_path Common.Types.Codata [int] [return] in
+  let lack_path = Common.Types.Prim.lack_sym in
+  let lack_typ = Sgn (lack_path, [int; shape_typ]) in
+  let mk =
+    xtor Common.Types.Prim.lack_ctor_sym [Prd int; Prd shape_typ] lack_typ in
+  let lack = dec lack_path Common.Types.Data [int; shape_typ] [mk] in
+  let decs = Path.of_list
+    (List.map (fun (d: dec) -> (d.name, d)) [shape; fn; lower; lack]) in
+  let a = var "a" and b = var "b" and c = var "c" and w = var "w" in
+  let out = var "out" and k = var "k" and v = var "v" and y = var "y" in
+  let z = var "z" and z1 = var "z1" and z2 = var "z2" and x = var "x" in
+  let n = var "n" and m = var "m" and f = var "f" and r = var "r" in
+  let p = var "p" and s = var "s" and t = var "t" in
+  let d = var "d" and d1 = var "d1" and d2 = var "d2" in
+  let bv = var "bv" and bd = var "bd" and lk = var "lk" in
+  let test = E.Nonzero c in
+  let ret u = T.Axiom (E.Int, u, out) in
+  (* count additions, the first of from and other, then the end *)
+  let ops count from other (finish: Ident.t -> T.command) =
+    let rec go i last =
+      if i = count then finish last
+      else
+        let next = var ("r" ^ string_of_int i) in
+        T.Binop (E.Add, last, E.Variable other, next, go (i + 1) next) in
+    go 0 from in
+  let large from other finish = ops 41 from other finish in
+  let target name params: T.definition =
+    { path = path name; term_params = params; body = T.End } in
+  let make = target "make" [(c, Prd int); (x, Cns shape_typ)] in
+  let use = target "use" [(z, Prd shape_typ); (r, Prd int); (out, Cns int)] in
+  let pass = target "pass" [(k, Cns int)] in
+  let keep = target "keep" [(f, Cns (Sgn (fn_path, [])))] in
+  let hand = target "hand" [(k, Cns (Sgn (lower_path, [int])))] in
+  let hold =
+    target "hold" [(t, Prd open_typ); (r, Prd int); (out, Cns int)] in
+  let targets = [make; use; pass; keep; hand; hold] in
+  let rec show (cmd: T.command) : string =
+    let names vars = String.concat ", " (List.map Ident.name vars) in
+    let label l = match Path.as_ident l with
+        Some id when String.length (Ident.name id) > 4
+                     && String.sub (Ident.name id) 0 4 = "join" -> "join"
+      | _ -> Path.name l in
+    let branches bs = String.concat "; " (List.map (fun (xtor, _, vars, body) ->
+      Printf.sprintf "%s(%s): %s" (Path.basename xtor) (names vars) (show body)
+    ) bs) in
+    match cmd with
+      T.Let (u, _, xtor, args, body) ->
+        Printf.sprintf "let %s = %s(%s); %s" (Ident.name u)
+          (Path.basename xtor) (names args) (show body)
+    | T.Switch (u, _, bs) ->
+        Printf.sprintf "switch %s {%s}" (Ident.name u) (branches bs)
+    | T.New (u, _, bs, body) ->
+        Printf.sprintf "new %s {%s}; %s" (Ident.name u) (branches bs)
+          (show body)
+    | T.NewInt (_, u, param, branch, body)
+    | T.NewDest (u, param, _, branch, body) ->
+        Printf.sprintf "new %s {%s: %s}; %s" (Ident.name u) (Ident.name param)
+          (show branch) (show body)
+    | T.Join (l, params, body, rest) ->
+        Printf.sprintf "join %s(%s) {%s}; %s" (label l)
+          (names (List.map fst params)) (show body) (show rest)
+    | T.Jump (l, args) -> Printf.sprintf "jump %s(%s)" (label l) (names args)
+    | T.Invoke (u, _, xtor, args) ->
+        Printf.sprintf "%s.%s(%s)" (Ident.name u) (Path.basename xtor)
+          (names args)
+    | T.Axiom (_, u, cont) | T.AxiomDest (_, u, cont) ->
+        Printf.sprintf "<%s|%s>" (Ident.name u) (Ident.name cont)
+    | T.Lit (i, u, body) ->
+        Printf.sprintf "%s = %Ld; %s" (Ident.name u) i (show body)
+    | T.Binop _ ->
+        let rec run count = function
+            T.Binop (_, _, _, _, body) -> run (count + 1) body
+          | rest -> Printf.sprintf "%d ops; %s" count (show rest) in
+        run 0 cmd
+    | T.If (_, s1, s2) -> Printf.sprintf "if {%s} else {%s}" (show s1) (show s2)
+    | T.Alloc (u, dest, _, body) ->
+        Printf.sprintf "alloc %s %s; %s" (Ident.name u) (Ident.name dest)
+          (show body)
+    | T.Fill (dest, u, _, body) ->
+        Printf.sprintf "fill %s %s; %s" (Ident.name dest) (Ident.name u)
+          (show body)
+    | T.Ret (_, u) -> "ret " ^ Ident.name u
+    | T.End -> "end"
+    | _ -> "?" in
+  let reduced (cmd: T.command) = show (R.reduce_cmd cmd) in
+  let table (defs: T.definition list) =
+    Path.of_list (List.map (fun (def: T.definition) -> (def.path, def)) defs) in
+  let accepted (defs: T.definition list) =
+    let ctx = T.make_tc_context decs (table (defs @ targets)) in
+    List.for_all (fun def -> Result.is_ok (T.check_def ctx def)) defs in
+  (* The definitions that one with this body is in the end *)
+  let definitions name params (cmd: T.command) : T.definition list =
+    Focused.Lift.lift_def
+      { path = path name; term_params = params; body = R.reduce_cmd cmd } in
+  let lifted ?(check=true) name params (cmd: T.command) =
+    let defs = definitions name params cmd in
+    String.concat " | " (List.map (fun (def: T.definition) ->
+      Printf.sprintf "%s(%s) = %s" (Path.name def.path)
+        (String.concat ", " (List.map (fun (u, _) -> Ident.name u)
+          def.term_params))
+        (show def.body)) defs)
+    ^ (if not check || accepted defs then "" else " (NOT ACCEPTED)") in
+  let ints = List.map (fun u -> (u, Prd int)) in
+  let twice (branch: T.command) =
+    T.NewInt (E.Int, k, v, branch,
+      T.If (test, T.Axiom (E.Int, a, k), T.Axiom (E.Int, b, k))) in
+  (* What follows a value of shape, and the object that rebuilds the value *)
+  let rebuilt l (body: T.command) =
+    T.Join (l, [(z, Prd shape_typ)], body,
+      T.New (x, shape,
+        [ (dot.name, [], [], T.Let (z1, shape, dot.name, [], T.Jump (l, [z1])))
+        ; (line.name, [], [n],
+            T.Let (z2, shape, line.name, [n], T.Jump (l, [z2]))) ],
+        T.Jump (make.path, [c; x]))) in
+  let called args = T.Invoke (f, fn, call.name, args) in
+  let object_of (cont: T.command) =
+    T.New (f, fn,
+      [(call.name, [], [x; r], large x w (fun last -> T.Axiom (E.Int, last, r)))],
+      cont) in
+  let returned u = T.Invoke (k, lower, return.name, [u]) in
+  let run_main (defs: T.definition list) : string =
+    match defs with
+      [] -> "nothing"
+    | main :: _ ->
+        let ((final, env), _) =
+          M.run (main.body, { M.empty_env with defs = table defs }) in
+        (match final with
+          T.Ret (_, u) ->
+            (match M.lookup env u with
+              M.IntVal i -> Int64.to_string i | _ -> "no int")
+        | _ -> "stuck") in
+  let l1 = R.fresh_label () and l2 = R.fresh_label () in
+  (* 2 + 41 * 10, by a join that is too large to be copied *)
+  let counted =
+    T.Lit (2L, a, T.Lit (5L, b, T.Lit (1L, c, T.Lit (10L, w,
+      T.Join (l1, [(v, Prd int)], large v w (fun last -> T.Ret (int, last)),
+        T.If (test, T.Jump (l1, [a]), T.Jump (l1, [b]))))))) in
+  let cases =
+    [ "a small continuation is copied to its returns",
+      reduced (twice (ops 2 v v ret)),
+      "if {2 ops; <r1|out>} else {2 ops; <r1|out>}"
+    ; "a large one is a join",
+      reduced (twice (large v w ret)),
+      "join join(v) {41 ops; <r40|out>}; if {jump join(a)} else {jump join(b)}"
+    ; "with one return it is copied whatever its size",
+      reduced (T.NewInt (E.Int, k, v, large v w ret, T.Axiom (E.Int, a, k))),
+      "41 ops; <r40|out>"
+    ; "a continuation that is also passed on stays",
+      reduced (T.NewInt (E.Int, k, v, large v w ret,
+        T.If (test, T.Axiom (E.Int, a, k), T.Jump (pass.path, [k])))),
+      "new k {v: 41 ops; <r40|out>}; if {<a|k>} else {jump pass(k)}"
+    ; "a join is a definition: its jumps pass what it reads",
+      lifted "d" (ints [c; a; b; w] @ [(out, Cns int)])
+        (twice (large v w ret)),
+      "d(c, a, b, w, out) = if {jump d.join0(a, w, out)} else \
+       {jump d.join0(b, w, out)} | d.join0(v, w, out) = 41 ops; <r40|out>"
+    ; "a join that matches what each jump builds: a clause for each",
+      reduced (rebuilt l1 (T.Switch (z, shape,
+        [ (dot.name, [], [], ret a)
+        ; (line.name, [], [m], large m w ret) ]))),
+      "new x {dot(): <a|out>; line(n): 41 ops; <r40|out>}; jump make(c, x)"
+    ; "a join that matches a value that its jumps only pass on stays",
+      reduced (T.Join (l1, [(z, Prd shape_typ)],
+        T.Switch (z, shape,
+          [ (dot.name, [], [], large a w ret)
+          ; (line.name, [], [m], large m w ret) ]),
+        T.If (test, T.Jump (l1, [s]), T.Jump (l1, [t])))),
+      "join join(z) {switch z {dot(): 41 ops; <r40|out>; \
+       line(m): 41 ops; <r40|out>}}; if {jump join(s)} else {jump join(t)}"
+    ; "a join that the methods of an object jump to",
+      lifted "d" (ints [c; a; w] @ [(out, Cns int)])
+        (rebuilt l1 (large a w (fun last ->
+          T.Jump (use.path, [z; last; out])))),
+      "d(c, a, w, out) = new x {dot(): let z1 = dot(); \
+       jump d.join0(z1, a, w, out); line(n): let z2 = line(n); \
+       jump d.join0(z2, a, w, out)}; jump make(c, x) | \
+       d.join0(z, a, w, out) = 41 ops; jump use(z, r40, out)"
+    ; "a continuation returned to in such a join stays",
+      reduced (T.NewInt (E.Int, k, v, ret v,
+        rebuilt l2 (large a w (fun last -> T.Axiom (E.Int, last, k))))),
+      "new k {v: <v|out>}; join join(z) {41 ops; <r40|k>}; \
+       new x {dot(): let z1 = dot(); jump join(z1); \
+       line(n): let z2 = line(n); jump join(z2)}; jump make(c, x)"
+    ; "so does one returned to in a join that such a join jumps to",
+      reduced (T.NewInt (E.Int, k, v, ret v,
+        T.Join (l1, [(y, Prd int)],
+          large y w (fun last -> T.Axiom (E.Int, last, k)),
+          rebuilt l2 (large a w (fun last ->
+            T.If (test, T.Jump (l1, [last]), T.Jump (l1, [a]))))))),
+      "new k {v: <v|out>}; join join(y) {41 ops; <r40|k>}; \
+       join join(z) {41 ops; if {jump join(r40)} else {jump join(a)}}; \
+       new x {dot(): let z1 = dot(); jump join(z1); \
+       line(n): let z2 = line(n); jump join(z2)}; jump make(c, x)"
+    ; "one returned to in a join of its own frame is copied there",
+      reduced (T.NewInt (E.Int, k, v, ops 2 v v ret,
+        T.NewInt (E.Int, x, y, large y w (fun last -> T.Axiom (E.Int, last, k)),
+          T.If (test, T.Axiom (E.Int, a, x), T.Axiom (E.Int, b, x))))),
+      "join join(y) {43 ops; <r1|out>}; if {jump join(a)} else {jump join(b)}"
+    ; "one returned to in such a join and after it is copied to both",
+      reduced (T.NewInt (E.Int, k, v, ops 2 v v ret,
+        T.NewInt (E.Int, x, y, large y w (fun last -> T.Axiom (E.Int, last, k)),
+          T.If (test, T.Axiom (E.Int, a, x),
+            T.If (test, T.Axiom (E.Int, b, x), T.Axiom (E.Int, b, k)))))),
+      "join join(y) {43 ops; <r1|out>}; if {jump join(a)} else \
+       {if {jump join(b)} else {2 ops; <r1|out>}}"
+    ; "a continuation that a join passes on stays",
+      reduced (T.NewInt (E.Int, k, v, ret v,
+        T.Join (l1, [(y, Prd int)],
+          large y w (fun _ -> T.Jump (pass.path, [k])),
+          T.If (test, T.Jump (l1, [a]),
+            T.If (test, T.Jump (l1, [b]), T.Axiom (E.Int, a, k)))))),
+      "new k {v: <v|out>}; join join(y) {41 ops; jump pass(k)}; \
+       if {jump join(a)} else {if {jump join(b)} else {<a|k>}}"
+    ; "an object that is only invoked is a join for its method",
+      lifted "d" (ints [a; w] @ [(out, Cns int)])
+        (object_of (T.NewInt (E.Int, k, y, called [y; out], called [a; k]))),
+      "d(a, w, out) = new k {y: jump d.join0(y, out, w)}; \
+       jump d.join0(a, k, w) | d.join0(x, r, w) = 41 ops; <r40|r>"
+    ; "so is one that is invoked in a join of its frame and after it",
+      reduced (object_of (T.NewInt (E.Int, k, y,
+        large y w (fun last -> called [last; out]),
+        T.If (test, T.Axiom (E.Int, a, k),
+          T.If (test, T.Axiom (E.Int, b, k), called [b; out]))))),
+      "join join(x, r) {41 ops; <r40|r>}; \
+       join join(y) {41 ops; jump join(r40, out)}; \
+       if {jump join(a)} else {if {jump join(b)} else {jump join(b, out)}}"
+    ; "an object that is passed on stays",
+      reduced (object_of
+        (T.If (test, called [a; out], T.Jump (keep.path, [f])))),
+      "new f {call(x, r): 41 ops; <r40|r>}; \
+       if {f.call(a, out)} else {jump keep(f)}"
+    ; "an object that is invoked in the methods of another stays",
+      reduced (object_of (T.New (x, shape,
+        [ (dot.name, [], [], called [a; out])
+        ; (line.name, [], [n], called [n; out]) ],
+        T.Jump (make.path, [c; x])))),
+      "new f {call(x, r): 41 ops; <r40|r>}; \
+       new x {dot(): f.call(a, out); line(n): f.call(n, out)}; \
+       jump make(c, x)"
+    ; "an object that is invoked once, in a join that methods jump to, stays",
+      reduced (T.New (f, fn,
+        [(call.name, [], [x; r], ops 2 x x (fun last ->
+          T.Axiom (E.Int, last, r)))],
+        rebuilt l1 (large a w (fun last -> called [last; out])))),
+      "new f {call(x, r): 2 ops; <r1|r>}; \
+       join join(z) {41 ops; f.call(r40, out)}; \
+       new x {dot(): let z1 = dot(); jump join(z1); \
+       line(n): let z2 = line(n); jump join(z2)}; jump make(c, x)"
+    ; "a return is a join",
+      reduced (T.New (k, lower, [(return.name, [], [p], large p w ret)],
+        T.If (test, returned a, returned b))),
+      "join join(p) {41 ops; <r40|out>}; if {jump join(a)} else {jump join(b)}"
+    ; "a return that is also passed on stays, and is copied",
+      reduced (T.New (k, lower, [(return.name, [], [p], large p w ret)],
+        T.If (test, returned a, T.Jump (hand.path, [k])))),
+      "new k {return(p): 41 ops; <r40|out>}; \
+       if {41 ops; <r40|out>} else {jump hand(k)}"
+    ; "a join in a method reads the arguments of the method",
+      lifted "d" (ints [c; a; b] @ [(out, Cns int)])
+        (T.New (x, shape,
+          [ (dot.name, [], [], ret a)
+          ; (line.name, [], [n], twice (large v n ret)) ],
+          T.Jump (make.path, [c; x]))),
+      "d(c, a, b, out) = new x {dot(): <a|out>; \
+       line(n): if {jump d.join0(a, out, n)} else {jump d.join0(b, out, n)}}; \
+       jump make(c, x) | d.join0(v, out, n) = 41 ops; <r40|out>"
+    ; "and one after an operator reads its result",
+      lifted "d" (ints [c; a; b] @ [(out, Cns int)])
+        (T.Binop (E.Add, a, E.Variable b, m, twice (large v m ret))),
+      "d(c, a, b, out) = 1 ops; if {jump d.join0(a, m, out)} else \
+       {jump d.join0(b, m, out)} | d.join0(v, m, out) = 41 ops; <r40|out>"
+    ; "a continuation of a destination is a join",
+      lifted "e"
+        ([(c, Prd int); (d1, Prd (Dest shape_typ)); (d2, Prd (Dest shape_typ))
+         ; (s, Prd shape_typ); (a, Prd int); (w, Prd int); (out, Cns int)])
+        (T.NewDest (k, d, shape_typ, T.Fill (d, s, shape_typ, large a w ret),
+          T.If (test, T.AxiomDest (shape_typ, d1, k),
+            T.AxiomDest (shape_typ, d2, k)))),
+      "e(c, d1, d2, s, a, w, out) = if {jump e.join0(d1, s, a, w, out)} else \
+       {jump e.join0(d2, s, a, w, out)} | \
+       e.join0(d, s, a, w, out) = fill d s; 41 ops; <r40|out>"
+    ; "a join that reads a value whose type has a variable is copied",
+      lifted ~check:false "g"
+        (ints [c; a; b] @ [(t, Prd open_typ); (out, Cns int)])
+        (twice (large v v (fun last -> T.Jump (hold.path, [t; last; out])))),
+      "g(c, a, b, t, out) = if {41 ops; jump hold(t, r40, out)} else \
+       {41 ops; jump hold(t, r40, out)}"
+    ; "so is a join with such a type inside",
+      lifted ~check:false "g" (ints [c; a; b; w] @ [(out, Cns int)])
+        (twice (T.Let (z1, { shape with type_args = [TVar (var "i")] },
+          dot.name, [], large v w ret))),
+      "g(c, a, b, w, out) = if {let z1 = dot(); 41 ops; <r40|out>} else \
+       {let z1 = dot(); 41 ops; <r40|out>}"
+    ; "a join that reads the value of an alloc of an int is copied",
+      lifted ~check:false "h" (ints [c; a; b] @ [(out, Cns int)])
+        (T.Alloc (bv, bd, int, twice (large v bv ret))),
+      "h(c, a, b, out) = alloc bv bd; if {41 ops; <r40|out>} else \
+       {41 ops; <r40|out>}"
+    ; "so is one that reads the first field of a lack of an int",
+      lifted ~check:false "h"
+        (ints [c; a; b] @ [(lk, Prd lack_typ); (out, Cns int)])
+        (T.Switch (lk, lack,
+          [(mk.name, [], [bv; s], twice (large v bv ret))])),
+      "h(c, a, b, lk, out) = switch lk {mk(bv, s): \
+       if {41 ops; <r40|out>} else {41 ops; <r40|out>}}"
+    ; "a join that such a value is passed to is copied",
+      lifted ~check:false "h" (ints [c; b; w] @ [(out, Cns int)])
+        (T.Alloc (bv, bd, int, T.NewInt (E.Int, k, v, large v w ret,
+          T.If (test, T.Axiom (E.Int, bv, k), T.Axiom (E.Int, b, k))))),
+      "h(c, b, w, out) = alloc bv bd; if {41 ops; <r40|out>} else \
+       {41 ops; <r40|out>}"
+    ; "the check accepts a join",
+      (if accepted
+            [{ path = path "d"
+             ; term_params = ints [c; a; b; w] @ [(out, Cns int)]
+             ; body = R.reduce_cmd (twice (large v w ret)) }]
+       then "accepted" else "rejected"),
+      "accepted"
+    ; "the check rejects a jump with an argument too many",
+      (if accepted
+            [{ path = path "d"; term_params = ints [a; b] @ [(out, Cns int)]
+             ; body = T.Join (l1, [(v, Prd int)], ret v, T.Jump (l1, [a; b])) }]
+       then "accepted" else "rejected"),
+      "rejected"
+    ; "the check rejects a body that returns to a producer",
+      (if accepted
+            [{ path = path "d"; term_params = ints [a; b] @ [(out, Cns int)]
+             ; body = T.Join (l1, [(v, Prd int)], T.Axiom (E.Int, v, b),
+                 T.Jump (l1, [a])) }]
+       then "accepted" else "rejected"),
+      "rejected"
+    ; "the machine runs a join, and the definition it becomes",
+      run_main [{ path = path "main"; term_params = []; body = counted }]
+      ^ " and " ^ run_main (definitions "main" [] counted)
+      ^ " in " ^ string_of_int (List.length (definitions "main" [] counted)),
+      "412 and 412 in 2"
+    ] in
+  let wrong = List.filter_map (fun (what, got, expected) ->
+    Printf.printf "%s:\n  %s\n" what got;
+    if got = expected then None else Some what) cases in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
+(** What follows a bound result, or an int that an if gives, is made once:
+    with one more of them in a row a program grows by about as much each
+    time. It grew by a factor: every constructor, and every branch, had
+    its copy of what follows. The sizes are instructions. *)
+let run_growth_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let instructions (source: string) : int =
+    let compiled =
+      let* program = to_melcore [] [] source in
+      let* checked = Pipe.MelcoreStage.type_check program in
+      let* (decs, main, defs) = Pipe.lower checked in
+      Pipe.EmitStage.compile Pipe.EmitStage.AARCH64 decs main defs in
+    match compiled with
+      Ok (code, _) -> List.length code
+    | Error reports ->
+        print_endline (render [] [] source reports);
+        0 in
+  let each count line =
+    String.concat "" (List.init count (fun i -> line (i + 1))) in
+  let results count = Printf.sprintf {|
+data seq: type where
+  { one: int -> seq
+  ; two: int -> int -> seq
+  ; three: int -> int -> int -> seq
+  }
+
+let same(s: seq)(n: int): seq =
+  if(n == 0) then s else same(s)(n - 1)
+
+let size(s: seq): int =
+  match s with
+  { one(a) => a
+  ; two(a)(b) => a + b
+  ; three(a)(b)(c) => a + b + c
+  }
+
+let chain(a0: seq)(n: int)(acc: int): int =
+  if(n == 0) then acc + size(a0)
+  else
+%s    chain(a%d)(n - 1)(acc + n)
+
+let main: int = chain(three(1)(2)(3))(3)(0)
+|}
+    (each count (fun i ->
+      Printf.sprintf "    let a%d = same(a%d)(n) in\n" i (i - 1)))
+    count in
+  let ifs count = Printf.sprintf {|
+let chain(a: int)(n: int)(acc: int): int =
+  if(n == 0) then acc
+  else
+    let x0 = a in
+%s    chain(a)(n - 1)(acc + x%d)
+
+let main: int = chain(1)(3)(0)
+|}
+    (each count (fun i ->
+      Printf.sprintf
+        "    let x%d = if((a + %d) %% 2 == 0) then x%d + 1 else x%d * 2 in\n"
+        i i (i - 1) (i - 1)))
+    count in
+  (* Each one after the third adds at most twice what the third added *)
+  let grows_evenly what (source: int -> string) (most: int) : bool =
+    let two = instructions (source 2) and three = instructions (source 3) in
+    let all = instructions (source most) in
+    Printf.printf "%s: %d instructions for 2, %d for 3, %d for %d\n" what
+      two three all most;
+    two > 0 && three > two && all > three
+    && all - two <= 2 * (most - 2) * (three - two) in
+  let wrong = List.filter_map (fun (what, source, most) ->
+    if grows_evenly what source most then None else Some what)
+    [ "results of three constructors, bound in a row", results, 5
+    ; "ints from an if, in a row", ifs, 8 ] in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
 (** What the checks without compiling report: [front] are the codes that
     the type check gives, [whole] those of all checks. Each report is also
     written as JSON and read back. *)

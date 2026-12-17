@@ -78,6 +78,17 @@ type command =
     Jump: Go to top-level definition/label *)
   | Jump of sym * (var list)
 
+    (* join l(x1, ...) = s1; s2
+
+      Γ, xi : Ai ⊢ s1    Γ ⊢ s2 with Θ(l) = (xi : Ai)
+      -------------------------------------------- [JOIN]
+      Γ ⊢ join l(x1, ...) = s1; s2
+
+    Join: s1 is where s2 goes on from several places, by jump l(..). It
+    also reads Γ. Reduce copies it to those places or leaves it, and Lift
+    makes a definition of one that is left. *)
+  | Join of sym * (var * chiral_typ) list * command * command
+
   (* Primitives for external types *)
 
     (* ⟨v | k⟩
@@ -644,6 +655,13 @@ let rec check_command (ctx: context) (subs: subst) (cmd: command)
           | _ -> assert false
         in
         check_args subs def.term_params args
+
+  (* join l(xi's) = s1; s2 -- a jump in s2 sees l as a definition *)
+  | Join (label, params, body, rest) ->
+      let inside = List.fold_left (fun c (v, ct) -> extend c v ct) ctx params in
+      let* () = check_command inside subs body in
+      let join = { path = label; term_params = params; body } in
+      check_command { ctx with defs = Path.add label join ctx.defs } subs rest
 
   (* Destination primitives *)
 

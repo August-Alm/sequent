@@ -21,12 +21,14 @@ type value =
 and env =
   { values: value Ident.tbl
   ; defs: Terms.definition Path.tbl  (* Needed for jump semantics *)
+  ; joins: (var list * command) Path.tbl  (* The joins gone through *)
   }
 
 (** Configuration: command + environment *)
 type config = command * env
 
-let empty_env : env = { values = Ident.emptytbl; defs = Path.emptytbl }
+let empty_env : env =
+  { values = Ident.emptytbl; defs = Path.emptytbl; joins = Path.emptytbl }
 
 (* ========================================================================= *)
 (* Environment Operations                                                    *)
@@ -108,6 +110,7 @@ and cmd_name = function
   | Extern (f, _, v, _) -> "extern " ^ f.symbol ^ " → " ^ Ident.name v
   | If (test, _, _) -> "if " ^ Common.External.test_to_string Ident.name test
   | Jump (label, _) -> "jump " ^ pp_sym label
+  | Join (label, _, _, _) -> "join " ^ pp_sym label
   | Alloc (v, d, _, _) -> "alloc(" ^ Ident.name v ^ ", " ^ Ident.name d ^ ")"
   | Fill (d, v, _, _) -> "fill " ^ Ident.name d ^ " " ^ Ident.name v
   | Unfold (_, d, _, x, _) -> "unfold " ^ Ident.name d ^ " " ^ pp_sym x
@@ -246,6 +249,17 @@ let step ((cmd, e): config) : config option =
   | If (test, then_cmd, else_cmd) ->
       if Common.External.eval_test (lookup_int e) test then Some (then_cmd, e)
       else Some (else_cmd, e)
+
+  (* (join) ⟨join l(xs) = s1; s2 ∥ E⟩ → ⟨s2 ∥ E⟩, with l known from here on *)
+  | Join (label, params, body, rest) ->
+      let join = (List.map fst params, body) in
+      Some (rest, { e with joins = Path.add label join e.joins })
+
+  (* (jump) ⟨jump l(args) ∥ E⟩ → ⟨s1 ∥ E, xs → E(args)⟩ for a join l: its
+    body reads the variables of where it is written, and E has them *)
+  | Jump (label, args) when Path.contains_key label e.joins ->
+      let (params, body) = Path.find label e.joins in
+      Some (body, List.fold_left2 extend e params (List.map (lookup e) args))
 
   (* (jump) ⟨jump l(args) ∥ E⟩ → ⟨body ∥ E'⟩ where E' binds params to E(args) 
     Look up definition l, bind its parameters to the argument values *)

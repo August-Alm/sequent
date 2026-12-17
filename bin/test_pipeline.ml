@@ -7566,4 +7566,207 @@ let main: int = work(3)(start(3))
   (* Test 277 *)
   run_reuse_test ~name: "Which store takes the block of a match, and what stays";
 
+  (* Test 278: What follows a value that several places go on from is made
+    once: after a bound result, after an if or a match in an expression,
+    and where the value has a constructor for each place. Every function
+    here was a copy of its last line for each way to get there. *)
+  run_test
+    ~name: "What several places go on with is made once"
+    ~expected: 447929
+    {|
+data shape: type where
+  { dot: shape
+  ; line: int -> shape
+  ; box: int -> int -> shape
+  }
+
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data vec: nat -> type where
+  { vnil: vec(zero)
+  ; vcons: {n: nat} int -> vec(n) -> vec(succ(n))
+  }
+
+code turn: type where
+  { left: turn -> int
+  ; right: turn -> int
+  }
+
+let shape_of(n: int): shape =
+  if(n % 3 == 0) then dot else if(n % 3 == 1) then line(n) else box(n)(n + 1)
+
+--- The recursion keeps these from being inlined: their values are made
+--- when the program runs
+let pick(n: int)(k: int): shape =
+  if(k == 0) then shape_of(n) else pick(n)(k - 1)
+
+let spin(n: int)(k: int): turn =
+  if(k == 0) then new turn { left => n + 1 ; right => n * 2 }
+  else spin(n)(k - 1)
+
+--- Inlined: a match in the middle of an expression
+let area(s: shape): int =
+  match s with
+  { dot => 1
+  ; line(n) => n
+  ; box(a)(b) => a * b
+  }
+
+--- Three results in a row, each bound and used after the next call
+let bound(n: int)(acc: int): int =
+  if(n == 0) then acc
+  else
+    let a = pick(n)(1) in
+    let b = pick(n + 1)(1) in
+    let c = pick(n + 2)(1) in
+    bound(n - 1)((acc * 31 + area(a) * 3 + area(b) * 5 + area(c) * 7 + n)
+      % 1000003)
+
+--- Three ints in a row, each from an if, with all that follows after it
+let ifs(n: int)(acc: int): int =
+  if(n == 0) then acc
+  else
+    let x = if(n % 2 == 0) then acc + n else acc * 2 in
+    let y = if(n % 3 == 0) then x + 7 else x * 3 in
+    let z = if(n % 5 == 0) then y + x else y - x in
+    ifs(n - 1)((x * 3 + y * 5 + z * 7 + acc + n) % 1000003)
+
+--- A value from an if and one from a match, bound: no object is made for
+--- what follows them
+let made(s: shape)(n: int)(acc: int): int =
+  if(n == 0) then acc + area(s)
+  else
+    let t =
+      if(n % 3 == 0) then dot else if(n % 3 == 1) then line(n) else box(n)(2)
+    in
+    let u =
+      match t with
+      { dot => line(acc % 7)
+      ; line(k) => box(k)(3)
+      ; box(a)(b) => dot
+      } in
+    made(u)(n - 1)((acc * 17 + area(s) + area(t) * 3 + n) % 1000003)
+
+--- Objects, bound and chosen by an if
+let turns(n: int)(acc: int): int =
+  if(n == 0) then acc
+  else
+    let o = spin(n)(1) in
+    let p = if(n % 2 == 0) then o else spin(acc % 5)(0) in
+    turns(n - 1)((acc * 13 + left(o) + right(p) * 3) % 1000003)
+
+--- A bound result between an unfold and a fill
+let fill_from(n: int)(d: dest(list)): unit =
+  if(n == 0) then fill(d)(nil)
+  else
+    let (dx, ds) = d @ cons in
+    let s = pick(n)(1) in
+    let t = pick(n + 1)(1) in
+    let _ = fill(dx)(area(s) + area(t) + n) in
+    fill_from(n - 1)(ds)
+
+let built(n: int): list =
+  let init = alloc{list}() in
+  let r = update init with { (d) => fill_from(n)(d) } in
+  finalize(r)
+
+--- A destination that comes out of an if, on one side after a bound result
+let fill_rest(n: int)(d: dest(list)): unit =
+  if(n == 0) then fill(d)(nil)
+  else
+    let (dx, ds) = d @ cons in
+    let rest =
+      if(n % 2 == 0) then (let _ = fill(dx)(n) in ds)
+      else (let s = pick(n)(1) in let _ = fill(dx)(area(s) + n) in ds) in
+    fill_rest(n - 1)(rest)
+
+let built_rest(n: int): list =
+  let init = alloc{list}() in
+  let r = update init with { (d) => fill_rest(n)(d) } in
+  finalize(r)
+
+let sum(xs: list)(acc: int): int =
+  match xs with
+  { nil => acc
+  ; cons(x)(rest) => sum(rest)((acc * 3 + x) % 1000003)
+  }
+
+--- An alloc of an int: its value is boxed until it is read. It is read
+--- in what follows bound results, and passed on by an if.
+let cell(n: int): int =
+  let init = alloc{int}() in
+  let r = update init with
+    { (d) =>
+        let s = pick(n)(1) in
+        let t = pick(n + 2)(1) in
+        fill(d)(area(s) * 3 + area(t) + n)
+    } in
+  let u = pick(n + 1)(1) in
+  let w = if(n % 2 == 0) then finalize(r) else finalize(r) + 1 in
+  let v = pick(n + 3)(1) in
+  w + area(u) + area(v) * 2
+
+--- What follows a result of three constructors builds the boxed value
+--- into a lack again
+let cell_shape(n: int): int =
+  let init = alloc{int}() in
+  let r = update init with
+    { (d) => let _ = fill(d)(n * 3) in pick(n)(1) } in
+  let u = pick(n + 1)(1) in
+  let v = pick(n + 2)(1) in
+  let done = update r with { (s) => () } in
+  finalize(done) + area(u) * 5 + area(v)
+
+--- The type of what is left has a variable: such code stays where it is
+let total{n: nat}(v: vec(n))(acc: int): int =
+  match v with
+  { vnil => acc
+  ; vcons{k}(x)(rest) =>
+      let s = pick(acc % 5)(1) in
+      let t = pick(x)(1) in
+      total{k}(rest)((acc * 7 + area(s) + area(t) * 2 + x) % 1000003)
+  }
+
+--- A bound result is matched at once: each clause is all that is left of
+--- what follows it
+let weigh(n: int)(acc: int): int =
+  if(n == 0) then acc
+  else
+    let s = pick(n)(1) in
+    match s with
+    { dot => weigh(n - 1)((acc * 3 + 1) % 1000003)
+    ; line(k) => weigh(n - 1)((acc * 5 + k * 7 + n) % 1000003)
+    ; box(a)(b) => weigh(n - 1)((acc * 7 + a * b + a + b + n) % 1000003)
+    }
+
+let three(a: int): vec(succ(succ(succ(zero)))) =
+  vcons{succ(succ(zero))}(a)(vcons{succ(zero)}(a + 1)(vcons{zero}(a + 2)(vnil)))
+
+let main: int =
+  let a = bound(7)(1) in
+  let b = ifs(7)(a % 100) in
+  let c = made(pick(b % 9)(2))(7)(b % 100) in
+  let d = turns(7)(c % 100) in
+  let e = sum(built(6))(d % 100) in
+  let e = sum(built_rest(6))(e % 100) + e in
+  let f = cell(e % 50) + cell_shape(e % 40) in
+  let g = total{succ(succ(succ(zero)))}(three(f % 10))(f % 100) in
+  let h = weigh(7)(g % 100) in
+  (a + b * 3 + c * 5 + d * 7 + e * 11 + f * 13 + g * 17 + h * 19) % 1000003
+    |};
+
+  (* Test 279 *)
+  run_join_test ~name: "Which continuation is a join, and which join a definition";
+
+  (* Test 280 *)
+  run_growth_test ~name: "More results or ifs in a row add, not multiply";
+
   print_summary ()

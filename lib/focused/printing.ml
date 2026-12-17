@@ -172,6 +172,14 @@ and pp_cmd ?(cfg=default_config) (n: int) (cmd: command) : string =
       let args_str = if args = [] then "" else "(" ^ pp_vars args ^ ")" in
       ind ^ "jump " ^ pp_sym label ^ args_str
 
+  (* join l(params) = { body }; rest *)
+  | Join (label, params, body, rest) ->
+      ind ^ "join " ^ pp_sym label ^ "(" ^ pp_vars (List.map fst params) ^
+      ") = {\n" ^
+      pp_cmd ~cfg (n + cfg.indent_size) body ^ "\n" ^
+      ind ^ "};\n" ^
+      pp_cmd ~cfg n rest
+
   (* =========== Primitives =========== *)
 
   (* lit n { v ⇒ body } *)

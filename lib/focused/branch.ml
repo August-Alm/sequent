@@ -29,28 +29,6 @@ open Common.Identifiers
 open Common.External
 open Terms
 
-(* f applied to the commands directly inside a command *)
-let inside (f: command -> command) (cmd: command) : command =
-  let branch (xtor, ty_vars, tm_vars, body) = (xtor, ty_vars, tm_vars, f body) in
-  match cmd with
-    Let (v, dec, xtor, args, body) -> Let (v, dec, xtor, args, f body)
-  | Switch (v, dec, branches) -> Switch (v, dec, List.map branch branches)
-  | New (k, dec, branches, cont) ->
-      New (k, dec, List.map branch branches, f cont)
-  | Lit (n, v, body) -> Lit (n, v, f body)
-  | NewInt (t, k, v, branch, cont) -> NewInt (t, k, v, f branch, f cont)
-  | NewDest (k, d, ty, branch, cont) -> NewDest (k, d, ty, f branch, f cont)
-  | Binop (op, x, y, r, body) -> Binop (op, x, y, r, f body)
-  | Unop (op, x, r, body) -> Unop (op, x, r, f body)
-  | Extern (name, args, r, body) -> Extern (name, args, r, f body)
-  | If (test, s1, s2) -> If (test, f s1, f s2)
-  | Alloc (v, d, ty, body) -> Alloc (v, d, ty, f body)
-  | Fill (d, v, ty, body) -> Fill (d, v, ty, f body)
-  | Unfold (vars, d, dec, xtor, body) -> Unfold (vars, d, dec, xtor, f body)
-  | Take (p, v, ty, body) -> Take (p, v, ty, f body)
-  | Put (p, v, ty, body) -> Put (p, v, ty, f body)
-  | Invoke _ | Jump _ | Axiom _ | AxiomDest _ | Ret _ | End -> cmd
-
 let unused (v: var) (cmds: command list) : bool =
   List.for_all (fun cmd -> Reduce.count_uses v cmd = 0) cmds
 
@@ -60,7 +38,7 @@ let commutes : binop -> bool = function
 
 (* From the inside out, so that the if of one rule is the result of another *)
 let rec fuse (cmd: command) : command =
-  match inside fuse cmd with
+  match Reduce.inside fuse cmd with
     Lit (n, v, Binop (op, x, Variable y, r, body))
       when Ident.equal v y && not (Ident.equal v x) && unused v [body] ->
       Binop (op, x, Literal n, r, body)
