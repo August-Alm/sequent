@@ -9,6 +9,7 @@ module Stdlib = struct
   include Vec
   include Array
   include Str
+  include Stringbuilder
   include Int
   include Float
   include Io

@@ -38,14 +38,12 @@ end = struct
     { begun: {l: lifetime} now(l) -> life
     }
 
-  let start(): life = begun{always}(())
+  let start(): life = begun{always}()
   let finish{l: lifetime}(n: now(l)): ended(l) = n
-  let both{a: lifetime}{b: lifetime}(x: now(a))(y: now(b)): now(meet(a)(b)) =
-    ()
-  let apart{a: lifetime}{b: lifetime}(n: now(meet(a)(b)))
-      : Tuple.t(now(a))(now(b)) =
-    Tuple.mk_tuple{now(a)}{now(b)}(())(())
-  let scope{lin a}(f: {l: lifetime} now(l) -o a): a = f{always}(())
+  let both{a: lifetime}{b: lifetime}(x: now(a))(y: now(b)): now(meet(a)(b)) = ()
+  let apart{a: lifetime}{b: lifetime}(n: now(meet(a)(b))): Tuple.t(now(a))(now(b)) =
+    Tuple.mk_tuple{now(a)}{now(b)}()()
+  let scope{lin a}(f: {l: lifetime} now(l) -o a): a = f{always}()
 end
 
 --- What is lent out for a lifetime
@@ -92,13 +90,11 @@ end = functor (R: OWNED) => struct
   type share(l: Life.lifetime) = R.alias
   type mut(l: Life.lifetime) = R.alias
 
-  let lend{l: Life.lifetime}(x: R.t)
-      : Tuple.t(share(l))(Borrow.lend(l)(R.t)) =
+  let lend{l: Life.lifetime}(x: R.t): Tuple.t(share(l))(Borrow.lend(l)(R.t)) =
     let (p, x) = R.alias(x) in
     Tuple.mk_tuple{share(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
 
-  let lend_mut{l: Life.lifetime}(x: R.t)
-      : Tuple.t(mut(l))(Borrow.lend(l)(R.t)) =
+  let lend_mut{l: Life.lifetime}(x: R.t): Tuple.t(mut(l))(Borrow.lend(l)(R.t)) =
     let (p, x) = R.alias(x) in
     Tuple.mk_tuple{mut(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
 
@@ -108,7 +104,8 @@ end = functor (R: OWNED) => struct
   let relend{a: Life.lifetime}{b: Life.lifetime}(m: mut(a))
       : Tuple.t(share(Life.meet(b)(a)))(Borrow.lend(b)(mut(a))) =
     Tuple.mk_tuple{share(Life.meet(b)(a))}{Borrow.lend(b)(mut(a))}(m)(
-      Borrow.hold{b}{mut(a)}(m))
+      Borrow.hold{b}{mut(a)}(m)
+    )
 end
 
 --- Computations that need the key of a lifetime to run. With return and
@@ -134,17 +131,13 @@ end = struct
 
   let bind{l: Life.lifetime}{lin a}{lin b}
       (m: t(l)(a))(f: a -o t(l)(b)): t(l)(b) =
-    fun(n: Life.now(l)) =o
-      let (x, n) = m(n) in
-      f(x)(n)
+    fun(n: Life.now(l)) =o let (x, n) = m(n) in f(x)(n)
 
   let lift{l: Life.lifetime}{lin a}
-      (f: Life.now(l) -o Tuple.t(a)(Life.now(l))): t(l)(a) =
-    f
+      (f: Life.now(l) -o Tuple.t(a)(Life.now(l))): t(l)(a) = f
 
   let run{l: Life.lifetime}{lin a}
-      (n: Life.now(l))(m: t(l)(a)): Tuple.t(a)(Life.now(l)) =
-    m(n)
+      (n: Life.now(l))(m: t(l)(a)): Tuple.t(a)(Life.now(l)) = m(n)
 end
 
 --- Strings as what can be lent out. Unsafe: a string is its address.

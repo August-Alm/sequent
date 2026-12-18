@@ -1775,4 +1775,90 @@ let main: int =
   1
     |};
 
+  (* Test 74: Stringbuilder: bytes and strings one after the other. The
+    room grows by doubling, to what a long string needs, and once more
+    when it is exactly full. A string that is written comes back, or is
+    freed. *)
+  run_test ~libs
+    ~name: "Stringbuilder: add, write, write_free, to_str"
+    ~expected: 151152
+    ~output: "abcdefghijklmnopqrstuvwxyzabcdefghijklmn-and-abc-and--and-; a \
+              string that is longer than all the room there was so far, so \
+              that the room is made for it\n"
+    {|
+open Stdlib
+
+--- The letters a to z, again and again: those from i up to n
+let letters(b: Stringbuilder.t)(i: int)(n: int): Stringbuilder.t =
+  if(i == n) then b
+  else letters(Stringbuilder.add(b)(97 + i % 26))(i + 1)(n)
+
+let main: int =
+  let b = letters(Stringbuilder.make())(0)(40) in
+  let s = "-and-" in
+  let b = Stringbuilder.write(b)(&s) in
+  let b = letters(b)(0)(3) in
+  let b = Stringbuilder.write(b)(&s) in
+  let b = Stringbuilder.write_free(b)(s) in
+  let b = Stringbuilder.write_free(b)("; a string that is longer than all the room there was so far, so that the room is made for it") in
+  let n = Stringbuilder.length(&b) in
+  let b = Stringbuilder.add(b)(10) in
+  let r = Stringbuilder.to_str(b) in
+  let k = Str.length(&r) in
+  let _ = Io.print(r) in
+  n * 1000 + k
+    |};
+
+  (* Test 75: A builder without bytes is the empty string; an empty string
+    adds nothing; a builder can be freed *)
+  run_test ~libs
+    ~name: "Stringbuilder: empty, and free"
+    ~expected: 12121
+    {|
+open Stdlib
+
+let main: int =
+  let e = Stringbuilder.to_str(Stringbuilder.make()) in
+  let n = Str.length(&e) in
+  let _ = Str.free(e) in
+  let b = Stringbuilder.add(Stringbuilder.make())(65) in
+  let k = Stringbuilder.length(&b) in
+  let _ = Stringbuilder.free(b) in
+  let b = Stringbuilder.write_free(Stringbuilder.make())("") in
+  let b = Stringbuilder.write_free(b)("xy") in
+  let r = Stringbuilder.to_str(b) in
+  let c = Str.get(&r)(1) in
+  let m = Str.length(&r) in
+  let _ = Str.free(r) in
+  n * 1000000 + k * 10000 + m * 1000 + c
+    |};
+
+  (* Test 76: to_str ends the builder *)
+  run_reject_test ~libs
+    ~name: "Reject: builder used after to_str"
+    ~code: "E0401" ~line: 5
+    {|
+open Stdlib
+
+let main: int =
+  let b = Stringbuilder.make() in
+  let s = Stringbuilder.to_str(b) in
+  let b = Stringbuilder.add(b)(65) in
+  let _ = Str.free(s) in
+  let _ = Stringbuilder.free(b) in
+  1
+    |};
+
+  (* Test 77: A builder has to end as a string or be freed *)
+  run_reject_test ~libs
+    ~name: "Reject: builder that is never ended"
+    ~code: "E0402" ~line: 5
+    {|
+open Stdlib
+
+let main: int =
+  let b = Stringbuilder.add(Stringbuilder.make())(65) in
+  1
+    |};
+
   print_summary ()

@@ -3,10 +3,10 @@
 --- returns one.
 module Result = struct
 
-  data lin t: type -> type -> type where
-  { ok: {lin e}{a} a -> t(e)(a)
-  ; error: {lin e}{a} e -> t(e)(a)
-  }
+  data t: type -> type -> type where
+    { ok: {e}{a} a -> t(e)(a)
+    ; error: {e}{a} e -> t(e)(a)
+    }
 
   let return{e}{a}(x: a): t(e)(a) = ok(x)
 
