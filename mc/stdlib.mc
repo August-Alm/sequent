@@ -2,6 +2,7 @@
 module Stdlib = struct
   include Nat
   include Option
+  include Result
   include Tuple
   include Pair
   include List
@@ -23,6 +24,7 @@ module Stdlib = struct
 
   type nat = Nat.nat
   type option(a: type) = Option.option(a)
+  type result(e: type)(a:type) = Result.t(e)(a)
   type tuple(a: type)(b: type) = Tuple.tuple(a)(b)
   type pair(a: type)(b: type) = Pair.pair(a)(b)
   type list(a: type) = List.list(a)
@@ -34,4 +36,5 @@ module Stdlib = struct
   type file = Io.file
   type lifetime = Life.lifetime
   type bo(l: Life.lifetime)(a: type) = Bo.bo(l)(a)
+
 end

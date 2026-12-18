@@ -7894,4 +7894,200 @@ let make(u: unit): grower =
 let main: int = grow{int}(make(()))(1)(3)
     |};
 
+  (* Test 283: Every method of a continuation and of an object is reached:
+    the direct one at the closure's address, the others through the jumps
+    before it *)
+  run_test
+    ~name: "Closures with several methods, each one invoked"
+    ~expected: 607
+    {|
+data shape: type where
+  { dot: shape
+  ; line: int -> shape
+  ; box: int -> int -> int -> shape
+  ; ring: int -> int -> shape
+  }
+
+code meter: type where
+  { low: meter -> int
+  ; mid: meter -> int -> int -> int
+  ; high: meter -> int
+  }
+
+--- A shape that is known only after n rounds
+let pick(n: int)(k: int): shape =
+  if(n == 0) then
+    if(k % 4 == 0) then dot
+    else if(k % 4 == 1) then line(k)
+    else if(k % 4 == 2) then box(k)(k + 1)(k + 2)
+    else ring(k)(k * 2)
+  else pick(n - 1)(k + 1)
+
+let gauge(n: int)(base: int): meter =
+  if(n == 0) then
+    new meter { low => base; mid(a)(b) => a * b + base; high => base * 2 }
+  else gauge(n - 1)(base + 1)
+
+let read(m: meter)(k: int): int =
+  if(k % 3 == 0) then low(m)
+  else if(k % 3 == 1) then mid(m)(k)(2)
+  else high(m)
+
+let sum(i: int)(m: meter)(acc: int): int =
+  if(i == 0) then acc
+  else
+    let w = match pick(i % 3)(i) with
+      { dot => 1
+      ; line(a) => a
+      ; box(a)(b)(c) => a + b + c
+      ; ring(a)(b) => a * b
+      } in
+    sum(i - 1)(m)(acc + w + read(m)(i))
+
+let main: int = sum(12)(gauge(2)(5))(0)
+    |};
+
+  (* Test 284 *)
+  run_methods_test
+    ~name: "The method that a closure's code begins with, and the jumps to the others";
+
+  (* Test 285: The block of a frame that holds no data value is the block
+    of the data that its method builds: a cell that is shared and dropped
+    later, a linear value, the first block of a longer frame, and the
+    cell that a destination gets *)
+  run_test
+    ~name: "A frame is the block of the value that its method builds"
+    ~expected: 7610
+    {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data lin acc: type where
+  { acc: int -> int -> acc
+  }
+
+data quad: type where
+  { quad: int -> int -> int -> quad
+  }
+
+let bump(n: int): int =
+  if(n == 0) then 1 else bump(n - 1) + 1
+
+let upto(n: int)(tail: list): list =
+  if(n == 0) then tail else upto(n - 1)(cons(n)(tail))
+
+let sum(xs: list)(total: int): int =
+  match xs with
+  { nil => total
+  ; cons(x)(rest) => sum(rest)(total + x)
+  }
+
+--- The frame that waits for the rest holds an int: it is the next cell
+let incr(xs: list)(d: int): list =
+  match xs with
+  { nil => nil
+  ; cons(x)(rest) => cons(x + d)(incr(rest)(d))
+  }
+
+let finish(s: acc)(n: int): int =
+  if(n == 0) then
+    match s with
+    { acc(a)(b) => a * 100 + b
+    }
+  else finish(s)(n - 1)
+
+--- The frame holds a, which goes into a linear value. After i rounds, so
+--- that the call is the last thing a definition of its own does.
+let first_kept(a: int)(n: int)(i: int): int =
+  if(i == 0) then
+    let r = bump(n) in
+    finish(acc(a)(r))(n)
+  else first_kept(a)(n)(i - 1)
+
+let second_kept(a: int)(n: int)(i: int): int =
+  if(i == 0) then
+    let r = bump(n) in
+    finish(acc(r)(a))(n)
+  else second_kept(a)(n)(i - 1)
+
+let weigh(q: quad)(n: int): int =
+  if(n == 0) then
+    match q with
+    { quad(a)(b)(c) => a * 100 + b * 10 + c
+    }
+  else weigh(q)(n - 1)
+
+--- A frame of more than one block
+let spread(a: int)(b: int)(c: int)(e: int)(n: int)(i: int): int =
+  if(i == 0) then
+    let r = bump(n) in
+    weigh(quad(a + r)(b)(c))(e)
+  else spread(a)(b)(c)(e)(n)(i - 1)
+
+let lose(q: quad)(n: int): int =
+  if(n == 0) then 1 else lose(q)(n - 1)
+
+--- The frame holds a, which goes into a value that is dropped: in one of
+--- the three its field is the one it has in the frame
+let lost_first(a: int)(n: int)(i: int): int =
+  if(i == 0) then
+    let r = bump(n) in
+    lose(quad(a)(r)(r))(n)
+  else lost_first(a)(n)(i - 1)
+
+let lost_second(a: int)(n: int)(i: int): int =
+  if(i == 0) then
+    let r = bump(n) in
+    lose(quad(r)(a)(r))(n)
+  else lost_second(a)(n)(i - 1)
+
+let lost_third(a: int)(n: int)(i: int): int =
+  if(i == 0) then
+    let r = bump(n) in
+    lose(quad(r)(r)(a))(n)
+  else lost_third(a)(n)(i - 1)
+
+--- The frame holds a destination, and is the cell that it gets
+let count_into(n: int)(ds: dest(list)): unit =
+  if(n == 0) then fill(ds)(nil)
+  else
+    let y = bump(n) in
+    let (d, ds2) = ds @ cons in
+    let _ = fill(d)(y) in
+    count_into(n - 1)(ds2)
+
+let counted(n: int): list =
+  let init = alloc{list}() in
+  let r = update init with { (ds) => count_into(n)(ds) } in
+  finalize(r)
+
+--- A list from frames is used twice, and one is dropped but for its head
+let rounds(n: int)(total: int): int =
+  if(n == 0) then total
+  else
+    let ys = incr(upto(5)(nil))(n) in
+    let zs = incr(upto(4)(nil))(n) in
+    let head = match zs with
+      { nil => 0
+      ; cons(x)(rest) => x
+      } in
+    rounds(n - 1)(total + sum(ys)(0) + sum(ys)(0) + head)
+
+let main: int =
+  let a = rounds(3)(0) in
+  let b = first_kept(7)(2)(1) + second_kept(5)(3)(1) in
+  let c = spread(1)(2)(3)(2)(4)(1) in
+  let d = sum(counted(6))(0) in
+  let f = lost_first(8)(1)(1) + lost_second(8)(1)(1) + lost_third(8)(1)(1) in
+  --- the dropped blocks are taken again
+  let e = sum(upto(40)(nil))(0) in
+  a + b * 3 + c * 5 + d * 7 + e + f
+    |};
+
+  (* Test 286 *)
+  run_frame_test
+    ~name: "The store that takes the block of a frame";
+
   print_summary ()

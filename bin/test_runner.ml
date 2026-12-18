@@ -1758,6 +1758,189 @@ let main: int = chain(1)(3)(0)
   | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
+(** Which method the code of a closure begins with, and the jumps that lie
+    before it for the other methods: see Compile_aarch64, Methods *)
+let run_methods_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let module C = Sequent.Compile_aarch64 in
+  let source = {|
+data shape: type where
+  { dot: shape
+  ; line: int -> shape
+  ; box: int -> int -> int -> shape
+  ; ring: int -> int -> shape
+  }
+
+data side: type where
+  { left: int -> side
+  ; right: int -> side
+  }
+
+let pick(n: int)(k: int): shape =
+  if(n == 0) then
+    if(k % 4 == 0) then dot
+    else if(k % 4 == 1) then line(k)
+    else if(k % 4 == 2) then box(k)(k + 1)(k + 2)
+    else ring(k)(k * 2)
+  else pick(n - 1)(k + 1)
+
+let turn(n: int)(k: int): side =
+  if(n == 0) then (if(k % 2 == 0) then left(k) else right(k))
+  else turn(n - 1)(k + 1)
+
+let size(n: int): int =
+  match pick(n)(n) with
+  { dot => 1
+  ; line(a) => a
+  ; box(a)(b)(c) => a + b + c
+  ; ring(a)(b) => a * b
+  }
+
+let main: int =
+  match turn(3)(1) with
+  { left(a) => size(a)
+  ; right(b) => size(b * 2)
+  }
+|} in
+  let direct =
+    let lowered =
+      let* program = to_melcore [] [] source in
+      let* checked = Pipe.MelcoreStage.type_check program in
+      Pipe.lower checked in
+    match lowered with
+      Ok (_, main, defs) ->
+        C.direct_methods
+          (Axil.Checked.check_definitions (Path.add main.path main defs))
+        |> List.map (fun (name, idx) -> (Path.name name, idx))
+    | Error reports ->
+        print_endline (render [] [] source reports);
+        [] in
+  let of_type name =
+    match List.assoc_opt name direct with
+      Some idx -> string_of_int idx | None -> "none" in
+  let jumps direct present =
+    String.concat " " (List.map (function ACode.B l -> l | _ -> "?")
+      (C.method_table 7 ~direct present)) in
+  let cases =
+    [ "the constructor with the most arguments", of_type "shape", "2"
+    ; "the first of two with as many", of_type "side", "0"
+    ; "all methods, the direct one among them", jumps 2 [0; 1; 2; 3],
+      "lab7b3 lab7b1 lab7b0"
+    ; "a method is lacking", jumps 2 [3; 2], "lab7b3 lab7 lab7"
+    ; "the direct method is lacking", jumps 1 [0; 2], "lab7b2 lab7b0"
+    ; "only the direct method", jumps 2 [2], ""
+    ; "two methods, the first direct", jumps 0 [0; 1], "lab7b1"
+    ] in
+  let wrong = List.filter_map (fun (what, got, expected) ->
+    Printf.printf "%s: %s\n" what got;
+    if got = expected then None else Some what) cases in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
+(** Which store takes the block of a frame: for each method of the frames
+    of a definition "closure", "data" or "none", in that order. See
+    Compile_aarch64.taken_by. *)
+let run_frame_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let module C = Sequent.Compile_aarch64 in
+  let module K = Axil.Checked in
+  let source = {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data tree: type where
+  { leaf: tree
+  ; node: tree -> tree -> tree
+  }
+
+let upto(n: int)(tail: list): list =
+  if(n == 0) then tail else upto(n - 1)(cons(n)(tail))
+
+let sum(xs: list)(total: int): int =
+  match xs with
+  { nil => total
+  ; cons(x)(rest) => sum(rest)(total + x)
+  }
+
+let incr(xs: list)(d: int): list =
+  match xs with
+  { nil => nil
+  ; cons(x)(rest) => cons(x + d)(incr(rest)(d))
+  }
+
+let make(d: int): tree =
+  if(d == 0) then leaf else node(make(d - 1))(make(d - 1))
+
+let size(t: tree): int =
+  match t with
+  { leaf => 1
+  ; node(l)(r) => size(l) + size(r)
+  }
+
+let main: int = sum(incr(upto(3)(nil))(1))(0) + size(make(2))
+|} in
+  let lowered =
+    let* program = to_melcore [] [] source in
+    let* checked = Pipe.MelcoreStage.type_check program in
+    Pipe.lower checked in
+  let takers =
+    match lowered with
+      Error reports ->
+        print_endline (render [] [] source reports);
+        []
+    | Ok (decs, main, defs) ->
+        let show = function
+            Some (C.Closure, _) -> "closure"
+          | Some (C.Data, _) -> "data"
+          | None -> "none" in
+        let taker = C.taken_by decs C.Closure ~unique:true in
+        let rec frames (cmd: K.checked_command) : string list =
+          (match cmd with
+            K.CNew { dec; captured_ctx; branches; _ }
+            when captured_ctx <> []
+                 && Axil.Terms.dec_linear decs dec ~producer:false ->
+              List.map (fun (b: K.checked_branch) ->
+                show (taker captured_ctx b.body)) branches
+          | K.CNewInt { captured_ctx; branch_body; _ }
+          | K.CNewDest { captured_ctx; branch_body; _ }
+            when captured_ctx <> [] ->
+              [show (taker captured_ctx branch_body)]
+          | _ -> [])
+          @ List.concat_map frames (C.inner cmd) in
+        List.map (fun (path, (def: K.checked_definition)) ->
+          (Path.name path,
+           String.concat ", " (List.sort compare (frames def.body))))
+          (Path.to_list
+            (K.check_definitions (Path.add main.path main defs))) in
+  let of_def name = Option.value (List.assoc_opt name takers) ~default:"?" in
+  let cases =
+    [ "a frame with an int: the cell that its method builds", of_def "incr",
+      "data, none"
+    (* The second frame is made in either method of the first one *)
+    ; "frames with a tree, or a closure comes next", of_def "make",
+      "closure, closure, none, none, none, none"
+    ; "no data is built", of_def "size", "closure, none"
+    ] in
+  let wrong = List.filter_map (fun (what, got, expected) ->
+    Printf.printf "%s: %s\n" what got;
+    if got = expected then None else Some what) cases in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
 (** What the checks without compiling report: [front] are the codes that
     the type check gives, [whole] those of all checks. Each report is also
     written as JSON and read back. *)

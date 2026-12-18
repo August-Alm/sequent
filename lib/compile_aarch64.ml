@@ -27,7 +27,8 @@ type kind = Closure | Data
   has it now, and whether it was loaded from there *)
 type kept = { var: var; field: int; loaded: bool }
 
-(* A block that waits in Register.held. cleared: its count is 0. zero:
+(* A block that waits in Register.held. kind: of the store that takes it.
+  cleared: its count is 0. zero:
   the fields that have a 0 in their first word. tagged: the constructor
   whose tag it has. join: a label for after the store that takes the
   block: see code_entry. *)
@@ -44,6 +45,8 @@ type progress =
   ; aside: code list   (* The latest first *)
   ; decs: dec Path.tbl
   ; roots: roots
+  (* For each type with closures: the index of its direct method *)
+  ; direct: (Path.t * int) list
   ; held: held option
   (* The code is made up to the next store of data, and goes to this
     label after it *)
@@ -60,9 +63,9 @@ let bind (m: 'a state) (f: 'a -> 'b state) : 'b state =
 let ( let* ) = bind
 
 let run_state (m: 'a state) (label: int) (decs: dec Path.tbl) (roots: roots)
-    : 'a =
+    (direct: (Path.t * int) list) : 'a =
   let (a, s) =
-    m { next_label = label; aside = []; decs; roots; held = None
+    m { next_label = label; aside = []; decs; roots; direct; held = None
       ; until = None; lent = None }
   in
   if s.aside <> [] then failwith "code left aside at the end" else a
@@ -71,6 +74,15 @@ let fresh_label : int state =
   fun s -> (s.next_label, { s with next_label = s.next_label + 1 })
 
 let declarations : dec Path.tbl state = fun s -> (s.decs, s)
+
+(** The index of the method that the code of a closure of this type begins
+    with: see direct_methods *)
+let direct_method (dec: dec) : int state =
+  fun s ->
+    match List.find_opt (fun (name, _) -> Path.equal name dec.name) s.direct
+    with
+      Some (_, idx) -> (idx, s)
+    | None -> failwith "a closure of a type that the program has none of"
 
 (** Whether the root of an alloc can come to this match: see root_matches *)
 let meets_root (cmd: checked_command) : bool state =
@@ -892,6 +904,69 @@ let dispatch (tag_reg: Register.t) (base_lab: int)
       List.concat_map labeled clauses
 
 (* ========================================================================= *)
+(* Methods                                                                   *)
+(* ========================================================================= *)
+(* The code of a closure begins with one of its methods, the direct one: an
+  invoke of it is one jump. Before it lies one jump for each other method,
+  and an invoke of that one goes through it. The direct method is that of
+  the constructor with the most arguments (cons, some), the first such one.
+  A declaration at hand can lack the constructors that its type rules out,
+  so the choice is made over all that the program makes or invokes. *)
+
+(** The commands inside a command *)
+let inner : checked_command -> checked_command list = function
+    CLet { body; _ } | CSubstitute { body; _ } | CLit { body; _ }
+  | CBinop { body; _ } | CUnop { body; _ } | CExtern { body; _ }
+  | CAlloc { body; _ } | CFill { body; _ } | CUnfold { body; _ }
+  | CTake { body; _ } | CPut { body; _ } -> [body]
+  | CSwitch { branches; _ } ->
+      List.map (fun (b: checked_branch) -> b.body) branches
+  | CNew { branches; body; _ } ->
+      body :: List.map (fun (b: checked_branch) -> b.body) branches
+  | CNewInt { branch_body; cont_body; _ }
+  | CNewDest { branch_body; cont_body; _ } -> [branch_body; cont_body]
+  | CIf { then_cmd; else_cmd; _ } -> [then_cmd; else_cmd]
+  | CInvoke _ | CJump _ | CAxiom _ | CAxiomDest _ | CRet _ | CEnd _ -> []
+
+(** For each type that the program has closures of: the index of its
+    direct method *)
+let direct_methods (defs: checked_definition Path.tbl) : (Path.t * int) list =
+  (* The best so far: (arguments, - index) *)
+  let best = ref [] in
+  let note (dec: dec) =
+    List.iter (fun (x: xtor) ->
+      let mine = (List.length x.argument_types, - x.original_index) in
+      let (same, others) =
+        List.partition (fun (name, _) -> Path.equal name dec.name) !best in
+      if List.for_all (fun (_, other) -> mine > other) same then
+        best := (dec.name, mine) :: others) dec.xtors in
+  let rec walk (cmd: checked_command) =
+    (match cmd with
+      CNew { dec; _ } | CInvoke { dec; _ } -> note dec
+    | _ -> ());
+    List.iter walk (inner cmd) in
+  List.iter (fun (_, (def: checked_definition)) -> walk def.body)
+    (Path.to_list defs);
+  List.map (fun (name, (_, negated)) -> (name, - negated)) !best
+
+(** How many instructions before the code of a closure the jump to a method
+    lies that is not the direct one *)
+let method_slot ~(direct: int) (idx: int) : int =
+  if idx < direct then idx + 1 else idx
+
+(** The jumps to the methods that a closure has beside the direct one, the
+    last slot first. A slot without a method is never jumped to. *)
+let method_table (base_lab: int) ~(direct: int) (present: int list) : code =
+  let others = List.filter (fun idx -> idx <> direct) present in
+  let slots =
+    List.fold_left (fun n idx -> max n (method_slot ~direct idx)) 0 others in
+  List.init slots (fun i ->
+    B (match List.find_opt (fun idx ->
+         method_slot ~direct idx = slots - i) others with
+        Some idx -> label base_lab ^ "b" ^ string_of_int idx
+      | None -> label base_lab))
+
+(* ========================================================================= *)
 (* Substitution Handling                                                     *)
 (* ========================================================================= *)
 
@@ -1074,6 +1149,8 @@ let lent_copy (src_ctx: ctx) (mapping: (var * var) list)
   Register.held and is the new block: no list is read or written. A value
   that goes back to its own field is not stored again, like a variable in
   a stack frame, and not even loaded if nothing reads it on the way.
+  A frame whose method makes no closure next but a value (a call, then
+  the result is built) is the block of that value: see taken_by.
   A matched block that may be shared is tested. One that is shared stays,
   and the code up to the store is there a second time for it, as it is
   without a held block: see code_entry. *)
@@ -1147,6 +1224,38 @@ let rec stores_next (decs: dec Path.tbl) (kind: kind) ~(tested: bool)
   | CUnfold { d; body; _ } | CTake { p = d; body; _ } -> on ~reads:[d] body
   | CSwitch _ | CInvoke _ | CJump _ | CAxiom _ | CAxiomDest _ | CIf _
   | CRet _ | CEnd _ -> None
+
+(** The store that takes the first block of a method (Closure) or a clause
+    (Data) with the values xs, if its body comes to one: the kind of that
+    store, and the values that stay in the block, under their names in
+    xs. A frame is the block of the next closure, or else of the data
+    that its method builds. Not a frame with a value of a data type: that
+    value has its block from the list for data, and a structure with
+    blocks from both lists does not lie in the order it is read in. *)
+let taken_by (decs: dec Path.tbl) (kind: kind) ~(unique: bool) (xs: ctx)
+    (body: checked_command) : (kind * kept list) option =
+  let first = List.mapi (fun i (x, _) ->
+    { var = x; field = Offset.fields_per_block - 1 - i; loaded = false }
+  ) (take Offset.fields_per_block xs) in
+  let holds_data =
+    List.exists (fun (_, ct) ->
+      match ct with
+        Prd (Sgn (name, _)) ->
+          (match Path.find_opt name decs with
+            Some dec -> dec.data_sort = Common.Types.Data
+          | None -> false)
+      | _ -> false) xs in
+  let next =
+    match stores_next decs kind ~tested:(not unique) first body with
+      Some kept -> Some (kind, kept)
+    | None when kind = Closure && not holds_data ->
+        Option.map (fun kept -> (Data, kept))
+          (stores_next decs Data ~tested:false first body)
+    | None -> None in
+  Option.map (fun (taker, kept) ->
+    (taker, List.map (fun (c: kept) ->
+      { c with var = (List.find (fun (f: kept) -> f.field = c.field) first).var }
+    ) kept)) next
 
 (* ========================================================================= *)
 (* Roots                                                                     *)
@@ -1424,8 +1533,8 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
   (* New: create codata value 
      
     IMPORTANT: Tags are based on original_index (for consistent GADT handling).
-    The jump table must be sparse - methods are at their original_index positions,
-    not sequentially packed. This mirrors CSwitch's sparse table.
+    The code begins with the direct method, the jumps to the others lie
+    before it: see method_table.
     
     REGISTER COLLISION FIX: When captured_ctx has exactly 1 element, captured_ctx[0]
     in ctx and k in new_ctx end up at the same position from end, causing their loc2
@@ -1446,10 +1555,8 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
           Some x -> x.original_index
         | None -> 0
       in
-      (* Find max original_index to size the jump table *)
-      let max_idx = List.fold_left (fun acc branch ->
-        max acc (get_original_index branch.xtor)
-      ) 0 branches in
+      let* direct = direct_method dec in
+      let indices = branch_indices get_original_index branches in
       (* A continuation (a consumer of data), a linear function or object.
         Its methods are the only code that enters it. *)
       let* unique = linear dec ~producer:false in
@@ -1463,15 +1570,16 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         code_methods_sparse lmap switch_defs unique captured_ctx branches
           base_lab get_original_index
       in
+      let (first, others) =
+        List.partition (fun (idx, _) -> idx = direct)
+          (List.combine indices branch_codes) in
       return (
         stores @
-        ADR (tab_reg, "lab" ^ string_of_int base_lab) ::
+        ADR (tab_reg, label base_lab) ::
         rest @
-        LAB ("lab" ^ string_of_int base_lab) ::
-        (if max_idx < 1 then []
-         else code_table (max_idx + 1) base_lab 0
-           (branch_indices get_original_index branches)) @
-        List.concat branch_codes)
+        method_table base_lab ~direct indices @
+        LAB (label base_lab) ::
+        List.concat_map snd (first @ others))
 
   (* Invoke: call codata method 
      
@@ -1493,10 +1601,7 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
           Some y -> y.original_index
         | None -> 0
       in
-      (* Find max original_index to determine if jump table is needed *)
-      let max_idx = List.fold_left (fun acc (y: xtor) ->
-        max acc y.original_index
-      ) 0 dec.xtors in
+      let* direct = direct_method dec in
       (* Args are already in place at positions 0..n-1.
         We just need to move block pointer and branch.
         Use exchange graph to safely handle overlapping moves. *)
@@ -1513,10 +1618,11 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       return (
         substitute @
         live ::
-        (if max_idx < 1 then
+        (if xtor_idx = direct then
           BR Register.temp :: []
         else
-          ADDI (Register.temp, Register.temp, Offset.jump_length xtor_idx) ::
+          SUBI (Register.temp, Register.temp,
+            Offset.jump_length (method_slot ~direct xtor_idx)) ::
           BR Register.temp :: []))
 
   (* Axiom: cut between producer and consumer
@@ -1975,8 +2081,8 @@ and after_store (lmap: label_map) (switch_defs: switch_defs_map)
 
 (** The load at the entry of a method or a clause, and its body. A first
     block that would be given back here is held instead if the body
-    stores a block of its kind next: see stores_next. Not the block of a
-    closure that may be shared. A block of data that may be shared is
+    stores a block next that can take it: see taken_by. Not the block
+    of a closure that may be shared. A block of data that may be shared is
     tested: the body up to that store is made a second time, without a
     held block, for the path of a shared one: see load.
     entry: a label after the load, which a constructor jumps to with the
@@ -1986,18 +2092,11 @@ and code_entry (lmap: label_map) (switch_defs: switch_defs_map)
     ?(borrowed=false) ?entry ?xtor (kind: kind) (unique: bool) (xs: ctx)
     (as_ctx: ctx) (body: checked_command) : code state =
   let* decs = declarations in
-  let first = List.mapi (fun i (x, _) ->
-    { var = x; field = Offset.fields_per_block - 1 - i; loaded = false }
-  ) (take Offset.fields_per_block xs) in
   let may_hold =
     xs <> [] && not borrowed && entry = None && (unique || kind = Data) in
-  let next =
-    if may_hold then stores_next decs kind ~tested:(not unique) first body
-    else None in
-  (* Under the names that the values have here *)
-  let kept = Option.map (List.map (fun (c: kept) ->
-    { c with var = (List.find (fun (f: kept) -> f.field = c.field) first).var }
-  )) next in
+  let next = if may_hold then taken_by decs kind ~unique xs body else None in
+  let taker = match next with Some (taker, _) -> taker | None -> kind in
+  let kept = Option.map snd next in
   let* shared =
     match kept with
       Some _ when not unique ->
@@ -2017,11 +2116,12 @@ and code_entry (lmap: label_map) (switch_defs: switch_defs_map)
         let zero =
           if unique then []
           else
-            List.init (Offset.fields_per_block - List.length first) Fun.id @
+            List.init (max 0 (Offset.fields_per_block - List.length xs))
+              Fun.id @
             List.concat (List.mapi (fun i (_, ct) ->
               if is_ext_type ct then [Offset.fields_per_block - 1 - i] else []
             ) (take Offset.fields_per_block xs)) in
-        hold { kind; kept; cleared = not unique; zero
+        hold { kind = taker; kept; cleared = not unique; zero
              ; tagged =
                  if List.length xs <= Offset.fields_per_block then xtor
                  else None
@@ -2209,7 +2309,7 @@ let compile_checked (decs: dec Path.tbl) (defs: checked_definition Path.tbl)
   let num_defs = List.length (Path.to_list defs) in
   let sections =
     run_state (translate lmap switch_defs defs) num_defs decs
-      (root_matches defs) in
+      (root_matches defs) (direct_methods defs) in
   (* The labels of the definitions, and of their clauses that a
     constructor jumps to: "lab" and a number below num_defs, then "d.." *)
   let entered (l: string) : bool =
