@@ -47,6 +47,7 @@ outputs/
 notes.txt
 notes.md
 modules.md
+parallelism.md
 monads.md
 borrow.md
 borrow/

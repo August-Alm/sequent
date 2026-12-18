@@ -108,17 +108,35 @@ data list: type -> type where
   ; cons: {a} a -> list(a) -> list(a)
   }
 
+--- dest(a) is a place that waits for a value of type a. It is linear: it
+--- is filled exactly once, in one of two ways.
+---   fill(d)(v): unit                 for d: dest(a) and v: a
+---   let (d1, .., dn) = d @ c in ..   for d: dest(t) and a constructor
+---                                    c: a1 -> .. -> an -> t
+--- The second one puts c there and gives the places of its arguments,
+--- di: dest(ai).
 let map_dsp{a}{b}(f: a -> b)(xs: list(a))(ds: dest(list(b))): unit =
   match xs with
   { nil => fill(ds)(nil)
   ; cons(x)(xs) =>
+      --- d: dest(b) for the head, ds: dest(list(b)) for the rest
       let (d, ds) = ds @ cons in
       let _ = fill(d)(f(x)) in
       map_dsp(f)(xs)(ds)
   }
 
+--- lack(a)(b) is an a that is not complete yet, with a b beside it: the
+--- places that are still to be filled. It is linear too.
+---   alloc{a}(): lack(a)(dest(a))                nothing of the a is there
+---   update t with { (x) => u }: lack(a)(c)      for t: lack(a)(b), where
+---                                               u: c may use x: b
+---   finalize(t): a                              for t: lack(a)(unit)
+--- update works on what is beside the value; finalize gives the value
+--- once no place is left.
 let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
+  --- init: lack(list(b))(dest(list(b)))
   let init = alloc{list(b)}() in
+  --- r: lack(list(b))(unit)
   let r = update init with { (ds) => map_dsp(f)(xs)(ds) } in
   finalize(r)
 ```
