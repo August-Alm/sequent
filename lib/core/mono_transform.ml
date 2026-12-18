@@ -231,16 +231,34 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
       Ok (T.Ctor (translate_dec ctx dec, xtor', [], args'))
   | T.Dtor (dec, xtor, exist_tys, args) ->
       let* args' = traverse_result (List.map (transform_term ctx) args) in
-      Ok (T.Dtor (translate_dec ctx dec, xtor,
-        List.map (translate_typ ctx) exist_tys, args'))
+      let (hidden, others) =
+        Mono_spec.own_args ctx.types_ctx dec.name xtor exist_tys in
+      let* xtor' =
+        if Mono_spec.hidden_params ctx.types_ctx dec.name xtor = [] then Ok xtor
+        else
+          (* The variant for the types of its own type parameters *)
+          let inst = List.map typ_to_ground_arg hidden in
+          match List.find_index (fun i -> i = inst)
+            (xtor_instantiations ctx dec.name xtor) with
+            Some idx -> Ok (dtor_name_for_inst xtor idx)
+          | None ->
+              Error (NoMatchingInstantiation { def_path = xtor; instantiation = inst })
+      in
+      Ok (T.Dtor (translate_dec ctx dec, xtor',
+        List.map (translate_typ ctx) others, args'))
   | T.Match (dec, branches) ->
       let* branches' =
         traverse_result (List.concat_map (transform_branch ctx dec) branches) in
       Ok (T.Match (translate_dec ctx dec, branches'))
   | T.Comatch (dec, branches) ->
-      (* For comatch, we need to substitute existential type variables in branches
-        based on the solved flow constraints for each destructor *)
-      let* branches' = traverse_result (List.map (transform_comatch_branch ctx dec) branches) in
+      (* A destructor with type parameters of its own gets one branch per
+        variant, as a constructor with hidden ones. For any other one the
+        existential type variables are replaced by what the solved flow
+        constraints give for the destructor. *)
+      let* branches' = traverse_result (List.concat_map (fun ((xtor, _, _, _) as branch) ->
+        if Mono_spec.hidden_params ctx.types_ctx dec.name xtor = []
+        then [transform_comatch_branch ctx dec branch]
+        else transform_branch ctx dec branch) branches) in
       Ok (T.Comatch (translate_dec ctx dec, branches'))
   | T.MuPrd (typ, var, cmd) ->
       let instantiation = match cmd with
@@ -299,9 +317,10 @@ let rec transform_term (ctx: transform_ctx) (tm: T.term): T.term mono_check =
       (* An instantiation f{T} is handled as a whole, at its MuPrd *)
       Ok (T.InstantiateDtor typ)
 
-(** Transform a branch of a Match. A constructor with hidden type parameters
-    gets one branch per variant, in which the type variables that bind the
-    parameters are replaced. *)
+(** Transform a branch of a Match, or of a Comatch for a destructor with
+    type parameters of its own. A constructor or destructor with hidden
+    type parameters gets one branch per variant, in which the type
+    variables that bind the parameters are replaced. *)
 and transform_branch
     (ctx: transform_ctx) (dec: dec) ((xtor, tvars, tmvars, cmd): T.branch)
     : T.branch mono_check list =

@@ -226,13 +226,15 @@ let rec is_inhabitable_kind (types_ctx: Types.CoreTypes.context) (k: typ): bool 
 (* Hidden Type Parameters                                                    *)
 (* ========================================================================= *)
 
-(** The type parameters of a data constructor that its result type does not
-    determine and that have an inhabitable kind, with their position among
-    all its type parameters. They are monomorphized like those of a definition. *)
+(** The type parameters of a constructor or a destructor that its result
+    type does not determine and that have an inhabitable kind, with their
+    position among all its type parameters: what a constructor hides, and
+    the type parameters of a destructor's own. They are monomorphized like
+    those of a definition. *)
 let hidden_params (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name: Path.t)
     : (int * Ident.t) list =
   match Path.find_opt dec_name types.decs with
-    Some dec when dec.data_sort = Common.Types.Data ->
+    Some dec ->
       (match List.find_opt (fun (x: xtor) -> Path.equal x.name xtor_name) dec.xtors with
         Some x ->
           List.mapi (fun i (v, kind) -> (i, v, kind)) (x.quantified @ x.existentials)
@@ -240,7 +242,7 @@ let hidden_params (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name
               if not (occurs v x.main) && is_inhabitable_kind types kind
               then Some (i, v) else None)
       | None -> [])
-  | _ -> []
+  | None -> []
 
 (** The path that collects the instantiations of the hidden parameters *)
 let xtor_path (dec_name: Path.t) (xtor_name: Path.t): Path.t =
@@ -252,6 +254,22 @@ let hidden_args (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name: 
   let hidden = hidden_params types dec_name xtor_name in
   let args = List.filter_map (fun (i, _) -> List.nth_opt ty_args i) hidden in
   if List.length args = List.length hidden then args else []
+
+(** The type arguments of a destructor, which are those for the type
+    parameters of its own: the ones for its hidden parameters, and the
+    others *)
+let own_args (types: Types.CoreTypes.context) (dec_name: Path.t) (xtor_name: Path.t)
+    (ty_args: 'a list): 'a list * 'a list =
+  let before = match Path.find_opt dec_name types.decs with
+      Some dec ->
+        (match List.find_opt (fun (x: xtor) -> Path.equal x.name xtor_name) dec.xtors with
+          Some x -> List.length x.quantified
+        | None -> 0)
+    | None -> 0 in
+  let hidden = hidden_params types dec_name xtor_name in
+  let is_hidden j = List.exists (fun (i, _) -> i - before = j) hidden in
+  (List.filteri (fun j _ -> is_hidden j) ty_args,
+   List.filteri (fun j _ -> not (is_hidden j)) ty_args)
 
 (** The type variables of a match branch that bind hidden parameters, with the
     index of the parameter among the hidden ones. An instantiated declaration
@@ -301,11 +319,15 @@ let rec generate_for_term (tm: Terms.term): unit gen =
       (* Process declaration type args *)
       let+ () = iter dec.type_args generate_for_typ in
       
-      (* KEY: Emit flow constraint for existential type args!
-         When we have Dtor(fold, [int], ...), emit [int] → fold_path
-         so that comatch branches bound to fold_path get instantiated. *)
+      (* The types of its hidden parameters flow to the destructor, as for
+         a constructor. Without hidden parameters all its type arguments
+         do: one use of the destructor then gives its branch its types. *)
       let dtor_path = Path.access dec.name (Path.basename xtor) in
-      let+ mono_args = traverse exist_tys typ_to_mono_arg in
+      let+ ctx = get_context in
+      let flowing =
+        if hidden_params ctx.types dec.name xtor = [] then exist_tys
+        else fst (own_args ctx.types dec.name xtor exist_tys) in
+      let+ mono_args = traverse flowing typ_to_mono_arg in
       let+ () = 
         if List.length mono_args > 0 then
           emit [{ input = Vector mono_args; dst = At dtor_path }]
@@ -320,10 +342,15 @@ let rec generate_for_term (tm: Terms.term): unit gen =
   
   | Comatch (dec, branches) ->
       let+ () = iter dec.type_args generate_for_typ in
-      (* For each branch, emit a Forward from destructor path to current def,
-        and bind branch type vars to the destructor's path so destructor
-        existential instantiations flow to the branch. *)
-      iter branches (generate_for_comatch_branch dec)
+      (* A destructor with hidden parameters is like a constructor with
+        them. For any other one, emit a Forward from destructor path to
+        current def, and bind branch type vars to the destructor's path so
+        destructor existential instantiations flow to the branch. *)
+      let+ ctx = get_context in
+      iter branches (fun ((xtor, _, _, _) as branch) ->
+        if hidden_params ctx.types dec.name xtor = []
+        then generate_for_comatch_branch dec branch
+        else generate_for_branch dec branch)
   
   | MuPrd (_typ, _var, cmd) ->
       generate_for_command cmd
@@ -345,8 +372,10 @@ let rec generate_for_term (tm: Terms.term): unit gen =
       (* The flow is emitted at the enclosing cut, which has the ∀ type *)
       return ()
 
-(** Generate constraints for a branch (used for Match). A type variable that
-    binds a hidden parameter ranges over the instantiations of the constructor. *)
+(** Generate constraints for a branch (used for Match, and for the branch
+    of a Comatch whose destructor has hidden parameters). A type variable
+    that binds a hidden parameter ranges over the instantiations of the
+    constructor or destructor. *)
 and generate_for_branch (dec: dec) ((xtor, tyvars, _tmvars, cmd): Terms.branch): unit gen =
   fun ctx ->
     let tparam_map = List.fold_left (fun tbl (v, idx) ->

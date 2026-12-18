@@ -6935,9 +6935,8 @@ let main: int =
   (* Test 265: Blocks of linear things have no count and are read without
     a test: a value of two blocks, a one-shot function, an object. The
     list is shared meanwhile and takes their blocks again. A pair is
-    linear by its argument only: the method is used at two types, so it
-    matches the pair at a variable and tests the count, which the pair
-    therefore has. *)
+    linear by its argument only, in a method that is used at two types
+    and compiled for each. *)
   run_test
     ~name: "Linear values, functions and objects next to shared ones"
     ~expected: 801
@@ -7768,5 +7767,131 @@ let main: int =
 
   (* Test 280 *)
   run_growth_test ~name: "More results or ifs in a row add, not multiply";
+
+  (* Test 281: A destructor with type parameters of its own is compiled
+    once for each type it is used at, like a definition. Used at two
+    types it stayed as written, and a value at its type parameter could
+    not be returned. *)
+  run_test
+    ~name: "A method with a type parameter, used at several types"
+    ~expected: 1623
+    {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+data pair: type -> type -> type where
+  { mk: {a}{b} a -> b -> pair(a)(b)
+  }
+
+data lin cell: type where
+  { c: int -> cell
+  }
+
+data nat: type where
+  { zero: nat
+  ; succ: nat -> nat
+  }
+
+data vec: nat -> type where
+  { vnil: vec(zero)
+  ; vcons: {n: nat} int -> vec(n) -> vec(succ(n))
+  }
+
+--- Methods with type parameters of their own
+code tool: type where
+  { keep: {a} tool -> a -> a
+  ; both: {a}{b} tool -> a -> b -> pair(a)(b)
+  ; once: {lin a} tool -> a -> (a -> int) -> int
+  ; sized: {k: nat}{a} tool -> vec(k) -> a -> a
+  ; tagged: {a}{k: nat} tool -> a -> vec(k) -> a
+  ; never: {a} tool -> a -> int
+  }
+
+--- The same with a type parameter of the type beside them
+code holder: type -> type where
+  { add: {b}{a} holder(b) -> a -> pair(a)(b)
+  }
+
+--- The recursion keeps it from being inlined
+let pass{a}(x: a)(n: int): a = if(n == 0) then x else pass{a}(x)(n - 1)
+
+let make(n: int): tool =
+  new
+  { keep{a}(x) => x
+  ; both{a}{b}(x)(y) => mk{a}{b}(x)(y)
+  ; once{a}(x)(f) => f(x) + n
+  ; sized{k}{a}(v)(x) => pass{a}(x)(n)
+  ; tagged{a}{k}(x)(v) => pass{a}(x)(1)
+  ; never{a}(x) => n
+  }
+
+--- The method is made where b is a type parameter of the definition
+let hold{b}(y: b): holder(b) = new { add{_}{a}(x) => mk{a}{b}(x)(y) }
+
+let len(xs: list)(acc: int): int =
+  match xs with
+  { nil => acc
+  ; cons(x)(r) => len(r)(acc + 1)
+  }
+
+let first{a}{b}(p: pair(a)(b)): a = match p with { mk{_}{_}(x)(y) => x }
+let second{a}{b}(p: pair(a)(b)): b = match p with { mk{_}{_}(x)(y) => y }
+
+let read(x: cell): int = match x with { c(n) => n }
+let same(n: int): int = n
+
+--- Made when the program runs, so that nothing is known before
+let upto(n: int)(acc: list): list =
+  if(n == 0) then acc else upto(n - 1)(cons(n)(acc))
+
+let main: int =
+  let t = make(100) in
+  --- at two types, and twice at one of them
+  let a = keep{int}(t)(3) + len(keep{list}(t)(upto(4)(nil)))(0)
+    + keep{int}(t)(5) in
+  --- two parameters at the same type, and at two others
+  let p = both{int}{int}(t)(7)(8) in
+  let q = both{list}{int}(t)(upto(2)(nil))(9) in
+  let b = first{int}{int}(p) * 10 + second{int}{int}(p)
+    + len(first{list}{int}(q))(0) + second{list}{int}(q) in
+  --- a linear type and an int
+  let d = once{cell}(t)(c(2))(read) + once{int}(t)(3)(same) in
+  --- beside a parameter that is an index, which stays one
+  let s = sized{zero}{int}(t)(vnil)(4)
+    + len(sized{succ(zero)}{list}(t)(vcons{zero}(1)(vnil))(upto(6)(nil)))(0)
+    + tagged{int}{succ(zero)}(t)(2)(vcons{zero}(1)(vnil))
+    + len(tagged{list}{zero}(t)(upto(3)(nil))(vnil))(0) in
+  --- beside a type parameter of the type, which is at two types too
+  let h = hold{int}(6) in
+  let g = hold{list}(upto(3)(nil)) in
+  let e = second{list}{int}(add{int}{list}(h)(upto(5)(nil)))
+    + len(first{list}{int}(add{int}{list}(h)(upto(5)(nil))))(0)
+    + first{int}{list}(add{list}{int}(g)(11)) in
+  a + b * 3 + d * 5 + e * 7 + s * 11
+    |};
+
+  (* Test 282 *)
+  run_reject_test
+    ~name: "Reject: a method that calls itself at an ever larger type"
+    ~code: "E0710" ~line: 10
+    {|
+data box: type -> type where
+  { box: {a} a -> box(a)
+  }
+
+code grower: type where
+  { grow: {a} grower -> a -> int -> int
+  }
+
+let make(u: unit): grower =
+  new
+  { grow{a}(x)(n) =>
+      if(n == 0) then 0 else grow{box(a)}(make(()))(box{a}(x))(n - 1)
+  }
+
+let main: int = grow{int}(make(()))(1)(3)
+    |};
 
   print_summary ()

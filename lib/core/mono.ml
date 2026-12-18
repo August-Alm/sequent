@@ -51,6 +51,11 @@
     value is built. The constructor gets one variant per type it is built
     at (pack.inst_0, pack.inst_1, ...), and a match gets one branch per
     variant, with the type variable replaced.
+
+    A type parameter of a destructor's own, as in keep: {a} keeper -> a -> a,
+    is chosen where the destructor is invoked. It is treated the same way:
+    one variant per type the destructor is invoked at, and one branch per
+    variant in a comatch.
   
   Data kinds:
   
