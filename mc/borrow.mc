@@ -24,7 +24,7 @@ module Life: sig
   --- The key of the time in which both a and b run, and the two back
   val both{a: lifetime}{b: lifetime}(x: now(a))(y: now(b)): now(meet(a)(b))
   val apart{a: lifetime}{b: lifetime}(n: now(meet(a)(b)))
-    : Tuple.tuple(now(a))(now(b))
+    : Tuple.t(now(a))(now(b))
   --- A new lifetime for f alone, which has to finish it
   val scope{lin a}(f: {l: lifetime} now(l) -o a): a
 end = struct
@@ -43,7 +43,7 @@ end = struct
   let both{a: lifetime}{b: lifetime}(x: now(a))(y: now(b)): now(meet(a)(b)) =
     ()
   let apart{a: lifetime}{b: lifetime}(n: now(meet(a)(b)))
-      : Tuple.tuple(now(a))(now(b)) =
+      : Tuple.t(now(a))(now(b)) =
     Tuple.mk_tuple{now(a)}{now(b)}(())(())
   let scope{lin a}(f: {l: lifetime} now(l) -o a): a = f{always}(())
 end
@@ -69,7 +69,7 @@ signature OWNED = sig
   --- A t in another hand, which does not own it
   type alias
   --- The other hand, and x back
-  val alias(x: t): Tuple.tuple(alias)(t)
+  val alias(x: t): Tuple.t(alias)(t)
 end
 
 --- Lending for one such type
@@ -80,25 +80,25 @@ module Lend: functor (R: OWNED) -> sig
   type lin mut: Life.lifetime -> type
 
   val lend{l: Life.lifetime}(x: R.t)
-    : Tuple.tuple(share(l))(Borrow.lend(l)(R.t))
+    : Tuple.t(share(l))(Borrow.lend(l)(R.t))
   val lend_mut{l: Life.lifetime}(x: R.t)
-    : Tuple.tuple(mut(l))(Borrow.lend(l)(R.t))
+    : Tuple.t(mut(l))(Borrow.lend(l)(R.t))
   val share{l: Life.lifetime}(m: mut(l)): share(l)
   val drop{l: Life.lifetime}(m: mut(l)): unit
   --- To read for the shorter time b; the writer comes back when b is over
   val relend{a: Life.lifetime}{b: Life.lifetime}(m: mut(a))
-    : Tuple.tuple(share(Life.meet(b)(a)))(Borrow.lend(b)(mut(a)))
+    : Tuple.t(share(Life.meet(b)(a)))(Borrow.lend(b)(mut(a)))
 end = functor (R: OWNED) => struct
   type share(l: Life.lifetime) = R.alias
   type mut(l: Life.lifetime) = R.alias
 
   let lend{l: Life.lifetime}(x: R.t)
-      : Tuple.tuple(share(l))(Borrow.lend(l)(R.t)) =
+      : Tuple.t(share(l))(Borrow.lend(l)(R.t)) =
     let (p, x) = R.alias(x) in
     Tuple.mk_tuple{share(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
 
   let lend_mut{l: Life.lifetime}(x: R.t)
-      : Tuple.tuple(mut(l))(Borrow.lend(l)(R.t)) =
+      : Tuple.t(mut(l))(Borrow.lend(l)(R.t)) =
     let (p, x) = R.alias(x) in
     Tuple.mk_tuple{mut(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
 
@@ -106,7 +106,7 @@ end = functor (R: OWNED) => struct
   let drop{l: Life.lifetime}(m: mut(l)): unit = ()
 
   let relend{a: Life.lifetime}{b: Life.lifetime}(m: mut(a))
-      : Tuple.tuple(share(Life.meet(b)(a)))(Borrow.lend(b)(mut(a))) =
+      : Tuple.t(share(Life.meet(b)(a)))(Borrow.lend(b)(mut(a))) =
     Tuple.mk_tuple{share(Life.meet(b)(a))}{Borrow.lend(b)(mut(a))}(m)(
       Borrow.hold{b}{mut(a)}(m))
 end
@@ -114,36 +114,36 @@ end
 --- Computations that need the key of a lifetime to run. With return and
 --- bind, do Bo { .. } is a number of steps that pass the key on unseen.
 module Bo: sig
-  type lin bo: Life.lifetime -> type -> type
+  type lin t: Life.lifetime -> type -> type
 
-  val return{l: Life.lifetime}{lin a}(x: a): bo(l)(a)
-  val bind{l: Life.lifetime}{lin a}{lin b}(m: bo(l)(a))(f: a -o bo(l)(b))
-    : bo(l)(b)
+  val return{l: Life.lifetime}{lin a}(x: a): t(l)(a)
+  val bind{l: Life.lifetime}{lin a}{lin b}(m: t(l)(a))(f: a -o t(l)(b))
+    : t(l)(b)
   --- A step that takes the key and gives it back, as a computation
   val lift{l: Life.lifetime}{lin a}
-      (f: Life.now(l) -o Tuple.tuple(a)(Life.now(l))): bo(l)(a)
+      (f: Life.now(l) -o Tuple.t(a)(Life.now(l))): t(l)(a)
   --- What m gives, and the key back: let x = Bo.run(&n)(m) in
-  val run{l: Life.lifetime}{lin a}(n: Life.now(l))(m: bo(l)(a))
-    : Tuple.tuple(a)(Life.now(l))
+  val run{l: Life.lifetime}{lin a}(n: Life.now(l))(m: t(l)(a))
+    : Tuple.t(a)(Life.now(l))
 end = struct
-  type bo(l: Life.lifetime)(a: type) =
-    Life.now(l) -o Tuple.tuple(a)(Life.now(l))
+  type t(l: Life.lifetime)(a: type) =
+    Life.now(l) -o Tuple.t(a)(Life.now(l))
 
-  let return{l: Life.lifetime}{lin a}(x: a): bo(l)(a) =
+  let return{l: Life.lifetime}{lin a}(x: a): t(l)(a) =
     fun(n: Life.now(l)) =o Tuple.mk_tuple{a}{Life.now(l)}(x)(n)
 
   let bind{l: Life.lifetime}{lin a}{lin b}
-      (m: bo(l)(a))(f: a -o bo(l)(b)): bo(l)(b) =
+      (m: t(l)(a))(f: a -o t(l)(b)): t(l)(b) =
     fun(n: Life.now(l)) =o
       let (x, n) = m(n) in
       f(x)(n)
 
   let lift{l: Life.lifetime}{lin a}
-      (f: Life.now(l) -o Tuple.tuple(a)(Life.now(l))): bo(l)(a) =
+      (f: Life.now(l) -o Tuple.t(a)(Life.now(l))): t(l)(a) =
     f
 
   let run{l: Life.lifetime}{lin a}
-      (n: Life.now(l))(m: bo(l)(a)): Tuple.tuple(a)(Life.now(l)) =
+      (n: Life.now(l))(m: t(l)(a)): Tuple.t(a)(Life.now(l)) =
     m(n)
 end
 
@@ -151,12 +151,12 @@ end
 module OwnedStr: sig
   type t = Str.t
   type alias
-  val alias(s: Str.t): Tuple.tuple(alias)(Str.t)
+  val alias(s: Str.t): Tuple.t(alias)(Str.t)
 end = struct
   type t = Str.t
   type alias = int
 
-  let alias(s: Str.t): Tuple.tuple(int)(Str.t) =
+  let alias(s: Str.t): Tuple.t(int)(Str.t) =
     let p = Unsafe.cast{int}(s) in
     Tuple.mk_tuple{int}{Str.t}(p)(Unsafe.cast{Str.t}(p))
 end
@@ -165,12 +165,12 @@ end
 module OwnedIntArray: sig
   type t = IntArray.t
   type alias
-  val alias(arr: IntArray.t): Tuple.tuple(alias)(IntArray.t)
+  val alias(arr: IntArray.t): Tuple.t(alias)(IntArray.t)
 end = struct
   type t = IntArray.t
   type alias = int
 
-  let alias(arr: IntArray.t): Tuple.tuple(int)(IntArray.t) =
+  let alias(arr: IntArray.t): Tuple.t(int)(IntArray.t) =
     let p = Unsafe.cast{int}(arr) in
     Tuple.mk_tuple{int}{IntArray.t}(p)(Unsafe.cast{IntArray.t}(p))
 end
@@ -179,12 +179,12 @@ end
 module OwnedFloatArray: sig
   type t = FloatArray.t
   type alias
-  val alias(arr: FloatArray.t): Tuple.tuple(alias)(FloatArray.t)
+  val alias(arr: FloatArray.t): Tuple.t(alias)(FloatArray.t)
 end = struct
   type t = FloatArray.t
   type alias = int
 
-  let alias(arr: FloatArray.t): Tuple.tuple(int)(FloatArray.t) =
+  let alias(arr: FloatArray.t): Tuple.t(int)(FloatArray.t) =
     let p = Unsafe.cast{int}(arr) in
     Tuple.mk_tuple{int}{FloatArray.t}(p)(Unsafe.cast{FloatArray.t}(p))
 end

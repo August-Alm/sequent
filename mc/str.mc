@@ -8,15 +8,15 @@ module Str: sig
 
   --- n bytes, all the low byte of v
   val make(n: int)(v: int): t
-  val length(s: t): Tuple.tuple(int)(t)
+  val length(s: t): Tuple.t(int)(t)
   --- For 0 <= i < length: the byte, from 0 to 255
-  val get(s: t)(i: int): Tuple.tuple(int)(t)
+  val get(s: t)(i: int): Tuple.t(int)(t)
   --- The low byte of v
   val set(s: t)(i: int)(v: int): t
   val free(s: t): unit
   --- -1 if s1 is before s2 byte by byte, as a beginning of it is, 1 if it
   --- is after it, and 0 if they are the same
-  val cmp(s1: t)(s2: t): Tuple.tuple(int)(Tuple.tuple(t)(t))
+  val cmp(s1: t)(s2: t): Tuple.t(int)(Tuple.t(t)(t))
 end = struct
   --- The address of a word with the number of bytes, which follow it. The
   --- byte after the last one is 0, as C wants it.
@@ -38,7 +38,7 @@ end = struct
 
   let make(n: int)(v: int): t = poke_from(room(n))(0)(v)
 
-  let length(s: t): Tuple.tuple(int)(t) =
+  let length(s: t): Tuple.t(int)(t) =
     Tuple.mk_tuple{int}{t}(Unsafe.peek(s))(s)
 
   --- The address of byte i
@@ -47,7 +47,7 @@ end = struct
     else if(i < Unsafe.peek(s)) then s + 8 + i
     else Unsafe.abort(1)
 
-  let get(s: t)(i: int): Tuple.tuple(int)(t) =
+  let get(s: t)(i: int): Tuple.t(int)(t) =
     Tuple.mk_tuple{int}{t}(Unsafe.peek8(byte(s)(i)))(s)
 
   let set(s: t)(i: int)(v: int): t =
@@ -67,7 +67,7 @@ end = struct
     else if(2147483647 < w || (0 - 2147483649 < w && w < 0)) then 0 - 1
     else 1
 
-  let cmp(s1: t)(s2: t): Tuple.tuple(int)(Tuple.tuple(t)(t)) =
+  let cmp(s1: t)(s2: t): Tuple.t(int)(Tuple.t(t)(t)) =
     let n1 = Unsafe.peek(s1) in
     let n2 = Unsafe.peek(s2) in
     let c = sign(memcmp(s1 + 8)(s2 + 8)(if(n1 < n2) then n1 else n2)) in
@@ -75,5 +75,5 @@ end = struct
       if(c == 0 && n1 < n2) then 0 - 1
       else if(c == 0 && n2 < n1) then 1
       else c in
-    Tuple.mk_tuple{int}{Tuple.tuple(t)(t)}(c)(Tuple.mk_tuple{t}{t}(s1)(s2))
+    Tuple.mk_tuple{int}{Tuple.t(t)(t)}(c)(Tuple.mk_tuple{t}{t}(s1)(s2))
 end

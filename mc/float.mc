@@ -19,18 +19,18 @@ module Float = struct
   let extern sin(x: float): float = "sin"
   let extern cos(x: float): float = "cos"
 
-  let unread(s: Str.t): Tuple.tuple(Option.option(float))(Str.t) =
-    Tuple.mk_tuple{Option.option(float)}{Str.t}(Option.none{float})(s)
+  let unread(s: Str.t): Tuple.t(Option.t(float))(Str.t) =
+    Tuple.mk_tuple{Option.t(float)}{Str.t}(Option.none{float})(s)
 
   --- The bytes from i up to n. So far count digits make the number m, and
   --- scale is 0.0 before the marker, then 1.0 times 10.0 for each digit.
   let digits(s: Str.t)(i: int)(n: int)(sign: float)(m: float)(scale: float)
-      (count: int): Tuple.tuple(Option.option(float))(Str.t) =
+      (count: int): Tuple.t(Option.t(float))(Str.t) =
     if(i == n) then
       if(count == 0) then unread(s)
       else
         let x = sign * m / (if(scale == 0.0) then 1.0 else scale) in
-        Tuple.mk_tuple{Option.option(float)}{Str.t}(Option.some{float}(x))(s)
+        Tuple.mk_tuple{Option.t(float)}{Str.t}(Option.some{float}(x))(s)
     else
       let c = Str.get(&s)(i) in
       if(47 < c && c < 58) then
@@ -43,7 +43,7 @@ module Float = struct
   --- The float that all of s is: digits with at most one . or , among
   --- them, after a - or not, as 12 or -0,5 or .25. The float nearest to
   --- what is written, if that has no more than 15 digits.
-  let parse(s: Str.t): Tuple.tuple(Option.option(float))(Str.t) =
+  let parse(s: Str.t): Tuple.t(Option.t(float))(Str.t) =
     let n = Str.length(&s) in
     if(n == 0) then unread(s)
     else

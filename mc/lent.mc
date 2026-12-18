@@ -6,19 +6,19 @@
 --- The bytes of a lent string
 module Bytes: sig
   val size{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
-    : Tuple.tuple(int)(Life.now(l))
+    : Tuple.t(int)(Life.now(l))
   --- For 0 <= i < size: the byte, from 0 to 255
   val at{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))(i: int)
-    : Tuple.tuple(int)(Life.now(l))
+    : Tuple.t(int)(Life.now(l))
   --- -1, 0 or 1, as Str.cmp of the two strings
   val cmp{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
-      (w: LentStr.share(l)): Tuple.tuple(int)(Life.now(l))
+      (w: LentStr.share(l)): Tuple.t(int)(Life.now(l))
   --- A new string of the bytes
   val copy{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
-    : Tuple.tuple(Str.t)(Life.now(l))
+    : Tuple.t(Str.t)(Life.now(l))
   --- The low byte of c
   val set{l: Life.lifetime}(n: Life.now(l))(m: LentStr.mut(l))(i: int)
-      (c: int): Tuple.tuple(LentStr.mut(l))(Life.now(l))
+      (c: int): Tuple.t(LentStr.mut(l))(Life.now(l))
 end = struct
   let extern memcmp(a: int)(b: int)(n: int): int = "memcmp"
   let extern memmove(to: int)(from: int)(bytes: int): int = "memmove"
@@ -30,11 +30,11 @@ end = struct
     else Unsafe.abort(1)
 
   let size{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
-      : Tuple.tuple(int)(Life.now(l)) =
+      : Tuple.t(int)(Life.now(l)) =
     Tuple.mk_tuple{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
 
   let at{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))(i: int)
-      : Tuple.tuple(int)(Life.now(l)) =
+      : Tuple.t(int)(Life.now(l)) =
     let c = Unsafe.peek8(byte(Unsafe.cast{int}(v))(i)) in
     Tuple.mk_tuple{int}{Life.now(l)}(c)(n)
 
@@ -46,7 +46,7 @@ end = struct
     else 1
 
   let cmp{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
-      (w: LentStr.share(l)): Tuple.tuple(int)(Life.now(l)) =
+      (w: LentStr.share(l)): Tuple.t(int)(Life.now(l)) =
     let p = Unsafe.cast{int}(v) in
     let q = Unsafe.cast{int}(w) in
     let a = Unsafe.peek(p) in
@@ -59,7 +59,7 @@ end = struct
     Tuple.mk_tuple{int}{Life.now(l)}(c)(n)
 
   let copy{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
-      : Tuple.tuple(Str.t)(Life.now(l)) =
+      : Tuple.t(Str.t)(Life.now(l)) =
     let p = Unsafe.cast{int}(v) in
     let k = Unsafe.peek(p) in
     let s = Unsafe.cast{int}(Str.make(k)(0)) in
@@ -67,7 +67,7 @@ end = struct
     Tuple.mk_tuple{Str.t}{Life.now(l)}(Unsafe.cast{Str.t}(s))(n)
 
   let set{l: Life.lifetime}(n: Life.now(l))(m: LentStr.mut(l))(i: int)
-      (c: int): Tuple.tuple(LentStr.mut(l))(Life.now(l)) =
+      (c: int): Tuple.t(LentStr.mut(l))(Life.now(l)) =
     let p = Unsafe.cast{int}(m) in
     let _ = Unsafe.poke8(byte(p)(i))(c) in
     Tuple.mk_tuple{LentStr.mut(l)}{Life.now(l)}(
@@ -77,12 +77,12 @@ end
 --- The elements of a lent array of ints
 module Ints: sig
   val length{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
-    : Tuple.tuple(int)(Life.now(l))
+    : Tuple.t(int)(Life.now(l))
   --- For 0 <= i < length
   val get{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
-      (i: int): Tuple.tuple(int)(Life.now(l))
+      (i: int): Tuple.t(int)(Life.now(l))
   val set{l: Life.lifetime}(n: Life.now(l))(m: LentIntArray.mut(l))(i: int)
-      (x: int): Tuple.tuple(LentIntArray.mut(l))(Life.now(l))
+      (x: int): Tuple.t(LentIntArray.mut(l))(Life.now(l))
 end = struct
   --- The address of element i
   let element(p: int)(i: int): int =
@@ -91,16 +91,16 @@ end = struct
     else Unsafe.abort(1)
 
   let length{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
-      : Tuple.tuple(int)(Life.now(l)) =
+      : Tuple.t(int)(Life.now(l)) =
     Tuple.mk_tuple{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
 
   let get{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
-      (i: int): Tuple.tuple(int)(Life.now(l)) =
+      (i: int): Tuple.t(int)(Life.now(l)) =
     let x = Unsafe.peek(element(Unsafe.cast{int}(v))(i)) in
     Tuple.mk_tuple{int}{Life.now(l)}(x)(n)
 
   let set{l: Life.lifetime}(n: Life.now(l))(m: LentIntArray.mut(l))(i: int)
-      (x: int): Tuple.tuple(LentIntArray.mut(l))(Life.now(l)) =
+      (x: int): Tuple.t(LentIntArray.mut(l))(Life.now(l)) =
     let p = Unsafe.cast{int}(m) in
     let _ = Unsafe.poke(element(p)(i))(x) in
     Tuple.mk_tuple{LentIntArray.mut(l)}{Life.now(l)}(
@@ -110,12 +110,12 @@ end
 --- The elements of a lent array of floats
 module Floats: sig
   val length{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
-    : Tuple.tuple(int)(Life.now(l))
+    : Tuple.t(int)(Life.now(l))
   --- For 0 <= i < length
   val get{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
-      (i: int): Tuple.tuple(float)(Life.now(l))
+      (i: int): Tuple.t(float)(Life.now(l))
   val set{l: Life.lifetime}(n: Life.now(l))(m: LentFloatArray.mut(l))
-      (i: int)(x: float): Tuple.tuple(LentFloatArray.mut(l))(Life.now(l))
+      (i: int)(x: float): Tuple.t(LentFloatArray.mut(l))(Life.now(l))
 end = struct
   --- The address of element i
   let element(p: int)(i: int): int =
@@ -124,17 +124,17 @@ end = struct
     else Unsafe.abort(1)
 
   let length{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
-      : Tuple.tuple(int)(Life.now(l)) =
+      : Tuple.t(int)(Life.now(l)) =
     Tuple.mk_tuple{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
 
   let get{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
-      (i: int): Tuple.tuple(float)(Life.now(l)) =
+      (i: int): Tuple.t(float)(Life.now(l)) =
     let x = Unsafe.float_of_bits(
       Unsafe.peek(element(Unsafe.cast{int}(v))(i))) in
     Tuple.mk_tuple{float}{Life.now(l)}(x)(n)
 
   let set{l: Life.lifetime}(n: Life.now(l))(m: LentFloatArray.mut(l))
-      (i: int)(x: float): Tuple.tuple(LentFloatArray.mut(l))(Life.now(l)) =
+      (i: int)(x: float): Tuple.t(LentFloatArray.mut(l))(Life.now(l)) =
     let p = Unsafe.cast{int}(m) in
     let _ = Unsafe.poke(element(p)(i))(Unsafe.bits_of_float(x)) in
     Tuple.mk_tuple{LentFloatArray.mut(l)}{Life.now(l)}(

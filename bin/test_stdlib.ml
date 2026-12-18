@@ -33,7 +33,7 @@ let main: int = to_int(add(pred(add(mul(three)(three))(three)))(of_int(31)))
     {|
 open Stdlib.Option
 
-let half(n: int): option(int) = if(n == 0) then none{int} else some{int}(n / 2)
+let half(n: int): t(int) = if(n == 0) then none{int} else some{int}(n / 2)
 
 let main: int =
   get_or{int}(0)(map{int}{int}(fun x => x + 1)(some{int}(20)))
@@ -47,7 +47,7 @@ let main: int =
     ~name: "Tuple: projections and swap"
     ~expected: 42
     {|
-let t: Stdlib.Tuple.tuple(int)(int) = Stdlib.Tuple.mk_tuple{int}{int}(50)(8)
+let t: Stdlib.Tuple.t(int)(int) = Stdlib.Tuple.mk_tuple{int}{int}(50)(8)
 
 let main: int =
   Stdlib.Tuple.first{int}{int}(t) - Stdlib.Tuple.second{int}{int}(t)
@@ -107,13 +107,13 @@ open List
 
 let xs: list(int) = cons{int}(1)(cons{int}(2)(cons{int}(3)(nil{int})))
 
-let weigh(t: Tuple.tuple(int)(int)): int =
+let weigh(t: Tuple.t(int)(int)): int =
   Tuple.first{int}{int}(t) * Tuple.second{int}{int}(t)
 
 let main: int =
   sum(map{int}{int}(fun x => x * x)(xs))
   + foldr{int}{int}(fun x acc => x + acc)(0)(xs)
-  + sum(map{Tuple.tuple(int)(int)}{int}(weigh)(zip{int}{int}(xs)(reverse{int}(xs))))
+  + sum(map{Tuple.t(int)(int)}{int}(weigh)(zip{int}{int}(xs)(reverse{int}(xs))))
   + 12
     |};
 
@@ -125,7 +125,7 @@ let main: int =
 open Stdlib
 open Nat
 
-let two: Vec.vec(int)(succ(succ(zero))) =
+let two: Vec.t(int)(succ(succ(zero))) =
   Vec.cons{int}{succ(zero)}(4)(Vec.cons{int}{zero}(6)(Vec.nil{int}))
 
 let main: int =
@@ -142,9 +142,9 @@ let main: int =
 open Stdlib
 open Nat
 
-let one: Vec.vec(int)(succ(zero)) = Vec.cons{int}{zero}(7)(Vec.nil{int})
+let one: Vec.t(int)(succ(zero)) = Vec.cons{int}{zero}(7)(Vec.nil{int})
 
-let triple_sum(v: Vec.vec(int)(succ(succ(zero)))): int =
+let triple_sum(v: Vec.t(int)(succ(succ(zero)))): int =
   List.sum(Vec.to_list{int}{succ(succ(zero))}(
     Vec.map{int}{int}{succ(succ(zero))}(fun x => x * 3)(v)))
 
@@ -155,7 +155,7 @@ let main: int = triple_sum(Vec.append{int}{succ(zero)}{succ(zero)}(one)(one))
   run_reject_test ~libs
     ~name: "Reject: head of an empty vector"
     ~code: "E0308" ~line: 4
-    ~shows: ["found Stdlib.Vec.vec(int)('Stdlib.Nat.nat.zero)";
+    ~shows: ["found Stdlib.Vec.t(int)('Stdlib.Nat.t.zero)";
              "note: this is argument 1 of `Stdlib.Vec.head`"]
     {|
 open Stdlib
@@ -682,7 +682,7 @@ let main: int =
   (* Test 36: FloatArray: a new array of the doubles, a fold that shows its
     order, and the list in the order of the array *)
   run_test ~libs
-    ~name: "FloatArray: map, fold, to_list"
+    ~name: "FloatArray: map, foldr, to_list"
     ~expected: 853225
     {|
 open Stdlib
@@ -691,7 +691,7 @@ let main: int =
   let b = FloatArray.set(FloatArray.make(3)(1.5))(1)(2.5) in
   let b = FloatArray.set(b)(2)(4.0) in
   let doubled = FloatArray.map(fun(x: float) => x * 2.0)(&b) in
-  let s = FloatArray.fold{float}(fun(x: float)(acc: float) => acc * 10.0 + x)(0.0)(&doubled) in
+  let s = FloatArray.foldr{float}(fun(x: float)(acc: float) => acc * 10.0 + x)(0.0)(&doubled) in
   let xs = FloatArray.to_list(&b) in
   let t = List.foldr{float}{float}(fun(x: float)(acc: float) => x + acc * 2.0)(0.0)(xs) in
   let _ = FloatArray.free(b) in
@@ -703,7 +703,7 @@ let main: int =
     mapped to their lengths and to longer lists. The new array is as long
     as the one it is made from. *)
   run_test ~libs
-    ~name: "Array: map, fold, to_list on lists"
+    ~name: "Array: map, foldr, to_list on lists"
     ~expected: 332143319
     {|
 open Stdlib
@@ -715,8 +715,8 @@ let main: int =
   let arr = Array.set{list(int)}(arr)(2)(List.cons{int}(7)(List.cons{int}(8)(List.cons{int}(9)(List.nil{int})))) in
   let lengths = Array.map{list(int)}{int}(fun(xs: list(int)) => List.length{int}(xs))(&arr) in
   let longer = Array.map{list(int)}{list(int)}(fun(xs: list(int)) => List.cons{int}(9)(xs))(&arr) in
-  let a = Array.fold{int}{int}(fun(x: int)(acc: int) => acc * 10 + x)(0)(&lengths) in
-  let b = Array.fold{list(int)}{int}(fun(xs: list(int))(acc: int) => acc * 10 + List.length{int}(xs))(0)(&longer) in
+  let a = Array.foldr{int}{int}(fun(x: int)(acc: int) => acc * 10 + x)(0)(&lengths) in
+  let b = Array.foldr{list(int)}{int}(fun(xs: list(int))(acc: int) => acc * 10 + List.length{int}(xs))(0)(&longer) in
   let all = Array.to_list{list(int)}(&arr) in
   let c = List.foldr{list(int)}{int}(fun(xs: list(int))(acc: int) => List.sum(xs) + acc * 2)(0)(all) in
   let n = Array.length{int}(&lengths) in
@@ -1195,10 +1195,10 @@ let main: int =
     {|
 open Stdlib
 
-let at{l: lifetime}(v: LentStr.share(l))(i: int): Bo.bo(l)(int) =
+let at{l: lifetime}(v: LentStr.share(l))(i: int): Bo.t(l)(int) =
   Bo.lift(fun(n: Life.now(l)) =o Bytes.at(n)(v)(i))
 
-let first_two{l: lifetime}(v: LentStr.share(l)): Bo.bo(l)(int) =
+let first_two{l: lifetime}(v: LentStr.share(l)): Bo.t(l)(int) =
   do Bo {
     let! a = at(v)(0) in
     let! b = at(v)(1) in
@@ -1512,7 +1512,7 @@ open Stdlib
 data arrays: type where
   { pack: {lin t: type -> type}
       ({a} int -> a -> t(a))
-      -> ({a} t(a) -> int -o Tuple.tuple(a)(t(a)))
+      -> ({a} t(a) -> int -o Tuple.t(a)(t(a)))
       -> ({a} t(a) -> unit)
       -> arrays
   }
@@ -1545,7 +1545,7 @@ data dicts: type where
   { pack: {lin t: type -> type}
       ({a} unit -> t(a))
       -> ({a} t(a) -> int -o a -o t(a))
-      -> ({a} t(a) -> int -o Tuple.tuple(Option.option(a))(t(a)))
+      -> ({a} t(a) -> int -o Tuple.t(Option.t(a))(t(a)))
       -> ({a} t(a) -> unit)
       -> dicts
   }
@@ -1607,7 +1607,7 @@ module IntDict = Dict(Int)
 signature ARRAYS = sig
   type lin t: type -> type
   val make{a}(n: int)(init: a): t(a)
-  val get{a}(arr: t(a))(i: int): Tuple.tuple(a)(t(a))
+  val get{a}(arr: t(a))(i: int): Tuple.t(a)(t(a))
   val free{a}(arr: t(a)): unit
 end
 
@@ -1615,7 +1615,7 @@ signature TABLE = sig
   type lin t: type -> type
   val make{a}(): t(a)
   val add{a}(d: t(a))(k: int)(v: a): t(a)
-  val find{a}(d: t(a))(k: int): Tuple.tuple(Option.option(a))(t(a))
+  val find{a}(d: t(a))(k: int): Tuple.t(Option.t(a))(t(a))
   val free{a}(d: t(a)): unit
 end
 
@@ -1683,6 +1683,96 @@ let main: int =
   + back(0 - 1)(512)
   + back(tenth * 10 + 7)(1024)
   + back(0 - tenth * 10 - 8)(2048)
+    |};
+
+  (* Test 70: Array with elements that have blocks of their own: made by a
+    function of the index, folded from either end, and ended by a map in
+    place, by either fold and as a list *)
+  run_test ~libs
+    ~name: "Array: make_with, foldl, foldr, and those that end the array"
+    ~expected: 5177435
+    {|
+open Stdlib
+
+let upto(n: int)(tail: list(int)): list(int) =
+  if(n == 0) then tail else upto(n - 1)(List.cons{int}(n)(tail))
+
+let lengths(xs: list(int))(acc: int): int = acc * 10 + List.length{int}(xs)
+
+let main: int =
+  let arr = Array.make_with{list(int)}(4)(fun(i: int) => upto(i + 1)(List.nil{int})) in
+  let l = Array.foldl{list(int)}{int}(lengths)(0)(&arr) in
+  let r = Array.foldr{list(int)}{int}(lengths)(0)(&arr) in
+  let sums = Array.map_free{list(int)}{int}(fun(xs: list(int)) => List.sum(xs))(arr) in
+  let s = Array.foldl{int}{int}(fun(x: int)(acc: int) => acc * 100 + x)(0)(&sums) in
+  let t = List.foldr{int}{int}(fun(x: int)(acc: int) => x + acc * 2)(0)(Array.to_list_free{int}(sums)) in
+  let more = Array.map_free{list(int)}{list(int)}(fun(xs: list(int)) => List.cons{int}(0)(xs))(
+    Array.make_with{list(int)}(3)(fun(i: int) => upto(i + 2)(List.nil{int}))) in
+  let fl = Array.foldl_free{list(int)}{int}(lengths)(0)(more) in
+  let again = Array.make_with{list(int)}(3)(fun(i: int) => upto(i + 2)(List.nil{int})) in
+  let fr = Array.foldr_free{list(int)}{int}(lengths)(0)(again) in
+  l + r * 3 + s * 5 + t * 7 + fl * 11 + fr * 13
+    |};
+
+  (* Test 71 *)
+  run_test ~libs
+    ~name: "IntArray: make_with, foldl, foldr, and those that end the array"
+    ~expected: 30241
+    {|
+open Stdlib
+
+let main: int =
+  let a = IntArray.make_with(5)(fun(i: int) => i * i) in
+  let l = IntArray.foldl{int}(fun(x: int)(acc: int) => acc * 3 + x)(0)(&a) in
+  let r = IntArray.foldr{int}(fun(x: int)(acc: int) => acc * 3 + x)(0)(&a) in
+  let b = IntArray.map_free(fun(x: int) => x + 1)(a) in
+  let n = IntArray.length(&b) in
+  let xs = IntArray.to_list(&b) in
+  let x = List.foldr{int}{int}(fun(v: int)(acc: int) => v + acc * 2)(0)(xs) in
+  let fl = IntArray.foldl_free{int}(fun(v: int)(acc: int) => acc * 2 + v)(0)(b) in
+  let c = IntArray.make_with(3)(fun(i: int) => 10 - i) in
+  let fr = IntArray.foldr_free{int}(fun(v: int)(acc: int) => acc * 2 + v)(0)(c) in
+  let ys = IntArray.to_list_free(IntArray.make_with(4)(fun(i: int) => i + 1)) in
+  let y = List.foldl{int}{int}(fun(v: int)(acc: int) => v + acc * 10)(0)(ys) in
+  l + r * 3 + n * 5 + x * 7 + fl * 11 + fr * 13 + y * 17
+    |};
+
+  (* Test 72 *)
+  run_test ~libs
+    ~name: "FloatArray: make_with, foldl, foldr, and those that end the array"
+    ~expected: 92554
+    {|
+open Stdlib
+
+let main: int =
+  let a = FloatArray.make_with(4)(fun(i: int) => Float.of_int(i) * 0.5) in
+  let l = FloatArray.foldl{float}(fun(x: float)(acc: float) => acc * 10.0 + x)(0.0)(&a) in
+  let r = FloatArray.foldr{float}(fun(x: float)(acc: float) => acc * 10.0 + x)(0.0)(&a) in
+  let b = FloatArray.map_free(fun(x: float) => x * 4.0)(a) in
+  let xs = FloatArray.to_list(&b) in
+  let x = List.foldr{float}{float}(fun(v: float)(acc: float) => v + acc * 2.0)(0.0)(xs) in
+  let fl = FloatArray.foldl_free{float}(fun(v: float)(acc: float) => acc * 10.0 + v)(0.0)(b) in
+  let c = FloatArray.make_with(3)(fun(i: int) => Float.of_int(i) + 1.5) in
+  let fr = FloatArray.foldr_free{float}(fun(v: float)(acc: float) => acc * 10.0 + v)(0.0)(c) in
+  let ys = FloatArray.to_list_free(FloatArray.make_with(3)(fun(i: int) => Float.of_int(i) * 2.0)) in
+  let y = List.foldl{float}{float}(fun(v: float)(acc: float) => v + acc * 10.0)(0.0)(ys) in
+  Float.to_int(l * 10.0) + Float.to_int(r * 10.0) * 3 + Float.to_int(x) * 5
+  + Float.to_int(fl) * 7 + Float.to_int(fr * 10.0) * 11 + Float.to_int(y) * 13
+    |};
+
+  (* Test 73: map_free ends the array that it is given *)
+  run_reject_test ~libs
+    ~name: "Reject: array used after map_free"
+    ~code: "E0401" ~line: 5
+    {|
+open Stdlib
+
+let main: int =
+  let a = IntArray.make(3)(1) in
+  let b = IntArray.map_free(fun(x: int) => x + 1)(a) in
+  let _ = IntArray.free(a) in
+  let _ = IntArray.free(b) in
+  1
     |};
 
   print_summary ()

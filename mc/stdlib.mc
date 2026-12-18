@@ -22,19 +22,19 @@ module Stdlib = struct
 
   include Lent
 
-  type nat = Nat.nat
-  type option(a: type) = Option.option(a)
+  type nat = Nat.t
+  type option(a: type) = Option.t(a)
   type result(e: type)(a:type) = Result.t(e)(a)
-  type tuple(a: type)(b: type) = Tuple.tuple(a)(b)
-  type pair(a: type)(b: type) = Pair.pair(a)(b)
-  type list(a: type) = List.list(a)
-  type vec(a: type)(n: Nat.nat) = Vec.vec(a)(n)
+  type tuple(a: type)(b: type) = Tuple.t(a)(b)
+  type pair(a: type)(b: type) = Pair.t(a)(b)
+  type list(a: type) = List.t(a)
+  type vec(a: type)(n: Nat.t) = Vec.t(a)(n)
   type array(a: type) = Array.t(a)
   type int_array = IntArray.t
   type float_array = FloatArray.t
   type string = Str.t
   type file = Io.file
   type lifetime = Life.lifetime
-  type bo(l: Life.lifetime)(a: type) = Bo.bo(l)(a)
+  type bo(l: Life.lifetime)(a: type) = Bo.t(l)(a)
 
 end

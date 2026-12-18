@@ -26,13 +26,13 @@ module Io: sig
   --- The file of that name, to be written at its end
   val append(name: Str.t): file
   --- The file of that name, to be read, if there is one
-  val existing(name: Str.t): Option.option(file)
+  val existing(name: Str.t): Option.t(file)
   --- The string is gone then
   val write(f: file)(s: Str.t): file
   --- The string comes back: let f = Io.send(f)(&s) in
-  val send(f: file)(s: Str.t): Tuple.tuple(file)(Str.t)
+  val send(f: file)(s: Str.t): Tuple.t(file)(Str.t)
   --- All that is left to read: let s = Io.read(&f) in
-  val read(f: file): Tuple.tuple(Str.t)(file)
+  val read(f: file): Tuple.t(Str.t)(file)
   val close(f: file): unit
 end = struct
   --- The address of a FILE of C
@@ -100,11 +100,11 @@ end = struct
 
   let append(name: Str.t): file = opened(open_as(name)(97))
 
-  let existing(name: Str.t): Option.option(file) =
+  let existing(name: Str.t): Option.t(file) =
     let f = open_as(name)(114) in
     if(f == 0) then Option.none{file} else Option.some{file}(f)
 
-  let send(f: file)(s: Str.t): Tuple.tuple(file)(Str.t) =
+  let send(f: file)(s: Str.t): Tuple.t(file)(Str.t) =
     let a = Unsafe.cast{int}(s) in
     let n = Unsafe.peek(a) in
     if(fwrite(a + 8)(1)(n)(f) == n) then
@@ -118,7 +118,7 @@ end = struct
 
   --- The number of bytes is that from here to the end, which a file that
   --- is no file on a disk does not tell
-  let read(f: file): Tuple.tuple(Str.t)(file) =
+  let read(f: file): Tuple.t(Str.t)(file) =
     let here = ftell(f) in
     if(here < 0) then Unsafe.abort(3)
     else

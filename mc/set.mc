@@ -71,14 +71,14 @@ module Set: functor (Elt: ORDERED) -> sig
   type lin t
 
   val make(): t
-  val size(s: t): Tuple.tuple(int)(t)
-  val mem(s: t)(x: Elt.t): Tuple.tuple(bool)(t)
+  val size(s: t): Tuple.t(int)(t)
+  val mem(s: t)(x: Elt.t): Tuple.t(bool)(t)
   val add(s: t)(x: Elt.t): t
   val remove(s: t)(x: Elt.t): t
   --- f(x1)(f(x2)(... f(xn)(z))), from the first element x1 to the last
-  val fold{b}(f: Elt.t -> b -> b)(z: b)(s: t): Tuple.tuple(b)(t)
+  val fold{b}(f: Elt.t -> b -> b)(z: b)(s: t): Tuple.t(b)(t)
   --- From the first element to the last
-  val to_list(s: t): Tuple.tuple(List.list(Elt.t))(t)
+  val to_list(s: t): Tuple.t(List.t(Elt.t))(t)
   val free(s: t): unit
 end = functor (Elt: ORDERED) => struct
   --- A table of rows of two words: an element each
@@ -100,10 +100,10 @@ end = functor (Elt: ORDERED) => struct
 
   let make(): t = Rows.make()
 
-  let size(s: t): Tuple.tuple(int)(t) =
+  let size(s: t): Tuple.t(int)(t) =
     Tuple.mk_tuple{int}{t}(Rows.count(s))(s)
 
-  let mem(s: t)(x: Elt.t): Tuple.tuple(bool)(t) =
+  let mem(s: t)(x: Elt.t): Tuple.t(bool)(t) =
     Tuple.mk_tuple{bool}{t}(here(s)(x)(place(s)(x)(0)(Rows.count(s))))(s)
 
   let add(s: t)(x: Elt.t): t =
@@ -126,12 +126,12 @@ end = functor (Elt: ORDERED) => struct
     if(i == 0) then acc
     else fold_from{b}(f)(s)(i - 1)(f(at(s)(i - 1))(acc))
 
-  let fold{b}(f: Elt.t -> b -> b)(z: b)(s: t): Tuple.tuple(b)(t) =
+  let fold{b}(f: Elt.t -> b -> b)(z: b)(s: t): Tuple.t(b)(t) =
     Tuple.mk_tuple{b}{t}(fold_from{b}(f)(s)(Rows.count(s))(z))(s)
 
-  let to_list(s: t): Tuple.tuple(List.list(Elt.t))(t) =
-    fold{List.list(Elt.t)}
-      (fun(x: Elt.t)(acc: List.list(Elt.t)) => List.cons{Elt.t}(x)(acc))
+  let to_list(s: t): Tuple.t(List.t(Elt.t))(t) =
+    fold{List.t(Elt.t)}
+      (fun(x: Elt.t)(acc: List.t(Elt.t)) => List.cons{Elt.t}(x)(acc))
       (List.nil{Elt.t})(s)
 
   let drop_from(s: int)(i: int): int =

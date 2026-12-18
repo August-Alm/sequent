@@ -1,64 +1,64 @@
 --- Lists. Needs Option and Tuple.
 module List = struct
-  data list: type -> type where
-    { nil: {a} list(a)
-    ; cons: {a} a -> list(a) -> list(a)
+  data t: type -> type where
+    { nil: {a} t(a)
+    ; cons: {a} a -> t(a) -> t(a)
     }
 
-  let length{a}(xs: list(a)): int =
+  let length{a}(xs: t(a)): int =
     match xs with
     { nil => 0
     ; cons(x)(rest) => 1 + length(rest)
     }
 
-  let append{a}(xs: list(a))(ys: list(a)): list(a) =
+  let append{a}(xs: t(a))(ys: t(a)): t(a) =
     match xs with
     { nil => ys
     ; cons(x)(rest) => cons(x)(append(rest)(ys))
     }
 
   --- The elements of xs in reverse order, before those of acc
-  let rev_onto{a}(xs: list(a))(acc: list(a)): list(a) =
+  let rev_onto{a}(xs: t(a))(acc: t(a)): t(a) =
     match xs with
     { nil => acc
     ; cons(x)(rest) => rev_onto(rest)(cons(x)(acc))
     }
 
-  let reverse{a}(xs: list(a)): list(a) =
+  let reverse{a}(xs: t(a)): t(a) =
     rev_onto(xs)(nil)
 
-  let map{a}{b}(f: a -> b)(xs: list(a)): list(b) =
+  let map{a}{b}(f: a -> b)(xs: t(a)): t(b) =
     match xs with
     { nil => nil
     ; cons(x)(rest) => cons(f(x))(map(f)(rest))
     }
 
-  let foldr{a}{b}(f: a -> b -> b)(z: b)(xs: list(a)): b =
+  let foldr{a}{b}(f: a -> b -> b)(z: b)(xs: t(a)): b =
     match xs with
     { nil => z
     ; cons(x)(rest) => f(x)(foldr(f)(z)(rest))
     }
 
-  let foldl{a}{b}(f: a -> b -> b)(z: b)(xs: list(a)): b =
+  let foldl{a}{b}(f: a -> b -> b)(z: b)(xs: t(a)): b =
     match xs with
     { nil => z
     ; cons(x)(rest) => foldl(f)(f(x)(z))(rest)
     }
 
-  let sum(xs: list(int)): int =
+  let sum(xs: t(int)): int =
     match xs with
     { nil => 0
     ; cons(x)(rest) => x + sum(rest)
     }
 
-  let head{a}(xs: list(a)): Option.option(a) =
+  let head{a}(xs: t(a)): Option.t(a) =
     match xs with
     { nil => Option.none
     ; cons(x)(rest) => Option.some(x)
     }
 
-  --- As long as the shorter of the two lists
-  let zip{a}{b}(xs: list(a))(ys: list(b)): list(Tuple.tuple(a)(b)) =
+  --- As long as the shorter of the two ts
+  let zip{a}{b}(xs: t(a))(ys: t(b)): t(Tuple.t(a)(b)) =
     match xs with
     { nil => nil
     ; cons(x)(xs') =>

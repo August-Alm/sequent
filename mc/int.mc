@@ -4,17 +4,17 @@ module Int = struct
 
   let less(x: int)(y: int): bool = x < y
 
-  let unread(s: Str.t): Tuple.tuple(Option.option(int))(Str.t) =
-    Tuple.mk_tuple{Option.option(int)}{Str.t}(Option.none{int})(s)
+  let unread(s: Str.t): Tuple.t(Option.t(int))(Str.t) =
+    Tuple.mk_tuple{Option.t(int)}{Str.t}(Option.none{int})(s)
 
   --- The bytes from i up to n. The digits so far make the number 0 - m:
   --- below zero an int has room for one number more.
   let digits(s: Str.t)(i: int)(n: int)(negative: bool)
-      (m: int): Tuple.tuple(Option.option(int))(Str.t) =
+      (m: int): Tuple.t(Option.t(int))(Str.t) =
     if(i == n) then
       let x = if(negative) then m else 0 - m in
       if(not(negative) && x < 0) then unread(s)
-      else Tuple.mk_tuple{Option.option(int)}{Str.t}(Option.some{int}(x))(s)
+      else Tuple.mk_tuple{Option.t(int)}{Str.t}(Option.some{int}(x))(s)
     else
       let c = Str.get(&s)(i) in
       let lowest = 0 - 922337203685477580 in
@@ -24,7 +24,7 @@ module Int = struct
 
   --- The int that all of s is: digits, after a - or not, as 12 or -7.
   --- None also for a number that an int has no room for.
-  let parse(s: Str.t): Tuple.tuple(Option.option(int))(Str.t) =
+  let parse(s: Str.t): Tuple.t(Option.t(int))(Str.t) =
     let n = Str.length(&s) in
     if(n == 0) then unread(s)
     else
