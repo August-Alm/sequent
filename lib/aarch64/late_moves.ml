@@ -62,6 +62,7 @@ let reads : instruction -> Register.t list = function
   | LDR (_, n, _) | LDRB (_, n, _) | LDRD (_, n, _) | STRD (_, n, _)
   | STRZ (n, _)
   | FMOVDX (_, n) | SCVTF (_, n) | CMPI (n, _) | BR n -> [n]
+  | LDADD (s, _, n) -> [s; n]
   | _ -> []
 
 (** The integer register that an instruction writes *)
@@ -70,6 +71,7 @@ let writes : instruction -> Register.t option = function
   | AND (d, _, _) | ORR (d, _, _) | ADDSL (d, _, _, _) | MSUB (d, _, _, _)
   | ADDI (d, _, _) | SUBI (d, _, _) | EORI (d, _, _) | MOVR (d, _)
   | ADR (d, _) | MOVI (d, _) | LDR (d, _, _) | LDRB (d, _, _)
+  | LDADD (_, d, _)
   | FMOVXD (d, _) | FCVTZS (d, _) | CSETMI d | CSETEQ d | CSETLT d -> Some d
   | _ -> None
 
@@ -96,6 +98,7 @@ let renamed (r: Register.t -> Register.t) (w: Register.t -> Register.t)
   | STR (t, n, o) -> STR (r t, r n, o)
   | STRB (t, n, o) -> STRB (r t, r n, o)
   | STRZ (n, o) -> STRZ (r n, o)
+  | LDADD (s, t, n) -> LDADD (r s, w t, r n)
   | LDRD (d, n, o) -> LDRD (d, r n, o)
   | STRD (d, n, o) -> STRD (d, r n, o)
   | FMOVXD (d, n) -> FMOVXD (w d, n)

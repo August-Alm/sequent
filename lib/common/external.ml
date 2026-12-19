@@ -80,6 +80,11 @@ type unop =
   | ToInt                        (* Unsafe.to_int(x): the float without its fraction *)
   | OfBits                       (* Unsafe.float_of_bits(n): the float with the bits of n *)
   | Bits                         (* Unsafe.bits_of_float(x): the bits of the float *)
+  (* Unsafe.fork(p): a thread runs the function of type int -o int that
+    Unsafe.put put at address p, on p. Gives what stands for the thread. *)
+  | Fork
+  (* Unsafe.join(t): waits for the thread, once; the result of its function *)
+  | Join
 
 (** The operator on floats that is written as an operator on ints *)
 let float_operator = function
@@ -99,7 +104,7 @@ let binop_type = function
 (** The type of the operand and of the result *)
 let unop_type = function
     Not -> (Bool, Bool)
-  | Words | Release | Peek | Peek8 | Abort -> (Int, Int)
+  | Words | Release | Peek | Peek8 | Abort | Fork | Join -> (Int, Int)
   | ToFloat | OfBits -> (Int, Float)
   | ToInt | Bits -> (Float, Int)
 
@@ -124,6 +129,7 @@ let unop_to_string = function
   | Abort -> "Unsafe.abort"
   | ToFloat -> "Unsafe.to_float" | ToInt -> "Unsafe.to_int"
   | OfBits -> "Unsafe.float_of_bits" | Bits -> "Unsafe.bits_of_float"
+  | Fork -> "Unsafe.fork" | Join -> "Unsafe.join"
 
 (** What an operator computes, on machine words. The operators on memory
     compute nothing: only a machine with a memory can run them. *)
@@ -154,6 +160,7 @@ let eval_unop (op: unop) (m: int64) : int64 =
     Not -> Int64.logxor m 1L
   | Words | Release | Peek | Peek8 ->
       failwith (unop_to_string op ^ " needs a memory")
+  | Fork | Join -> failwith (unop_to_string op ^ " needs the compiled code")
   | Abort -> failwith ("aborted with code " ^ Int64.to_string m)
   | ToFloat -> Stdlib.Int64.bits_of_float (Stdlib.Int64.to_float m)
   | ToInt -> Stdlib.Int64.of_float (Stdlib.Int64.float_of_bits m)

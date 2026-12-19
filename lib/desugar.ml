@@ -835,6 +835,8 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
   | "Unsafe.to_int" -> unop Common.External.ToInt
   | "Unsafe.float_of_bits" -> unop Common.External.OfBits
   | "Unsafe.bits_of_float" -> unop Common.External.Bits
+  | "Unsafe.fork" -> unop Common.External.Fork
+  | "Unsafe.join" -> unop Common.External.Join
   | "Unsafe.take" ->
       call ~ty_params:1 1 (fun args ->
         Trm.Take (Option.map typ (List.nth_opt ty_args 0), List.hd args))

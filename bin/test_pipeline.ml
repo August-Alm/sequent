@@ -8090,4 +8090,91 @@ let main: int =
   run_frame_test
     ~name: "The store that takes the block of a frame";
 
+  (* Test 287: A thread runs the function that is at two words, and join
+    gives its result. A thread reads a list that the first one reads too,
+    makes a list that the first one sums, through a destination, and
+    starts a thread itself. *)
+  run_test
+    ~name: "Unsafe: fork and join"
+    ~expected: 1553276
+    {|
+data list: type where
+  { nil: list
+  ; cons: int -> list -> list
+  }
+
+let upto(n: int)(tail: list): list =
+  if(n == 0) then tail else upto(n - 1)(cons(n)(tail))
+
+let sum(xs: list)(acc: int): int =
+  match xs with
+  { nil => acc
+  ; cons(x)(rest) => sum(rest)(acc + x)
+  }
+
+--- A thread for the sum of the list and k: join gives it. The function
+--- gives the two words back that it was in.
+let summing(xs: list)(k: int): int =
+  let p = Unsafe.words(2) in
+  let _ = Unsafe.put(p)(fun(q: int) =o
+    let _ = Unsafe.release(q) in
+    sum(xs)(k)) in
+  Unsafe.fork(p)
+
+--- A list that a thread makes, through a destination
+let listing(n: int): lack(list)(int) =
+  update alloc{list}() with
+  { (d) =>
+      let p = Unsafe.words(2) in
+      let _ = Unsafe.put(p)(fun(q: int) =o
+        let _ = Unsafe.release(q) in
+        let _ = fill(d)(upto(n)(nil)) in
+        0) in
+      Unsafe.fork(p)
+  }
+
+--- A thread that starts another one, and waits for it
+let nested(n: int): int =
+  let p = Unsafe.words(2) in
+  let _ = Unsafe.put(p)(fun(q: int) =o
+    let _ = Unsafe.release(q) in
+    let xs = upto(n)(nil) in
+    let t = summing(xs)(1) in
+    Unsafe.join(t) * 2 + sum(xs)(0)) in
+  Unsafe.fork(p)
+
+let main: int =
+  let xs = upto(10)(nil) in
+  let a = summing(xs)(100) in
+  let b = listing(6) in
+  let c = nested(4) in
+  let own = sum(xs)(0) in
+  let ys = finalize(update b with { (t) => let _ = Unsafe.join(t) in () }) in
+  Unsafe.join(a) * 10000 + Unsafe.join(c) * 100 + sum(ys)(0) + own
+    |};
+
+  (* Test 288: The abstract machine counts the threads *)
+  run_fail_test
+    ~name: "Unsafe: thread that is not joined"
+    ~expected: "1 threads were not joined"
+    {|
+let main: int =
+  let p = Unsafe.words(2) in
+  let _ = Unsafe.put(p)(fun(q: int) =o let _ = Unsafe.release(q) in 7) in
+  let t = Unsafe.fork(p) in
+  5
+    |};
+
+  (* Test 289: A thread is waited for once: what stood for it is gone then *)
+  run_fail_test
+    ~name: "Unsafe: thread that is joined twice"
+    ~expected: "access outside of a live allocation"
+    {|
+let main: int =
+  let p = Unsafe.words(2) in
+  let _ = Unsafe.put(p)(fun(q: int) =o let _ = Unsafe.release(q) in 7) in
+  let t = Unsafe.fork(p) in
+  Unsafe.join(t) + Unsafe.join(t)
+    |};
+
   print_summary ()

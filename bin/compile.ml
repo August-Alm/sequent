@@ -82,7 +82,7 @@ let ensure_dir (path: string) : unit =
 let assemble_and_link ~asm_file ~obj_file ~exe_file : (unit, string) result =
   let as_cmd = Printf.sprintf "gcc -c -x assembler-with-cpp -o %s %s"
     (Filename.quote obj_file) (Filename.quote asm_file) in
-  let gcc_cmd = Printf.sprintf "gcc -o %s %s %s" 
+  let gcc_cmd = Printf.sprintf "gcc -pthread -o %s %s %s" 
     (Filename.quote exe_file) (Filename.quote driver_path) (Filename.quote obj_file) in
   match Sys.command as_cmd with
     0 -> 

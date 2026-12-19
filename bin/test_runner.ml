@@ -22,14 +22,16 @@ let pass_count = ref 0
 let ( let* ) = Result.bind
 
 (** Branch targets without a label. The abstract machine only notices one
-    when it is taken; the linker rejects the program. *)
+    when it is taken; the linker rejects the program. The routine around
+    the code has the two where it is left. *)
 let undefined_labels (code: ACode.code) : string list =
   let defined =
     List.filter_map (function ACode.LAB l -> Some l | _ -> None) code in
   List.filter_map (function
       ACode.B l | ACode.BEQ l | ACode.BNE l | ACode.BLT l | ACode.BGE l
     | ACode.BPL l | ACode.ADR (_, l)
-        when l <> "cleanup" && not (List.mem l defined) -> Some l
+        when l <> "cleanup" && l <> "thread_end"
+             && not (List.mem l defined) -> Some l
     | _ -> None) code
 
 (** The files of a test, in their order, and what reads one: the library
@@ -194,10 +196,12 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
       Pipe.AxilStage.type_check ~origins axil_decs axil_main axil_defs in
     print_endline "10. Axil type-check: OK";
 
-    (* Stage 11: Compile to Aarch64 *)
+    (* Stage 11: Compile to Aarch64. With SEQ_ATOMIC set, every program
+      has the counts of one with threads. *)
+    let atomic = Sys.getenv_opt "SEQ_ATOMIC" <> None in
     let* (asm_code, _arg_count) =
-      Pipe.EmitStage.compile Pipe.EmitStage.AARCH64 axil_decs axil_main
-        axil_defs in
+      Pipe.EmitStage.compile ~atomic Pipe.EmitStage.AARCH64 axil_decs
+        axil_main axil_defs in
     print_endline "11. Compile to Aarch64: OK";
     let* () = match undefined_labels asm_code with
         [] -> Ok ()

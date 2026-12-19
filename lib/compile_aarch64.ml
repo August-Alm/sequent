@@ -53,6 +53,8 @@ type progress =
   ; until: string option
   (* A copy that was made without a count: the next match only reads it *)
   ; lent: var option
+  (* The program starts threads: see Reference Counting *)
+  ; atomic: bool
   }
 
 type 'a state = progress -> 'a * progress
@@ -63,15 +65,17 @@ let bind (m: 'a state) (f: 'a -> 'b state) : 'b state =
 let ( let* ) = bind
 
 let run_state (m: 'a state) (label: int) (decs: dec Path.tbl) (roots: roots)
-    (direct: (Path.t * int) list) : 'a =
+    (direct: (Path.t * int) list) (atomic: bool) : 'a =
   let (a, s) =
     m { next_label = label; aside = []; decs; roots; direct; held = None
-      ; until = None; lent = None }
+      ; until = None; lent = None; atomic }
   in
   if s.aside <> [] then failwith "code left aside at the end" else a
 
 let fresh_label : int state =
   fun s -> (s.next_label, { s with next_label = s.next_label + 1 })
+
+let atomic : bool state = fun s -> (s.atomic, s)
 
 let declarations : dec Path.tbl state = fun s -> (s.decs, s)
 
@@ -303,12 +307,35 @@ let skip_if_zero (this: Register.t) (code: code) : code state =
 (* ========================================================================= *)
 (* Reference Counting                                                        *)
 (* ========================================================================= *)
+(* The count of a block is the number of names it has beyond the first.
+  In a program that starts threads, other threads may have names of a
+  block whose count is not 0, and change the count: it gains and loses in
+  one step, see Code.LDADD. A count of 0 stays 0 until the one name there
+  is makes another, so it is read as any word, and so is the block. A name
+  that gives a block up where the count was not 0 may find that it was the
+  last one after all.
+  A program without threads has the count in the scratch register after
+  the test, and writes it back. *)
+
+(** The count of the block gains k, in one step. The scratch register is
+    left with what the count was. *)
+let add_count (this: Register.t) (k: int) : code =
+  MOVI (Register.temp, Int64.of_int k) ::
+  LDADD (Register.temp, Register.temp, this) :: []
+
+(** Where the scratch register has the count: one less *)
+let one_less (this: Register.t) : code =
+  SUBI (Register.temp, Register.temp, 1) ::
+  STR (Register.temp, this, Offset.reference_count) :: []
 
 let share_block_n (this: Register.t) (k: int) : code state =
+  let* atomic = atomic in
   skip_if_zero this (
-    LDR (Register.temp, this, Offset.reference_count) ::
-    ADDI (Register.temp, Register.temp, k) ::
-    STR (Register.temp, this, Offset.reference_count) :: [])
+    if atomic then add_count this k
+    else
+      LDR (Register.temp, this, Offset.reference_count) ::
+      ADDI (Register.temp, Register.temp, k) ::
+      STR (Register.temp, this, Offset.reference_count) :: [])
 
 let share_block (this: Register.t) : code state =
   share_block_n this 1
@@ -316,14 +343,21 @@ let share_block (this: Register.t) : code state =
 let label (n: int) : string = "lab" ^ string_of_int n
 
 (** Drops a reference: a block that is not shared goes to the blocks to
-    erase. The path for a shared one lies aside. *)
+    erase. The path for a shared one lies aside: there the block goes to
+    them too if the reference was the last one after all. *)
 let erase_block (this: Register.t) : code state =
   let* shared_lab = fresh_label in
   let* back_lab = fresh_label in
+  let* atomic = atomic in
   let* () = aside (
     LAB (label shared_lab) ::
-    SUBI (Register.temp, Register.temp, 1) ::
-    STR (Register.temp, this, Offset.reference_count) ::
+    (if atomic then
+      add_count this (-1) @
+      CMPI (Register.temp, 0) ::
+      BNE (label back_lab) ::
+      STR (Register.free, this, Offset.next_element) ::
+      MOVR (Register.free, this) :: []
+    else one_less this) @
     B (label back_lab) :: []) in
   return (
     CMPI (this, 0) ::
@@ -398,37 +432,84 @@ let acquire_block ?(unread=false) (accu: Register.t) (this: Register.t)
     BEQ (label refill_lab) ::
     LAB (label back_lab) :: [])
 
+(** With threads, on the path of a block that has other names, after what
+    it holds was shared: the loads from the block, and then its count goes
+    down. In that order: once the count is down, a thread that has the
+    last name
+    may use the block for something else. If this name was the last one
+    after all, the block goes to the blocks to erase, where what it holds
+    loses the counts again that it just got.
+    The last load may be the one into the register of the block: its
+    value waits in the float scratch register meanwhile. *)
+let drop_after (this: Register.t) (loads: code) : code state =
+  let* fine_lab = fresh_label in
+  let drop =
+    add_count this (-1) @
+    CMPI (Register.temp, 0) ::
+    BNE (label fine_lab) ::
+    STR (Register.free, this, Offset.next_element) ::
+    MOVR (Register.free, this) ::
+    LAB (label fine_lab) :: [] in
+  let overwrites = function
+      LDR (target, _, _) -> Register.equal target this | _ -> false in
+  match List.rev loads with
+    LDR (target, from, offset) :: before
+    when Register.equal target this && Register.equal from this ->
+      if List.exists overwrites before then
+        failwith "a block is read after its register is overwritten";
+      return (
+        List.rev before @
+        LDR (Register.temp, this, offset) ::
+        FMOVDX (Register.float_temp, Register.temp) ::
+        drop @
+        FMOVXD (this, Register.float_temp) :: [])
+  | _ ->
+      if List.exists overwrites loads then
+        failwith "a block is read after its register is overwritten";
+      return (loads @ drop)
+
 (* Lazy GC: children get erased at acquire time when block is recycled.
   A closure's block goes to a list of its own, so that data takes the
   blocks of data again in the order they were given back: a structure built
   and read in one order then stays in that order in memory.
   fields: those that can hold a block. The first word of any other field
-  is 0. The path for a shared block lies aside.
+  is 0. The path for a shared block lies aside; with threads it has the
+  loads too: see drop_after.
+  loads: what is read from the block then, on either path.
   unique: the block is known not to be shared, and nothing is tested. *)
 let release_block ?(closure=false) ?(unique=false)
-    (accu: Register.t) (this: Register.t) (fields: int list) : code state =
+    (accu: Register.t) (this: Register.t) (fields: int list) (loads: code)
+    : code state =
   let list = if closure then Register.closures else Register.heap in
   (* The block is free, and its children have moved out *)
   let give_back =
     STR (list, this, Offset.next_element) ::
     MOVR (list, this) :: [] in
-  if unique then return give_back
+  if unique then return (give_back @ loads)
   else
+  let* atomic = atomic in
   let* share_code = share_fields accu this fields in
   let* shared_lab = fresh_label in
   let* back_lab = fresh_label in
-  let* () = aside (
-    LAB (label shared_lab) ::
-    SUBI (Register.temp, Register.temp, 1) ::
-    STR (Register.temp, this, Offset.reference_count) ::
-    share_code @
-    B (label back_lab) :: []) in
-  return (
+  let test =
     LDR (Register.temp, this, Offset.reference_count) ::
     CMPI (Register.temp, 0) ::
-    BNE (label shared_lab) ::
-    give_back @
-    LAB (label back_lab) :: [])
+    BNE (label shared_lab) :: [] in
+  if atomic then
+    let* drop = drop_after this loads in
+    let* () = aside (
+      LAB (label shared_lab) ::
+      share_code @
+      drop @
+      B (label back_lab) :: []) in
+    return (test @ give_back @ loads @ LAB (label back_lab) :: [])
+  else
+    let* () = aside (
+      LAB (label shared_lab) ::
+      one_less this @
+      share_code @
+      B (label back_lab) :: []) in
+    return (test @ give_back @ LAB (label back_lab) :: loads)
 
 (* ========================================================================= *)
 (* Store/Load Operations                                                     *)
@@ -671,17 +752,20 @@ let rec load_rest ?(unique=false) ?(borrowed=false) (xs: ctx) (as_ctx: ctx)
       let accu = fresh_location2 rest_ctx in
       let* load_rest_code = load_rest ~unique ~borrowed rest as_ctx in
       let values = block_fields vars (Offset.fields_per_block - 2) in
+      let loads =
+        load_block (vars @ rest_ctx) this (Offset.fields_per_block - 1) @
+        load_binders vars rest_ctx this (Offset.fields_per_block - 1) in
       (* The last field links the block before *)
       let* release =
-        if borrowed then share_fields accu this values
+        if borrowed then
+          let* share = share_fields accu this values in
+          return (share @ loads)
         else
           release_block ~unique accu this
-            ((Offset.fields_per_block - 1) :: values) in
+            ((Offset.fields_per_block - 1) :: values) loads in
       return (
         load_rest_code @
-        release @
-        load_block (vars @ rest_ctx) this (Offset.fields_per_block - 1) @
-        load_binders vars rest_ctx this (Offset.fields_per_block - 1))
+        release)
 
 (** Load environment: loads all values from linked blocks.
     xs: binders to load (become new prefix of context)
@@ -710,32 +794,39 @@ let load ?(closure=false) ?(unique=false) ?(borrowed=false)
       let accu = fresh_location2 rest_ctx in
       let* load_rest_code = load_rest ~unique ~borrowed rest as_ctx in
       let values = block_fields vars (Offset.fields_per_block - 1) in
+      let skip = Option.map (List.filter_map (fun c ->
+        if c.loaded then None else Some c.field)) hold in
+      let loads =
+        load_binders ?skip vars rest_ctx this Offset.fields_per_block in
       let* release =
         match hold, shared with
-          Some _, None -> return (MOVR (Register.held, this) :: [])
+          Some _, None -> return (MOVR (Register.held, this) :: loads)
         | Some _, Some code ->
+            let* atomic = atomic in
             let* share_code = share_fields accu this values in
+            let all = load_binders vars rest_ctx this Offset.fields_per_block in
+            let* shared_code =
+              if atomic then
+                let* drop = drop_after this all in
+                return (share_code @ drop)
+              else return (one_less this @ share_code @ all) in
             let* shared_lab = fresh_label in
             let* () = aside (
               LAB (label shared_lab) ::
-              SUBI (Register.temp, Register.temp, 1) ::
-              STR (Register.temp, this, Offset.reference_count) ::
-              share_code @
-              load_binders vars rest_ctx this Offset.fields_per_block @
+              shared_code @
               code) in
             return (
               LDR (Register.temp, this, Offset.reference_count) ::
               CMPI (Register.temp, 0) ::
               BNE (label shared_lab) ::
-              MOVR (Register.held, this) :: [])
-        | None, _ when borrowed -> share_fields accu this values
-        | None, _ -> release_block ~closure ~unique accu this values in
-      let skip = Option.map (List.filter_map (fun c ->
-        if c.loaded then None else Some c.field)) hold in
+              MOVR (Register.held, this) :: loads)
+        | None, _ when borrowed ->
+            let* share = share_fields accu this values in
+            return (share @ loads)
+        | None, _ -> release_block ~closure ~unique accu this values loads in
       return (
         load_rest_code @
-        release @
-        load_binders ?skip vars rest_ctx this Offset.fields_per_block)
+        release)
 
 (* ========================================================================= *)
 (* Destinations                                                              *)
@@ -761,7 +852,31 @@ let follow_root ~(borrowed: bool) (block_reg: Register.t)
   let* follow_lab = fresh_label in
   let* owned_lab = fresh_label in
   let lab n = "lab" ^ string_of_int n in
-  let* share = share_block block_reg in
+  let* atomic = atomic in
+  (* Shared: the value it holds gains a reference, and the root loses one;
+    with threads in that order, as in drop_after *)
+  let* shared =
+    if atomic then
+      let* share = share_block word_reg in
+      let* fine_lab = fresh_label in
+      return (
+        LDR (word_reg, block_reg, Offset.field1 0) ::
+        share @
+        FMOVDX (Register.float_temp, word_reg) ::
+        LDR (word_reg, block_reg, Offset.field2 0) ::
+        add_count block_reg (-1) @
+        CMPI (Register.temp, 0) ::
+        BNE (lab fine_lab) ::
+        STR (Register.free, block_reg, Offset.next_element) ::
+        MOVR (Register.free, block_reg) ::
+        LAB (lab fine_lab) ::
+        FMOVXD (block_reg, Register.float_temp) :: [])
+    else
+      let* share = share_block block_reg in
+      return (
+        one_less block_reg @
+        LDR (block_reg, block_reg, Offset.field1 0) ::
+        share) in
   let* () = aside (
     LAB (lab follow_lab) ::
     LDR (word_reg, block_reg, Offset.field2 0) ::
@@ -772,11 +887,7 @@ let follow_root ~(borrowed: bool) (block_reg: Register.t)
     LDR (Register.temp, block_reg, Offset.reference_count) ::
     CMPI (Register.temp, 0) ::
     BEQ (lab owned_lab) ::
-    (* Shared: the value it holds gains a reference *)
-    SUBI (Register.temp, Register.temp, 1) ::
-    STR (Register.temp, block_reg, Offset.reference_count) ::
-    LDR (block_reg, block_reg, Offset.field1 0) ::
-    share @
+    shared @
     B back ::
     (* Unique: the value moves out and the block is freed *)
     LAB (lab owned_lab) ::
@@ -1815,6 +1926,19 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         | Release -> [CALL (Runtime.free, [X x_reg], X v_reg, registers_in_use ctx)]
         (* Does not come back *)
         | Abort -> [CALL (Runtime.abort, [X x_reg], X v_reg, [])]
+        | Fork -> [CALL (Runtime.fork, [X x_reg], X v_reg, registers_in_use ctx)]
+        (* What stands for a thread is the address of three words. The
+          lists of blocks of this thread are there for the first call,
+          which waits, and after it the lists to go on with: the driver
+          may give others, so that the blocks which threads give back
+          come round. The second call gives the result. *)
+        | Join ->
+            let live = registers_in_use ctx in
+            let lists = [Register.heap; Register.free; Register.closures] in
+            List.mapi (fun k list -> STR (list, x_reg, Offset.address k)) lists @
+            CALL (Runtime.join, [X x_reg], X v_reg, live) ::
+            List.mapi (fun k list -> LDR (list, v_reg, Offset.address k)) lists @
+            CALL (Runtime.joined, [X v_reg], X v_reg, live) :: []
         | ToFloat -> [SCVTF (symbol_float new_ctx v, x_reg)]
         | ToInt -> [FCVTZS (v_reg, symbol_float ctx x)]
         | OfBits -> [FMOVDX (symbol_float new_ctx v, x_reg)]
@@ -2301,15 +2425,47 @@ let assemble (start_label: int) (sections: code list) : code =
   on, whose moves are as written *)
 let given_up = ref 0
 
-(** Main compilation entry point for checked definitions *)
-let compile_checked (decs: dec Path.tbl) (defs: checked_definition Path.tbl)
-    : code * int =
+(** Where a thread begins: Code.thread comes here with the address of its
+    three lists of blocks in X0, and with a function of type int -o int:
+    its block in X1, its code in X2, its argument in X3. The function is
+    called as an Invoke calls it. Its continuation has no block, and the
+    code at thread_end: the result comes there as an Axiom passes it. *)
+let thread_entry : code =
+  let x = Ident.fresh () in
+  let k = Ident.fresh () in
+  let args = [(k, cns (Ext Int)); (x, Prd (Ext Int))] in
+  let lists = Register.heap in
+  LAB "thread" ::
+  MOVR (fresh_location1 args, Register.mk 1) ::
+  MOVR (symbol_location2 args x, Register.mk 3) ::
+  MOVI (symbol_location1 args k, 0L) ::
+  ADR (symbol_location2 args k, "thread_end") ::
+  LDR (Register.free, lists, Offset.address 1) ::
+  LDR (Register.closures, lists, Offset.address 2) ::
+  LDR (Register.heap, lists, Offset.address 0) ::
+  BR Register.temp :: []
+
+(** Whether the command starts a thread anywhere *)
+let rec starts_thread (cmd: checked_command) : bool =
+  (match cmd with
+    CUnop { op = Common.External.Fork; _ } -> true
+  | _ -> false)
+  || List.exists starts_thread (inner cmd)
+
+(** Main compilation entry point for checked definitions.
+    atomic: the counts are changed as in a program with threads, also if
+    it starts none: for tests. *)
+let compile_checked ?(atomic=false) (decs: dec Path.tbl)
+    (defs: checked_definition Path.tbl) : code * int =
   let lmap = make_label_map defs in
   let switch_defs = make_switch_defs_map defs in
   let num_defs = List.length (Path.to_list defs) in
+  let threads =
+    List.exists (fun (_, (def: checked_definition)) ->
+      starts_thread def.body) (Path.to_list defs) in
   let sections =
     run_state (translate lmap switch_defs defs) num_defs decs
-      (root_matches defs) (direct_methods defs) in
+      (root_matches defs) (direct_methods defs) (atomic || threads) in
   (* The labels of the definitions, and of their clauses that a
     constructor jumps to: "lab" and a number below num_defs, then "d.." *)
   let entered (l: string) : bool =
@@ -2329,23 +2485,23 @@ let compile_checked (decs: dec Path.tbl) (defs: checked_definition Path.tbl)
       [] -> 0
     | (_, def) :: _ -> List.length def.params
   in
-  (assemble 0 sections, main_args)
+  let code = assemble 0 sections in
+  ((if threads then code @ thread_entry else code), main_args)
 
 (** Main entry point: takes unchecked definitions, checks them, and compiles.
     This is the interface used by the pipeline. The declarations are those
     that the Axil check had: the code relies on its usages. *)
-let compile (decs: dec Path.tbl) (main: Axil.Terms.definition)
+let compile ?atomic (decs: dec Path.tbl) (main: Axil.Terms.definition)
     (defs: Axil.Terms.definition Path.tbl) : code * int =
   if List.exists (fun (_, ct) -> is_float_type ct) main.term_params then
     failwith "main takes a float: its parameters are ints";
   let all_defs = Path.add main.path main defs in
   let checked_defs = check_definitions all_defs in
-  compile_checked decs checked_defs
+  compile_checked ?atomic decs checked_defs
 
 (** Compile to assembly string *)
 let compile_to_string (name: string) (decs: dec Path.tbl)
     (main: Axil.Terms.definition) (defs: Axil.Terms.definition Path.tbl)
     : string =
   let (code, arg_num) = compile decs main defs in
-  let prog = Code.emit_all code in
-  Code.into_aarch64_routine name prog arg_num
+  Code.into_aarch64_routine name code arg_num

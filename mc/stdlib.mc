@@ -16,6 +16,7 @@ module Stdlib = struct
   include Set
   include Dict
   include Borrow
+  include Par
 
   module LentStr = Lend(OwnedStr)
   module LentIntArray = Lend(OwnedIntArray)

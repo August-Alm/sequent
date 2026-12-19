@@ -129,6 +129,11 @@ type instruction =
   | STR of Register.t * Register.t * int
   (* 0 to an address *)
   | STRZ of Register.t * int
+  (* The word at an address gains a word, in one step that no other thread
+    comes between: the addend, the register that gets what the word was,
+    and the address. What the thread read and wrote before is ordered
+    before it for the other threads. *)
+  | LDADD of Register.t * Register.t * Register.t
   (* The byte at an address, as a word *)
   | LDRB of Register.t * Register.t * int
   (* The low byte of a word to an address *)
@@ -185,6 +190,9 @@ module Runtime = struct
   let alloc = "seq_alloc"
   let free = "seq_free"
   let abort = "seq_abort"
+  let fork = "seq_fork"
+  let join = "seq_join"
+  let joined = "seq_joined"
 end
 
 module Code = struct
@@ -198,6 +206,9 @@ module Code = struct
     let set = List.filter (fun n -> chunk n <> 0) [0; 1; 2; 3] in
     match set with
       [] | [0] -> Printf.sprintf "MOV %s, %d" (x rd) (chunk 0)
+    (* One instruction for a small negative number: the assembler makes it *)
+    | _ when Int64.compare imm 0L < 0 && Int64.compare imm (-65536L) >= 0 ->
+        Printf.sprintf "MOV %s, %Ld" (x rd) imm
     | first :: rest ->
         String.concat "\n"
           (Printf.sprintf "MOVZ %s, %d, LSL #%d" (x rd) (chunk first) (16 * first) ::
@@ -283,6 +294,8 @@ module Code = struct
     | LDR (rt, rn, offset) -> Printf.sprintf "LDR %s, [%s, %d]" (x rt) (x rn) offset
     | STR (rt, rn, offset) -> Printf.sprintf "STR %s, [%s, %d]" (x rt) (x rn) offset
     | STRZ (rn, offset) -> Printf.sprintf "STR XZR, [%s, %d]" (x rn) offset
+    | LDADD (rs, rt, rn) ->
+        Printf.sprintf "LDADDL %s, %s, [%s]" (x rs) (x rt) (x rn)
     | LDRB (rt, rn, offset) -> Printf.sprintf "LDRB %s, [%s, %d]" (w rt) (x rn) offset
     | STRB (rt, rn, offset) -> Printf.sprintf "STRB %s, [%s, %d]" (w rt) (x rn) offset
     | FMOVR (rd, rn) -> Printf.sprintf "FMOV %s, %s" (d rd) (d rn)
@@ -324,7 +337,9 @@ module Code = struct
     "#define C(name) _##name\n" ^
     "#else\n" ^
     "#define C(name) name\n" ^
-    "#endif"
+    "#endif\n" ^
+    "// for the counts of a program with threads: LDADDL\n" ^
+    ".arch_extension lse"
 
   let rec move_params n =
     let x i = Register.to_string (Register.mk i) in
@@ -386,6 +401,9 @@ module Code = struct
     "// move parameters into place\n" ^
     move_params arg_num ^
     "\n" ^
+    "// a parameter has no block: main() has one of type unit, and drops it\n" ^
+    String.concat "" (List.init arg_num (fun i ->
+      "MOV " ^ Register.to_string (Register.location (2 * i)) ^ ",XZR\n")) ^
     "// initialize free pointer\n" ^
     "MOV " ^ Register.to_string Register.free ^ "," ^ Register.to_string Register.heap ^
     "\n" ^
@@ -416,13 +434,48 @@ module Code = struct
     "LDR X16, [sp], 16\n" ^
     "RET"
 
+  (** The entry of a thread, which the driver calls as
+        int64_t asm_thread(void* lists, int64_t block, int64_t code, int64_t arg)
+      with the address of three words: the lists of blocks that the thread
+      has in the registers heap, free and closures. They are on the stack
+      while the code at the label thread calls the function that the block
+      and the code are, on the argument: see Compile_aarch64.thread_entry.
+      The function comes back to thread_end with its result in the
+      register of an int that is alone; the lists as they are then go back
+      to the three words. A program that forks nothing has no label thread,
+      and nothing calls this. *)
+  let thread ~(forks: bool) =
+    let x = Register.to_string in
+    let saved = List.init 15 (fun i -> 16 + i) in
+    "  .global asm_thread, _asm_thread\n" ^
+    "asm_thread:\n" ^
+    "_asm_thread:\n" ^
+    if not forks then "RET"
+    else
+      String.concat "" (List.map (fun n ->
+        Printf.sprintf "STR X%d, [sp, -16]!\n" n) saved) ^
+      "STR " ^ x Register.heap ^ ", [sp, -16]!\n" ^
+      "B thread\n" ^
+      "thread_end:\n" ^
+      "LDR " ^ x Register.temp ^ ", [sp], 16\n" ^
+      "STR " ^ x Register.heap ^ ", [" ^ x Register.temp ^ ", 0]\n" ^
+      "STR " ^ x Register.free ^ ", [" ^ x Register.temp ^ ", 8]\n" ^
+      "STR " ^ x Register.closures ^ ", [" ^ x Register.temp ^ ", 16]\n" ^
+      "MOV X0, " ^ x (Register.location 1) ^ "\n" ^
+      String.concat "" (List.rev_map (fun n ->
+        Printf.sprintf "LDR X%d, [sp], 16\n" n) saved) ^
+      "RET"
+
   let into_aarch64_routine name prog arg_num =
+    let forks = List.mem (LAB "thread") prog in
     header name ^
     "\n\n" ^
     setup arg_num ^ "\n\n" ^
     " // actual code" ^
-    prog ^
+    emit_all prog ^
     "\n" ^
-    cleanup
+    cleanup ^
+    "\n\n" ^
+    thread ~forks
 
 end

@@ -20,9 +20,24 @@ type runtime =
   ; files: (string, Buffer.t) Hashtbl.t  (* What each file holds, by name *)
   ; mutable streams: (int * stream) list  (* The open files, by address *)
   ; arguments: string array          (* Those of the program, its name first *)
+  (* The blocks of each thread but the first, by its number *)
+  ; arenas: (int, int64 array ref) Hashtbl.t
+  (* What stands for each thread that was not joined: the address of seven
+    words. Three for the lists of blocks of what joins it, its result, and
+    its lists as it left them. *)
+  ; mutable threads: int list
+  ; mutable steps: int               (* How many the threads may still take *)
   }
 
 let runtime_base = 1 lsl 40
+
+(* The blocks of the threads are between those of the first one and the
+  runtime: each thread has that many addresses *)
+let arena_base = 1 lsl 32
+let arena_span = 1 lsl 28
+
+(* Where the function of a thread comes back to: no instruction is there *)
+let thread_end = -4
 
 (** Machine state *)
 type state =
@@ -80,6 +95,7 @@ let fetch_at_debug (code: code) (counter: int) : instruction =
 
 (** Get counter value for a label *)
 let get_counter (code: code) (label: string) : int =
+  if label = "thread_end" then thread_end else
   let label = if label = "cleanup" then "lab0" else label in
   let rec aux code acc =
     match code with
@@ -126,6 +142,13 @@ let write_byte (rt: runtime) (addr: int) (value: int) : unit =
   allocated rt addr 1;
   Hashtbl.replace rt.contents addr (value land 255)
 
+(** The memory of the thread that has the address among its blocks, and
+    where the address is in it *)
+let arena (rt: runtime) (addr: int) : int64 array ref * int =
+  match Hashtbl.find_opt rt.arenas ((addr - arena_base) / arena_span) with
+    Some mem -> (mem, (addr - arena_base) mod arena_span)
+  | None -> failwith "access outside of the blocks of the threads"
+
 (** Load from the blocks or from an allocation of the runtime, where a word
     is eight bytes, the lowest first *)
 let read (st: state) (mem: int64 array) (addr: int) : int64 =
@@ -135,6 +158,9 @@ let read (st: state) (mem: int64 array) (addr: int) : int64 =
       Int64.logor (Int64.shift_left word 8)
         (Int64.of_int (read_byte st.runtime (addr + i)))
     ) 0L [7; 6; 5; 4; 3; 2; 1; 0]
+  end else if addr >= arena_base then begin
+    let (mem, at) = arena st.runtime addr in
+    load !mem at
   end else load mem addr
 
 (** Store to the blocks or to an allocation of the runtime *)
@@ -145,6 +171,9 @@ let write (st: state) (mem: int64 array ref) (addr: int) (value: int64) : unit =
       write_byte st.runtime (addr + i)
         (Int64.to_int (Int64.shift_right value (8 * i)))
     ) [0; 1; 2; 3; 4; 5; 6; 7]
+  end else if addr >= arena_base then begin
+    let (mem, at) = arena st.runtime addr in
+    store mem at value
   end else store mem addr value
 
 (** The bytes from an address of the runtime up to a 0 byte *)
@@ -186,6 +215,26 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
       0L
   | [code], [] when name = Runtime.abort ->
       failwith (Printf.sprintf "aborted with code %d" code)
+  (* The thread ran when it was forked: see step. What joins it goes on
+    with the lists that the thread left, and its own are lost: the driver
+    may give it any lists that no thread has. *)
+  | [thread], [] when name = Runtime.join ->
+      if not (List.mem thread rt.threads) then
+        failwith "join of what is no thread to wait for";
+      for i = 0 to 23 do
+        write_byte rt (thread + i) (read_byte rt (thread + 32 + i))
+      done;
+      Int64.of_int thread
+  | [thread], [] when name = Runtime.joined ->
+      if not (List.mem thread rt.threads) then
+        failwith "join of what is no thread to wait for";
+      rt.threads <- List.filter (( <> ) thread) rt.threads;
+      let result = List.fold_left (fun word i ->
+        Int64.logor (Int64.shift_left word 8)
+          (Int64.of_int (read_byte rt (thread + 24 + i)))
+      ) 0L [7; 6; 5; 4; 3; 2; 1; 0] in
+      rt.live <- List.remove_assoc thread rt.live;
+      result
   | [], [] when name = "seq_argc" ->
       Int64.of_int (Array.length rt.arguments)
   | [i], [] when name = "seq_argv_size" ->
@@ -294,7 +343,8 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
   | [], [x] when List.mem_assoc name math -> bits ((List.assoc name math) x)
   | [], [x; y] when name = "pow" -> bits (x ** y)
   | _ when List.mem name
-      ([Runtime.alloc; Runtime.free; Runtime.abort; "write"; "pow";
+      ([Runtime.alloc; Runtime.free; Runtime.abort; Runtime.fork;
+        Runtime.join; Runtime.joined; "write"; "pow";
         "fopen"; "fwrite"; "fread"; "ftell"; "fseek"; "fclose"; "memmove";
         "memcmp"; "seq_argc"; "seq_argv_size"; "seq_argv_copy"]
        @ List.map fst math) ->
@@ -311,7 +361,7 @@ let trace_x2_value = 3L
 let trace_x8_value = 3L
 
 (** Execute one instruction, return new state *)
-let step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
+let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
   let instr = fetch_at_debug st.code st.counter in
   (* Trace when the target value appears *)
   let trace_check () =
@@ -514,6 +564,13 @@ let step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       write st mem_ref (address st.registers rn + offset) 0L;
       { st with counter = st.counter + 4; memory = !mem_ref }
 
+  | LDADD (rs, rt, rn) ->
+      let addr = address st.registers rn in
+      let old = read st !mem_ref addr in
+      write st mem_ref addr (Int64.add old (get st.registers rs));
+      set st.registers rt old;
+      { st with counter = st.counter + 4; memory = !mem_ref }
+
   (* Bytes are only those of the runtime: a block is made of words *)
   | LDRB (rt, rn, offset) ->
       let addr = address st.registers rn + offset in
@@ -653,6 +710,47 @@ let step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       then { st with counter = get_counter st.code label }
       else { st with counter = st.counter + 4 }
 
+  (* A thread runs here and now, to its end: with registers and blocks of
+    its own, from the label thread, as the driver enters it. Its three
+    lists are one block and the memory after it, which was never used.
+    What stands for the thread is the address of seven words: see the
+    threads of the runtime. *)
+  | CALL (name, [X p], res, _) when name = Runtime.fork ->
+      let rt = st.runtime in
+      let p = address st.registers p in
+      let number = Hashtbl.length rt.arenas in
+      Hashtbl.replace rt.arenas number (ref (Array.make 1024 0L));
+      let blocks = arena_base + number * arena_span in
+      let thread = Int64.to_int (call_runtime rt Runtime.alloc [7L] []) in
+      let lists = thread + 32 in
+      write st mem_ref lists (Int64.of_int blocks);
+      write st mem_ref (lists + 8)
+        (Int64.of_int (blocks + Offset.field1 Offset.fields_per_block));
+      let registers = Array.make 31 0L in
+      registers.(0) <- Int64.of_int lists;
+      registers.(1) <- read st !mem_ref p;
+      registers.(2) <- read st !mem_ref (p + 8);
+      registers.(3) <- Int64.of_int p;
+      let rec run (thread: state) : int64 array =
+        if thread.counter = thread_end then thread.registers
+        else begin
+          if rt.steps <= 0 then failwith "Max steps exceeded in a thread";
+          rt.steps <- rt.steps - 1;
+          run (step thread mem_ref step_count)
+        end in
+      let registers =
+        run { st with counter = get_counter st.code "thread"; registers
+            ; floats = Array.make 32 0L
+            ; o_flag = false; s_flag = false; z_flag = false } in
+      List.iteri (fun i r -> write st mem_ref (lists + 8 * i) (get registers r))
+        [Register.heap; Register.free; Register.closures];
+      write st mem_ref (thread + 24) (get registers (Register.location 1));
+      rt.threads <- thread :: rt.threads;
+      (match res with
+        X r -> set st.registers r (Int64.of_int thread)
+      | D _ -> failwith "a thread in a float register");
+      { st with counter = st.counter + 4; memory = !mem_ref }
+
   | CALL (name, args, res, _) ->
       let ints = List.filter_map (function
           X r -> Some (get st.registers r) | D _ -> None) args in
@@ -688,7 +786,8 @@ let initial ?(arguments=["program"]) (code: code) : state =
       { next = runtime_base; live = []; contents = Hashtbl.create 16
       ; output = Buffer.create 16
       ; files = Hashtbl.create 4; streams = []
-      ; arguments = Array.of_list arguments }
+      ; arguments = Array.of_list arguments
+      ; arenas = Hashtbl.create 4; threads = []; steps = 0 }
   ; o_flag = false; s_flag = false; z_flag = false
   }
 
@@ -696,6 +795,7 @@ let initial ?(arguments=["program"]) (code: code) : state =
 let run ?(max_steps=10000) (st: state) : int64 array =
   let mem_ref = ref st.memory in
   let step_count = ref 0 in
+  st.runtime.steps <- max_steps;
   let rec loop st steps =
     if steps >= max_steps then 
       failwith (Printf.sprintf "Max steps (%d) exceeded at counter %d" max_steps st.counter);
@@ -709,6 +809,7 @@ let run ?(max_steps=10000) (st: state) : int64 array =
 (** Run with trace output for debugging *)
 let trace ?(max_steps=1000) (st: state) : unit =
   let mem_ref = ref st.memory in
+  st.runtime.steps <- max_steps;
   let print_regs regs =
     Printf.printf "[";
     Array.iteri (fun i v -> 
@@ -744,6 +845,9 @@ let run_and_get_result ?(max_steps=10000) ?arguments (code: code)
     : int * string * (string * string) list =
   let st = initial ?arguments code in
   let final_regs = run ~max_steps st in
+  if st.runtime.threads <> [] then
+    failwith (Printf.sprintf "%d threads were not joined"
+      (List.length st.runtime.threads));
   if st.runtime.live <> [] then
     failwith (Printf.sprintf "%d allocations were not released"
       (List.length st.runtime.live));
