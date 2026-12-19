@@ -129,11 +129,6 @@ type instruction =
   | STR of Register.t * Register.t * int
   (* 0 to an address *)
   | STRZ of Register.t * int
-  (* The word at an address gains a word, in one step that no other thread
-    comes between: the addend, the register that gets what the word was,
-    and the address. What the thread read and wrote before is ordered
-    before it for the other threads. *)
-  | LDADD of Register.t * Register.t * Register.t
   (* The byte at an address, as a word *)
   | LDRB of Register.t * Register.t * int
   (* The low byte of a word to an address *)
@@ -294,8 +289,6 @@ module Code = struct
     | LDR (rt, rn, offset) -> Printf.sprintf "LDR %s, [%s, %d]" (x rt) (x rn) offset
     | STR (rt, rn, offset) -> Printf.sprintf "STR %s, [%s, %d]" (x rt) (x rn) offset
     | STRZ (rn, offset) -> Printf.sprintf "STR XZR, [%s, %d]" (x rn) offset
-    | LDADD (rs, rt, rn) ->
-        Printf.sprintf "LDADDL %s, %s, [%s]" (x rs) (x rt) (x rn)
     | LDRB (rt, rn, offset) -> Printf.sprintf "LDRB %s, [%s, %d]" (w rt) (x rn) offset
     | STRB (rt, rn, offset) -> Printf.sprintf "STRB %s, [%s, %d]" (w rt) (x rn) offset
     | FMOVR (rd, rn) -> Printf.sprintf "FMOV %s, %s" (d rd) (d rn)
@@ -337,9 +330,7 @@ module Code = struct
     "#define C(name) _##name\n" ^
     "#else\n" ^
     "#define C(name) name\n" ^
-    "#endif\n" ^
-    "// for the counts of a program with threads: LDADDL\n" ^
-    ".arch_extension lse"
+    "#endif"
 
   let rec move_params n =
     let x i = Register.to_string (Register.mk i) in

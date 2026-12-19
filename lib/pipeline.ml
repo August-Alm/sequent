@@ -382,13 +382,14 @@ module EmitStage = struct
   type architecture = AARCH64
 
   (** Compile Axil to assembly code list. The declarations are those of
-      the Axil check. atomic: see Compile_aarch64.compile_checked. *)
-  let compile ?atomic (target: architecture) (decs: ATypes.dec Path.tbl)
+      the Axil check. threaded: see Compile_aarch64.compile_checked. *)
+  let compile ?threaded (target: architecture) (decs: ATypes.dec Path.tbl)
       (main: ATm.definition) (defs: ATm.definition Path.tbl)
       : (ACode.code * int) checked =
     match target with
       AARCH64 ->
-        stage "Emit" (fun () -> Compile_aarch64.compile ?atomic decs main defs)
+        stage "Emit" (fun () ->
+          Compile_aarch64.compile ?threaded decs main defs)
 
   (** Compile Axil to assembly string *)
   let compile_to_string

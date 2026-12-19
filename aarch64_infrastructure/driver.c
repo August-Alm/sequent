@@ -91,6 +91,7 @@ struct blocks {
 struct task {
   struct blocks lists;
   int64_t result;
+  struct blocks* own;
   pthread_t thread;
   int threaded;
   int64_t block;
@@ -151,10 +152,130 @@ static void give_blocks(struct blocks* lists) {
   pthread_mutex_unlock(&lock);
 }
 
+// No block is reached from two threads: the counts of the blocks are not
+// changed in one step. So a thread gets its function with blocks of its
+// own. A block as compiled code has it: the count, which is the number of
+// names beyond the first, then a word, then fields of two words each. The
+// first word of a field is a block or 0.
+
+// A block from the lists, taken as compiled code takes one. Where the
+// blocks that were given back run out, the next one that is still to
+// erase is taken, and what it holds loses a name.
+static int64_t* take_block(struct blocks* lists, int words) {
+  int64_t* block = lists->heap;
+  lists->heap = (void*)block[0];
+  if (lists->heap == NULL) {
+    lists->heap = lists->closures;
+    lists->closures = NULL;
+  }
+  if (lists->heap == NULL) {
+    int64_t* next = lists->free;
+    lists->heap = next;
+    lists->free = (void*)next[0];
+    if (lists->free == NULL) lists->free = next + words;
+    else {
+      next[0] = 0;
+      for (int k = words - 2; k >= 2; k -= 2) {
+        int64_t* held = (int64_t*)next[k];
+        if (held == NULL) continue;
+        if (held[0] != 0) held[0]--;
+        else { held[0] = (int64_t)lists->free; lists->free = held; }
+      }
+    }
+  }
+  block[0] = 0;
+  return block;
+}
+
+// The first word of a field that is still to look at; owned: the name
+// there goes with the function, it is not in a copy of a block
+struct field { int64_t* at; int owned; };
+
+// The copies of the blocks that have other names: a block that is
+// reached twice is copied once
+struct copies { int64_t** of; int64_t** copy; size_t room; size_t used; };
+
+static size_t place(const struct copies* copies, const int64_t* block) {
+  size_t i = ((uintptr_t)block >> 3) * 0x9E3779B97F4A7C15u;
+  for (i &= copies->room - 1; copies->of[i] != NULL && copies->of[i] != block;
+       i = (i + 1) & (copies->room - 1));
+  return i;
+}
+
+static void remember(struct copies* copies, int64_t* block, int64_t* copy) {
+  if (2 * copies->used >= copies->room) {
+    struct copies old = *copies;
+    copies->room = old.room == 0 ? 64 : 2 * old.room;
+    copies->of = calloc(copies->room, sizeof *copies->of);
+    copies->copy = calloc(copies->room, sizeof *copies->copy);
+    if (copies->of == NULL || copies->copy == NULL)
+      fail("out of memory: no copy for a thread");
+    for (size_t i = 0; i < old.room; i++)
+      if (old.of[i] != NULL) {
+        size_t to = place(copies, old.of[i]);
+        copies->of[to] = old.of[i];
+        copies->copy[to] = old.copy[i];
+      }
+    free(old.of);
+    free(old.copy);
+  }
+  size_t to = place(copies, block);
+  copies->of[to] = block;
+  copies->copy[to] = copy;
+  copies->used++;
+}
+
+// Makes what the field at the address holds the thread's own. A block
+// with one name goes as it is, and so on with what it holds. A block with
+// other names stays, with one name less, and the thread gets a copy from
+// its lists: of that block and of everything below it.
+static void make_own(int64_t* address, struct blocks* lists, int fields) {
+  int words = 2 + 2 * fields;
+  size_t room = 64, pending = 0;
+  struct field* fields_left = malloc(room * sizeof *fields_left);
+  struct copies copies = { NULL, NULL, 0, 0 };
+  if (fields_left == NULL) fail("out of memory: no copy for a thread");
+  if (*address != 0) fields_left[pending++] = (struct field){ address, 1 };
+  while (pending > 0) {
+    struct field field = fields_left[--pending];
+    int64_t* block = (int64_t*)*field.at;
+    if (pending + fields > room) {
+      room *= 2;
+      fields_left = realloc(fields_left, room * sizeof *fields_left);
+      if (fields_left == NULL) fail("out of memory: no copy for a thread");
+    }
+    if (field.owned && block[0] == 0) {
+      for (int k = 2; k < words; k += 2)
+        if (block[k] != 0)
+          fields_left[pending++] = (struct field){ block + k, 1 };
+      continue;
+    }
+    int64_t* copy = NULL;
+    if (block[0] != 0 && copies.room != 0) {
+      size_t i = place(&copies, block);
+      if (copies.of[i] == block) copy = copies.copy[i];
+    }
+    if (copy != NULL) copy[0]++;
+    else {
+      copy = take_block(lists, words);
+      memcpy(copy + 1, block + 1, (words - 1) * sizeof *copy);
+      if (block[0] != 0) remember(&copies, block, copy);
+      for (int k = 2; k < words; k += 2)
+        if (copy[k] != 0)
+          fields_left[pending++] = (struct field){ copy + k, 0 };
+    }
+    if (field.owned) block[0]--;
+    *field.at = (int64_t)copy;
+  }
+  free(fields_left);
+  free(copies.of);
+  free(copies.copy);
+}
+
 static void run(struct task* task) {
-  struct blocks* lists = take_blocks();
-  task->result = asm_thread(lists, task->block, task->code, task->argument);
-  give_blocks(lists);
+  task->result =
+    asm_thread(task->own, task->block, task->code, task->argument);
+  give_blocks(task->own);
 }
 
 static void* run_thread(void* task) {
@@ -168,10 +289,14 @@ static void* run_thread(void* task) {
 // What compiled code calls for Unsafe.fork: at the address are the two
 // words of a function of type int -o int. A thread runs it on the address,
 // if fewer threads run than there are processors. Else it runs here and
-// now, before this returns, with lists of its own all the same.
-int64_t seq_fork(int64_t address) {
+// now, before this returns, with lists of its own all the same. Before,
+// the function is made the thread's own: fields is the number of fields
+// of a block.
+int64_t seq_fork(int64_t address, int64_t fields) {
   struct task* task = malloc(sizeof *task);
   if (task == NULL) fail("out of memory: no thread");
+  task->own = take_blocks();
+  make_own((int64_t*)address, task->own, (int)fields);
   task->block = ((int64_t*)address)[0];
   task->code = ((int64_t*)address)[1];
   task->argument = address;

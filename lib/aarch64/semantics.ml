@@ -564,13 +564,6 @@ let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       write st mem_ref (address st.registers rn + offset) 0L;
       { st with counter = st.counter + 4; memory = !mem_ref }
 
-  | LDADD (rs, rt, rn) ->
-      let addr = address st.registers rn in
-      let old = read st !mem_ref addr in
-      write st mem_ref addr (Int64.add old (get st.registers rs));
-      set st.registers rt old;
-      { st with counter = st.counter + 4; memory = !mem_ref }
-
   (* Bytes are only those of the runtime: a block is made of words *)
   | LDRB (rt, rn, offset) ->
       let addr = address st.registers rn + offset in
@@ -715,7 +708,7 @@ let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
     lists are one block and the memory after it, which was never used.
     What stands for the thread is the address of seven words: see the
     threads of the runtime. *)
-  | CALL (name, [X p], res, _) when name = Runtime.fork ->
+  | CALL (name, X p :: _, res, _) when name = Runtime.fork ->
       let rt = st.runtime in
       let p = address st.registers p in
       let number = Hashtbl.length rt.arenas in

@@ -1863,9 +1863,10 @@ let main: int =
 
   (* Test 78: Tasks. A value comes back from one through spawn and get,
     a linear one too; a linear value is moved to one; a list is read by
-    two tasks and by what started them; a task starts tasks. *)
+    two tasks and by what started them; a task starts tasks. The type of
+    a task is task in the library. *)
   run_test ~libs
-    ~name: "Par: fork, join, spawn, get"
+    ~name: "Task: fork, join, spawn, get"
     ~expected: 14603080
     ~output: "moved to a task\nmade in a task\n"
     {|
@@ -1877,9 +1878,9 @@ let fib(n: int): int = if(n < 2) then n else fib(n - 1) + fib(n - 2)
 let pfib(n: int): int =
   if(n < 5) then fib(n)
   else
-    let a = Par.spawn(fun(u: unit) =o pfib(n - 1)) in
+    let a = Task.spawn(fun(u: unit) =o pfib(n - 1)) in
     let b = pfib(n - 2) in
-    Par.get(a) + b
+    Task.get(a) + b
 
 let upto(n: int)(tail: list(int)): list(int) =
   if(n == 0) then tail else upto(n - 1)(List.cons(n)(tail))
@@ -1890,18 +1891,20 @@ let sum(xs: list(int))(acc: int): int =
   ; List.cons(x)(rest) => sum(rest)(acc + x)
   }
 
+let wait(t: task): unit = Task.join(t)
+
 let main: int =
   let xs = upto(20)(List.nil) in
-  let a = Par.spawn(fun(u: unit) =o List.length(xs)) in
-  let b = Par.spawn(fun(u: unit) =o List.map(fun(x: int) => x * x)(xs)) in
-  let s = Par.spawn(fun(u: unit) =o
+  let a = Task.spawn(fun(u: unit) =o List.length(xs)) in
+  let b = Task.spawn(fun(u: unit) =o List.map(fun(x: int) => x * x)(xs)) in
+  let s = Task.spawn(fun(u: unit) =o
     Stringbuilder.to_str(
       Stringbuilder.write_free(Stringbuilder.make())("made in a task\n"))) in
   let said = "moved to a task\n" in
-  let t = Par.fork(fun(u: unit) =o Io.print(said)) in
-  let _ = Par.join(t) in
-  let _ = Io.print(Par.get(s)) in
-  pfib(12) * 100000 + Par.get(a) * 10000 + sum(Par.get(b))(0) + sum(xs)(0)
+  let t = Task.fork(fun(u: unit) =o Io.print(said)) in
+  let _ = wait(t) in
+  let _ = Io.print(Task.get(s)) in
+  pfib(12) * 100000 + Task.get(a) * 10000 + sum(Task.get(b))(0) + sum(xs)(0)
     |};
 
   (* Test 79: A task has to be waited for *)
@@ -1912,7 +1915,7 @@ let main: int =
 open Stdlib
 
 let main: int =
-  let t = Par.fork(fun(u: unit) =o ()) in
+  let t = Task.fork(fun(u: unit) =o ()) in
   1
     |};
 
@@ -1924,8 +1927,8 @@ let main: int =
 open Stdlib
 
 let main: int =
-  let x = Par.spawn(fun(u: unit) =o 20) in
-  Par.get(x) + Par.get(x)
+  let x = Task.spawn(fun(u: unit) =o 20) in
+  Task.get(x) + Task.get(x)
     |};
 
   (* Test 81: What is moved to a task is gone *)
@@ -1937,11 +1940,28 @@ open Stdlib
 
 let main: int =
   let s = "moved" in
-  let t = Par.fork(fun(u: unit) =o Str.free(s)) in
+  let t = Task.fork(fun(u: unit) =o Str.free(s)) in
   let n = Str.length(&s) in
   let _ = Str.free(s) in
-  let _ = Par.join(t) in
+  let _ = Task.join(t) in
   n
+    |};
+
+  (* Test 82: The value of a task is not taken apart: else the task could
+    be put away, and the value read before the task is done *)
+  run_reject_test ~libs
+    ~name: "Reject: value of a task without its task"
+    ~code: "E0308" ~line: 7
+    {|
+open Stdlib
+
+let main: int =
+  let x = Task.spawn(fun(u: unit) =o 20) in
+  let keep = alloc{task}() in
+  let r = update keep with { (d) => update x with { (t) => fill(d)(t) } } in
+  let out = alloc{int}() in
+  let s = update out with { (i) => update r with { (y) => fill(i)(finalize(y)) } } in
+  finalize(update s with { (z) => Task.join(finalize(z)) })
     |};
 
   print_summary ()

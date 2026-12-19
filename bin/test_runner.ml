@@ -196,11 +196,11 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
       Pipe.AxilStage.type_check ~origins axil_decs axil_main axil_defs in
     print_endline "10. Axil type-check: OK";
 
-    (* Stage 11: Compile to Aarch64. With SEQ_ATOMIC set, every program
-      has the counts of one with threads. *)
-    let atomic = Sys.getenv_opt "SEQ_ATOMIC" <> None in
+    (* Stage 11: Compile to Aarch64. With SEQ_THREADED set, every program
+      has its blocks as one with threads. *)
+    let threaded = Sys.getenv_opt "SEQ_THREADED" <> None in
     let* (asm_code, _arg_count) =
-      Pipe.EmitStage.compile ~atomic Pipe.EmitStage.AARCH64 axil_decs
+      Pipe.EmitStage.compile ~threaded Pipe.EmitStage.AARCH64 axil_decs
         axil_main axil_defs in
     print_endline "11. Compile to Aarch64: OK";
     let* () = match undefined_labels asm_code with
@@ -813,7 +813,8 @@ let run_reuse_test ~name =
         let first = List.mapi (fun i (x, _) ->
           { C.var = x; field = ACode.Offset.fields_per_block - 1 - i
           ; loaded = false }) branch.args in
-        (match C.stores_next decs C.Data ~tested first branch.body with
+        (match C.stores_next ~threads:false decs C.Data ~tested first
+                 branch.body with
           None -> "no store"
         | Some [] -> "a store, nothing stays"
         | Some kept ->
@@ -1907,7 +1908,7 @@ let main: int = sum(incr(upto(3)(nil))(1))(0) + size(make(2))
             Some (C.Closure, _) -> "closure"
           | Some (C.Data, _) -> "data"
           | None -> "none" in
-        let taker = C.taken_by decs C.Closure ~unique:true in
+        let taker = C.taken_by ~threads:false decs C.Closure ~unique:true in
         let rec frames (cmd: K.checked_command) : string list =
           (match cmd with
             K.CNew { dec; captured_ctx; branches; _ }

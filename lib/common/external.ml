@@ -81,7 +81,9 @@ type unop =
   | OfBits                       (* Unsafe.float_of_bits(n): the float with the bits of n *)
   | Bits                         (* Unsafe.bits_of_float(x): the bits of the float *)
   (* Unsafe.fork(p): a thread runs the function of type int -o int that
-    Unsafe.put put at address p, on p. Gives what stands for the thread. *)
+    Unsafe.put put at address p, on p. Gives what stands for the thread.
+    Of what the function holds, the thread gets a copy where there are
+    other names of it. *)
   | Fork
   (* Unsafe.join(t): waits for the thread, once; the result of its function *)
   | Join
