@@ -193,13 +193,12 @@ end
 let solved(result: option(Board.t)): int =
   match result with
   { Option.some(board) =>
-      let _ = Board.free(board) in
-      1
+      let _ = Board.free(board) in 1
   ; Option.none => 0
   }
 
 --- The result, which the program prints at its end, is the number of
---- puzzles of examples/inputs.txt that have a solution
+--- puzzles of inputs.txt that have a solution
 let main(): int =
   match Io.lines("inputs.txt") with
   { Option.some(puzzles) =>
