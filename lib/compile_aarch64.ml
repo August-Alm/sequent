@@ -53,7 +53,7 @@ type progress =
   ; until: string option
   (* A copy that was made without a count: the next match only reads it *)
   ; lent: var option
-  (* The program starts threads: see unread_store *)
+  (* Values of the program go to other threads: see unread_store *)
   ; threads: bool
   }
 
@@ -80,7 +80,7 @@ let threads : bool state = fun s -> (s.threads, s)
 (** Whether a store of what the declaration makes leaves the count and the
     words without a value unwritten: nothing reads them if the block is
     never shared or dropped. Not for a value in a program with threads.
-    There a thread gets its function with blocks that no other thread
+    There a value goes to another thread with blocks that no other thread
     reaches (the driver copies those that have other names: make_own),
     so the counts stay plain words. The driver finds its way by the
     counts and by the first word of each field, a block or 0, in every
@@ -378,17 +378,22 @@ let rec erase_fields (accu: Register.t) (this: Register.t) (n: int) : code state
       rest)
 
 (** For the list that has run out, and no closure gave a block back: a
-    block that is to be erased, or memory never used. Every path ends with
-    a jump to back_lab. *)
+    block that is to be erased, or memory never used. In a program with
+    threads the driver is asked first, before that memory is taken: see
+    Code.MORE. Every path ends with a jump to back_lab. *)
 let from_free (accu: Register.t) (back_lab: string) : code state =
   let* erase_code = erase_fields accu Register.heap Offset.fields_per_block in
   let* erase_lab = fresh_label in
+  let* threads = threads in
   return (
     MOVR (Register.heap, Register.free) ::
     LDR (Register.free, Register.free, Offset.next_element) ::
     CMPI (Register.free, 0) ::
     BNE (label erase_lab) ::
-    ADDI (Register.free, Register.heap, Offset.field1 Offset.fields_per_block) ::
+    (if threads then MORE
+     else
+       ADDI (Register.free, Register.heap,
+         Offset.field1 Offset.fields_per_block)) ::
     B back_lab ::
     LAB (label erase_lab) ::
     STRZ (Register.heap, Offset.next_element) ::
@@ -1846,23 +1851,18 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
         | Release -> [CALL (Runtime.free, [X x_reg], X v_reg, registers_in_use ctx)]
         (* Does not come back *)
         | Abort -> [CALL (Runtime.abort, [X x_reg], X v_reg, [])]
-        (* The driver gets the number of fields of a block with it *)
-        | Fork ->
-            MOVI (v_reg, Int64.of_int Offset.fields_per_block) ::
-            CALL (Runtime.fork, [X x_reg; X v_reg], X v_reg,
-              registers_in_use ctx) :: []
-        (* What stands for a thread is the address of three words. The
-          lists of blocks of this thread are there for the first call,
-          which waits, and after it the lists to go on with: the driver
-          may give others, so that the blocks which threads give back
-          come round. The second call gives the result. *)
-        | Join ->
-            let live = registers_in_use ctx in
+        (* The driver takes the blocks of the copy from the lists of this
+          thread: they are in the three words after the value meanwhile.
+          It gets the number of fields of a block with it. *)
+        | Own ->
             let lists = [Register.heap; Register.free; Register.closures] in
-            List.mapi (fun k list -> STR (list, x_reg, Offset.address k)) lists @
-            CALL (Runtime.join, [X x_reg], X v_reg, live) ::
-            List.mapi (fun k list -> LDR (list, v_reg, Offset.address k)) lists @
-            CALL (Runtime.joined, [X v_reg], X v_reg, live) :: []
+            List.mapi (fun k list ->
+              STR (list, x_reg, Offset.address (2 + k))) lists @
+            MOVI (v_reg, Int64.of_int Offset.fields_per_block) ::
+            CALL (Runtime.own, [X x_reg; X v_reg], X v_reg,
+              registers_in_use ctx) ::
+            List.mapi (fun k list ->
+              LDR (list, x_reg, Offset.address (2 + k))) lists
         | ToFloat -> [SCVTF (symbol_float new_ctx v, x_reg)]
         | ToInt -> [FCVTZS (v_reg, symbol_float ctx x)]
         | OfBits -> [FMOVDX (symbol_float new_ctx v, x_reg)]
@@ -1937,8 +1937,8 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       let is_ext = match ty with Ext _ -> true | _ -> false in
       let* threads = threads in
       if is_ext then
-        (* For external types, v uses only loc2. A function that a thread
-          gets may hold d: see unread_store. *)
+        (* For external types, v uses only loc2. A value that goes to
+          another thread may hold d: see unread_store. *)
         return (
           acquire @
           (if threads then
@@ -2361,11 +2361,12 @@ let assemble (start_label: int) (sections: code list) : code =
   on, whose moves are as written *)
 let given_up = ref 0
 
-(** Where a thread begins: Code.thread comes here with the address of its
-    three lists of blocks in X0, and with a function of type int -o int:
-    its block in X1, its code in X2, its argument in X3. The function is
-    called as an Invoke calls it. Its continuation has no block, and the
-    code at thread_end: the result comes there as an Axiom passes it. *)
+(** Where a job of Par begins: Code.thread comes here with the address of
+    its three lists of blocks in X0, and with a function of type
+    int -o int: its block in X1, its code in X2, its argument in X3. The
+    function is called as an Invoke calls it. Its continuation has no
+    block, and the code at thread_end: the result comes there as an Axiom
+    passes it. *)
 let thread_entry : code =
   let x = Ident.fresh () in
   let k = Ident.fresh () in
@@ -2381,24 +2382,34 @@ let thread_entry : code =
   LDR (Register.heap, lists, Offset.address 0) ::
   BR Register.temp :: []
 
-(** Whether the command starts a thread anywhere *)
-let rec starts_thread (cmd: checked_command) : bool =
+(** Whether the command makes a value its own anywhere: such a value goes
+    to another thread *)
+let rec makes_own (cmd: checked_command) : bool =
   (match cmd with
-    CUnop { op = Common.External.Fork; _ } -> true
+    CUnop { op = Common.External.Own; _ } -> true
   | _ -> false)
-  || List.exists starts_thread (inner cmd)
+  || List.exists makes_own (inner cmd)
+
+(** Whether the command runs jobs anywhere: the driver enters them *)
+let rec runs_jobs (cmd: checked_command) : bool =
+  (match cmd with
+    CExtern { f; _ } -> f.symbol = Runtime.par_run
+  | _ -> false)
+  || List.exists runs_jobs (inner cmd)
 
 (** Main compilation entry point for checked definitions.
     threaded: the blocks are written as in a program with threads, also
-    if it starts none: for tests. *)
+    if it has none: for tests. *)
 let compile_checked ?(threaded=false) (decs: dec Path.tbl)
     (defs: checked_definition Path.tbl) : code * int =
   let lmap = make_label_map defs in
   let switch_defs = make_switch_defs_map defs in
   let num_defs = List.length (Path.to_list defs) in
-  let threads =
+  let anywhere (found: checked_command -> bool) : bool =
     List.exists (fun (_, (def: checked_definition)) ->
-      starts_thread def.body) (Path.to_list defs) in
+      found def.body) (Path.to_list defs) in
+  let threads = anywhere makes_own in
+  let entered_from_driver = anywhere runs_jobs in
   let sections =
     run_state (translate lmap switch_defs defs) num_defs decs
       (root_matches defs) (direct_methods defs) (threaded || threads) in
@@ -2422,7 +2433,7 @@ let compile_checked ?(threaded=false) (decs: dec Path.tbl)
     | (_, def) :: _ -> List.length def.params
   in
   let code = assemble 0 sections in
-  ((if threads then code @ thread_entry else code), main_args)
+  ((if entered_from_driver then code @ thread_entry else code), main_args)
 
 (** Main entry point: takes unchecked definitions, checks them, and compiles.
     This is the interface used by the pipeline. The declarations are those

@@ -142,6 +142,13 @@ expr:
     { at $loc (AST_LetBang (at $loc(x) x, None, t, u)) }
   | LETBANG x = IDENT COLON ty = typ EQUAL t = expr KW_IN u = expr
     { at $loc (AST_LetBang (at $loc(x) x, Some ty, t, u)) }
+  (* let! c(x)(y) = t in u and let! (x, y) = t in u: what t gives is
+    taken apart as by a let *)
+  | LETBANG c = name LPAREN x = IDENT RPAREN xs = term_binders EQUAL t = expr KW_IN u = expr
+    { at $loc (AST_LetBangMatch (t,
+        (span ($startpos(c), $endpos(xs)), c, [], x :: xs, u))) }
+  | LETBANG LPAREN vars = separated_list(COMMA, IDENT) RPAREN EQUAL t = expr KW_IN u = expr
+    { at $loc (AST_LetBangPair (span ($startpos($2), $endpos($4)), vars, t, u)) }
   | RETURNBANG t = expr
     { at $loc (AST_ReturnBang t) }
   | t1 = expr op = binop t2 = expr

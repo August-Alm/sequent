@@ -8090,13 +8090,12 @@ let main: int =
   run_frame_test
     ~name: "The store that takes the block of a frame";
 
-  (* Test 287: A thread runs the function that is at two words, and join
-    gives its result. A thread reads a list that the first one reads too,
-    makes a list that the first one sums, through a destination, and
-    starts a thread itself. *)
+  (* Test 287: For Unsafe.own the lists of blocks go to the three words
+    after the value and come back from there: the program goes on with
+    them. In the abstract machine the value stays as it is. *)
   run_test
-    ~name: "Unsafe: fork and join"
-    ~expected: 1553276
+    ~name: "Unsafe: own"
+    ~expected: 105555
     {|
 data list: type where
   { nil: list
@@ -8112,69 +8111,252 @@ let sum(xs: list)(acc: int): int =
   ; cons(x)(rest) => sum(rest)(acc + x)
   }
 
---- A thread for the sum of the list and k: join gives it. The function
---- gives the two words back that it was in.
-let summing(xs: list)(k: int): int =
-  let p = Unsafe.words(2) in
-  let _ = Unsafe.put(p)(fun(q: int) =o
-    let _ = Unsafe.release(q) in
-    sum(xs)(k)) in
-  Unsafe.fork(p)
-
---- A list that a thread makes, through a destination
-let listing(n: int): lack(list)(int) =
-  update alloc{list}() with
-  { (d) =>
-      let p = Unsafe.words(2) in
-      let _ = Unsafe.put(p)(fun(q: int) =o
-        let _ = Unsafe.release(q) in
-        let _ = fill(d)(upto(n)(nil)) in
-        0) in
-      Unsafe.fork(p)
-  }
-
---- A thread that starts another one, and waits for it
-let nested(n: int): int =
-  let p = Unsafe.words(2) in
-  let _ = Unsafe.put(p)(fun(q: int) =o
-    let _ = Unsafe.release(q) in
-    let xs = upto(n)(nil) in
-    let t = summing(xs)(1) in
-    Unsafe.join(t) * 2 + sum(xs)(0)) in
-  Unsafe.fork(p)
-
 let main: int =
   let xs = upto(10)(nil) in
-  let a = summing(xs)(100) in
-  let b = listing(6) in
-  let c = nested(4) in
-  let own = sum(xs)(0) in
-  let ys = finalize(update b with { (t) => let _ = Unsafe.join(t) in () }) in
-  Unsafe.join(a) * 10000 + Unsafe.join(c) * 100 + sum(ys)(0) + own
+  let p = Unsafe.words(5) in
+  let _ = Unsafe.put(p)(xs) in
+  let _ = Unsafe.own(p) in
+  let ys = Unsafe.take{list}(p) in
+  let _ = Unsafe.release(p) in
+  let zs = upto(4)(nil) in
+  sum(zs)(0) * 10000 + sum(ys)(0) * 100 + sum(xs)(0)
     |};
 
-  (* Test 288: The abstract machine counts the threads *)
-  run_fail_test
-    ~name: "Unsafe: thread that is not joined"
-    ~expected: "1 threads were not joined"
+  (* Test 288: A let! takes apart what it binds: a pair, and a value of a
+    type with one constructor. An odd number ends the block before. *)
+  run_test
+    ~name: "Do block: let! with a pattern"
+    ~expected: 4610207
     {|
-let main: int =
-  let p = Unsafe.words(2) in
-  let _ = Unsafe.put(p)(fun(q: int) =o let _ = Unsafe.release(q) in 7) in
-  let t = Unsafe.fork(p) in
-  5
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data triple: type where
+  { mk3: int -> int -> int -> triple
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+--- Half of an even number, and two more
+let halves(n: int): option(tuple(int)(int)) =
+  if(n % 2 == 0) then some(mk_tuple(n / 2)(n / 2 + 2)) else none
+
+let spread(n: int): option(triple) = some(mk3(n)(n * 2)(n * 3))
+
+let run(n: int): option(int) =
+  do Option {
+    let! (x, y) = halves(n) in
+    let! mk3(a)(b)(c) = spread(x + y) in
+    let! mk_tuple(u)(v) = halves(c) in
+    return! (((x * 10 + y) * 100 + a) * 100 + b) * 10 + (v - u)
+  }
+
+let or_five(r: option(int)): int =
+  match r with
+  { none => 5
+  ; some(v) => v
+  }
+
+let main: int = or_five(run(8)) + or_five(run(7))
     |};
 
-  (* Test 289: A thread is waited for once: what stood for it is gone then *)
-  run_fail_test
-    ~name: "Unsafe: thread that is joined twice"
-    ~expected: "access outside of a live allocation"
+  (* Test 289: The pattern of a pair has two names, as in a let *)
+  run_reject_test
+    ~name: "Reject: let! with a pattern of three names"
+    ~code: "E0610" ~line: 23
     {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
 let main: int =
-  let p = Unsafe.words(2) in
-  let _ = Unsafe.put(p)(fun(q: int) =o let _ = Unsafe.release(q) in 7) in
-  let t = Unsafe.fork(p) in
-  Unsafe.join(t) + Unsafe.join(t)
+  let r = do Option {
+    let! (x, y, z) = some(mk_tuple(1)(2)) in
+    return! x + y
+  } in
+  match r with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 290: A let! with a pattern is a let! *)
+  run_reject_test
+    ~name: "Reject: let! with a pattern outside of a do block"
+    ~code: "E0608" ~line: 12
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+let main: int =
+  match (let! (x, y) = some(mk_tuple(1)(2)) in some(x + y)) with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 291: let! x = f(&y) in u is let! (x, y) = f(y) in u, as for a
+    let: with a type for x, and with &y as any of the arguments. The
+    result is the first of the pair. *)
+  run_test
+    ~name: "Do block: & in a let!"
+    ~expected: 2501
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+--- Twice a small number, and the number after it
+let step(n: int): option(tuple(int)(int)) =
+  if(n < 5) then some(mk_tuple(n * 2)(n + 1)) else none
+
+let scaled(k: int)(n: int): option(tuple(int)(int)) =
+  some(mk_tuple(k * n)(n + 10))
+
+let run(start: int): option(int) =
+  do Option {
+    let counter = start in
+    let! a = step(&counter) in
+    let! b: int = step(&counter) in
+    let! c = scaled(9)(&counter) in
+    return! a * 1000 + b * 100 + c * 3 + counter
+  }
+
+let or_seven(r: option(int)): int =
+  match r with
+  { none => 7
+  ; some(v) => v
+  }
+
+let main: int = or_seven(run(1)) + or_seven(run(4))
+    |};
+
+  (* Test 292: The result and what comes back are two names in a let! too *)
+  run_reject_test
+    ~name: "Reject: let! of a variable that the call takes with &"
+    ~code: "E0605" ~line: 25
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+let step(n: int): option(tuple(int)(int)) = some(mk_tuple(n * 2)(n + 1))
+
+let run(n: int): option(int) =
+  do Option {
+    let! n = step(&n) in
+    return! n
+  }
+
+let main: int =
+  match run(1) with
+  { none => 0
+  ; some(v) => v
+  }
+    |};
+
+  (* Test 293: The type that is written is that of the result alone *)
+  run_reject_test
+    ~name: "Reject: let! with & and another type than the result has"
+    ~code: "E0308" ~line: 25
+    {|
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+data tuple: type -> type -> type where
+  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+module Option = struct
+  let return{a}(x: a): option(a) = some(x)
+
+  let bind{a}{b}(x: option(a))(f: a -> option(b)): option(b) =
+    match x with
+    { none => none
+    ; some(v) => f(v)
+    }
+end
+
+let step(n: int): option(tuple(int)(int)) = some(mk_tuple(n * 2)(n + 1))
+
+let run(n: int): option(int) =
+  do Option {
+    let! m: tuple(int)(int) = step(&n) in
+    return! n
+  }
+
+let main: int =
+  match run(1) with
+  { none => 0
+  ; some(v) => v
+  }
     |};
 
   print_summary ()

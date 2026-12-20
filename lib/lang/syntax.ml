@@ -57,7 +57,8 @@ and ast_node =
   | AST_If of ast * ast * ast
   (* x *)
   | AST_Var of string
-  (* &x, in let y = f(&x) in u: the call gives x back next to its result *)
+  (* &x, in let y = f(&x) in u or the let! of it: the call gives x back
+    next to its result *)
   | AST_Lent of string
   (* t(u) *)
   | AST_App of ast * ast
@@ -77,6 +78,12 @@ and ast_node =
   | AST_LetBang of binder * (ast_typ option) * ast * ast
   (* return! t, for M.return(t) *)
   | AST_ReturnBang of ast
+  (* let! c(x)(y) = t in u, for
+    M.bind(t)(fun v => match v with { c(x)(y) => u }) *)
+  | AST_LetBangMatch of ast * ast_clause
+  (* let! (x, y) = t in u: the same for the two parts of a pair, with the
+    place of (x, y) *)
+  | AST_LetBangPair of span * (string list) * ast * ast
   (* match t with clauses *)
   | AST_Match of ast * (ast_clause list)
   (* let (x, y) = t in u: the two parts of a pair *)
@@ -358,6 +365,13 @@ let rec ast_to_string (lvl: int) (trm: ast) =
     ident lvl ^ ast_to_string lvl u
   | AST_ReturnBang t ->
     "return! " ^ ast_to_string lvl t
+  | AST_LetBangMatch (t, (_, xtor, _, tm_binders, u)) ->
+    "let! " ^ xtor ^
+    String.concat "" (List.map (fun x -> "(" ^ x ^ ")") tm_binders) ^
+    " = " ^ ast_to_string lvl t ^ " in" ^ ident lvl ^ ast_to_string lvl u
+  | AST_LetBangPair (_, vars, t, u) ->
+    "let! (" ^ String.concat ", " vars ^ ") = " ^ ast_to_string lvl t ^
+    " in" ^ ident lvl ^ ast_to_string lvl u
   | AST_Match (t, clauses) ->
     let clauses_str =
       clauses

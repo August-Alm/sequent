@@ -1861,26 +1861,32 @@ let main: int =
   1
     |};
 
-  (* Test 78: Tasks. A value comes back from one through spawn and get,
-    a linear one too; a linear value is moved to one; a list is read by
-    two tasks and by what started them; a task starts tasks. The type of
-    a task is task in the library. *)
+  (* Test 78: Computations of Par. One starts others and waits for their
+    values; a value is put after it is waited for, and before, where
+    another computation takes it: a linear one; a list goes to another
+    computation and is read here too; a computation runs one of its own.
+    The abstract machine runs the computations one after the other, the
+    oldest first. A let! takes a cell apart, as a pair and by the
+    constructor. *)
   run_test ~libs
-    ~name: "Task: fork, join, spawn, get"
-    ~expected: 14603080
-    ~output: "moved to a task\nmade in a task\n"
+    ~name: "Par: run, fork, cells, spawn"
+    ~expected: 211116
+    ~output: "put before\n"
     {|
 open Stdlib
 
 let fib(n: int): int = if(n < 2) then n else fib(n - 1) + fib(n - 2)
 
---- The two calls at the same time, down to a size
-let pfib(n: int): int =
-  if(n < 5) then fib(n)
+--- The two calls as two computations, down to a size
+let pfib(n: int): Par.t(int) =
+  if(n < 3) then Par.return(fib(n))
   else
-    let a = Task.spawn(fun(u: unit) =o pfib(n - 1)) in
-    let b = pfib(n - 2) in
-    Task.get(a) + b
+    do Par {
+      let! a = Par.spawn(pfib(n - 1)) in
+      let! b = pfib(n - 2) in
+      let! x = Par.get(a) in
+      return! x + b
+    }
 
 let upto(n: int)(tail: list(int)): list(int) =
   if(n == 0) then tail else upto(n - 1)(List.cons(n)(tail))
@@ -1891,77 +1897,134 @@ let sum(xs: list(int))(acc: int): int =
   ; List.cons(x)(rest) => sum(rest)(acc + x)
   }
 
-let wait(t: task): unit = Task.join(t)
+--- The list is put by another computation, once this one waits for it
+let late(xs: list(int)): Par.t(int) =
+  do Par {
+    let! (p, f) = Par.cell() in
+    let! u = Par.fork(Par.put(p)(xs)) in
+    let! ys = Par.get(f) in
+    return! sum(ys)(0) + sum(xs)(0)
+  }
+
+--- Takes the string, writes it and puts its length
+let reader(f: Par.future(string))(q: Par.promise(int)): Par.t(unit) =
+  do Par {
+    let! s = Par.get(f) in
+    let n = Str.length(&s) in
+    let _ = Io.print(s) in
+    Par.put(q)(n)
+  }
+
+--- The string is there before another computation takes it
+let early(s: string): Par.t(int) =
+  do Par {
+    let! (p, f) = Par.cell() in
+    let! Tuple.mk_tuple(q)(g) = Par.cell() in
+    let! u = Par.put(p)(s) in
+    let! v = Par.fork(reader(f)(q)) in
+    Par.get(g)
+  }
 
 let main: int =
-  let xs = upto(20)(List.nil) in
-  let a = Task.spawn(fun(u: unit) =o List.length(xs)) in
-  let b = Task.spawn(fun(u: unit) =o List.map(fun(x: int) => x * x)(xs)) in
-  let s = Task.spawn(fun(u: unit) =o
-    Stringbuilder.to_str(
-      Stringbuilder.write_free(Stringbuilder.make())("made in a task\n"))) in
-  let said = "moved to a task\n" in
-  let t = Task.fork(fun(u: unit) =o Io.print(said)) in
-  let _ = wait(t) in
-  let _ = Io.print(Task.get(s)) in
-  pfib(12) * 100000 + Task.get(a) * 10000 + sum(Task.get(b))(0) + sum(xs)(0)
+  let xs = upto(10)(List.nil) in
+  Par.run(pfib(8)) * 10000 + Par.run(late(xs)) * 10
+  + Par.run(early("put before\n"))
+  + Par.run(Par.return(Par.run(pfib(5))))
     |};
 
-  (* Test 79: A task has to be waited for *)
-  run_reject_test ~libs
-    ~name: "Reject: task that is never joined"
-    ~code: "E0402" ~line: 5
+  (* Test 79: When no computation can go on and the value of the run is
+    not there, the run fails *)
+  run_fail_test ~libs
+    ~name: "Par: value that is never put"
+    ~expected: "a computation waits for a value that is never put"
     {|
 open Stdlib
 
-let main: int =
-  let t = Task.fork(fun(u: unit) =o ()) in
-  1
+let stuck(n: int): Par.t(int) =
+  do Par {
+    let! c = Par.cell() in
+    let (p, f) = c in
+    let! x = Par.get(f) in
+    let! u = Par.put(p)(x + n) in
+    return! x
+  }
+
+let main: int = Par.run(stuck(1))
     |};
 
-  (* Test 80: The value of a task is taken once *)
+  (* Test 80: The value of a cell is taken once. The report is where the
+    cell is bound. *)
   run_reject_test ~libs
-    ~name: "Reject: value of a task taken twice"
-    ~code: "E0401" ~line: 5
+    ~name: "Reject: value of a cell taken twice"
+    ~code: "E0401" ~line: 6
     {|
 open Stdlib
 
-let main: int =
-  let x = Task.spawn(fun(u: unit) =o 20) in
-  Task.get(x) + Task.get(x)
+let twice(n: int): Par.t(int) =
+  do Par {
+    let! a = Par.spawn(Par.return(n)) in
+    let! x = Par.get(a) in
+    let! y = Par.get(a) in
+    return! x + y
+  }
+
+let main: int = Par.run(twice(20))
     |};
 
-  (* Test 81: What is moved to a task is gone *)
+  (* Test 81: A cell gets its value. The report is at the pattern of the
+    let!. *)
   run_reject_test ~libs
-    ~name: "Reject: linear value used after it moved to a task"
-    ~code: "E0401" ~line: 5
+    ~name: "Reject: cell whose value is never put"
+    ~code: "E0402" ~line: 6
     {|
 open Stdlib
 
-let main: int =
-  let s = "moved" in
-  let t = Task.fork(fun(u: unit) =o Str.free(s)) in
-  let n = Str.length(&s) in
-  let _ = Str.free(s) in
-  let _ = Task.join(t) in
-  n
+let lost(n: int): Par.t(int) =
+  do Par {
+    let! (p, f) = Par.cell() in
+    Par.get(f)
+  }
+
+let main: int = Par.run(lost(20))
     |};
 
-  (* Test 82: The value of a task is not taken apart: else the task could
-    be put away, and the value read before the task is done *)
+  (* Test 82: A cell is not an address outside of Par: its words are read
+    and written there only *)
   run_reject_test ~libs
-    ~name: "Reject: value of a task without its task"
+    ~name: "Reject: cell read as words"
     ~code: "E0308" ~line: 7
     {|
 open Stdlib
 
+let peeked(n: int): Par.t(int) =
+  do Par {
+    let! a = Par.spawn(Par.return(n)) in
+    return! Unsafe.peek(a + 32)
+  }
+
+let main: int = Par.run(peeked(20))
+    |};
+
+  (* Test 83: A computation gives a string back that it takes with & in a
+    let!: the string is linear, and is printed after *)
+  run_test ~libs
+    ~name: "Par: & in a let!"
+    ~expected: 5
+    ~output: "lent\n"
+    {|
+open Stdlib
+
+--- The length of a string and the string, as a computation
+let measured(s: string): Par.t(tuple(int)(string)) =
+  Par.return(Str.length(s))
+
 let main: int =
-  let x = Task.spawn(fun(u: unit) =o 20) in
-  let keep = alloc{task}() in
-  let r = update keep with { (d) => update x with { (t) => fill(d)(t) } } in
-  let out = alloc{int}() in
-  let s = update out with { (i) => update r with { (y) => fill(i)(finalize(y)) } } in
-  finalize(update s with { (z) => Task.join(finalize(z)) })
+  let s = "lent\n" in
+  Par.run(do Par {
+    let! n = measured(&s) in
+    let _ = Io.print(s) in
+    return! n
+  })
     |};
 
   print_summary ()

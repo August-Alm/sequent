@@ -198,7 +198,7 @@ let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
 ```
 
 The language also has a syntax sugar similar to F# computation expressions or Haskell do-notation. (Not based on the codata interpretation above, but instead on `bind` and `return` implemented in a module.)
-Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas.
+Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas. A `let!` can take apart what it binds, as a `let` can: `let! (x, y) = t in u` for a pair, and `let! c(x)(y) = t in u` for a value of a type with the one constructor `c`.
 
 ```melcore
 open Stdlib
@@ -285,7 +285,7 @@ let main(): int =
   twice(choose(0))(21) + twice(choose(1))(0)
 ```
 
-Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back in a pair with its length, and `Io.print` ends it. With `&greeting` as the argument, the `let` takes that pair apart: it stands for `let (n, greeting) = Str.length(greeting) in`. This is `examples/hello.mc`:
+Strings and output are library code, in the modules `Str` and `Io` of the standard library. A string literal is a new string of `Str`. Strings are linear: `Str.length` gives the string back in a pair with its length, and `Io.print` ends it. With `&greeting` as the argument, the `let` takes that pair apart: it stands for `let (n, greeting) = Str.length(greeting) in`. A `let!` takes a `&` the same way: `let! x = f(&y) in u` stands for `let! (x, y) = f(y) in u`. This is `examples/hello.mc`:
 
 ```melcore
 open Stdlib
@@ -305,6 +305,52 @@ $ ./examples/hello/hello
 Hello, world!
 14
 ```
+
+Computations run in parallel, on as many threads as the machine has processors; they are library code too, in the module `Par`, after Haskell's Par monad. A `do Par { .. }` block is a computation, of the type `Par.t(a)`, and `Par.run` runs one and gives its value. `Par.fork` starts a computation and goes on. Computations pass values through cells: `Par.cell` gives the two ends of a new one, `Par.put` puts a value at the `Par.promise`, and `Par.get` takes it from the `Par.future`. A computation that gets a value which is not there yet waits without holding a thread. `Par.spawn` starts a computation and gives a future for its value. The ends of a cell are linear: a value is put once and taken once. A computation owns what it holds: a linear value moves to it, anything else that is used elsewhere too is copied for it. So no data is shared between threads.
+
+```melcore
+open Stdlib
+
+let fib(n: int): int =
+  if(n < 2) then n else fib(n - 1) + fib(n - 2)
+
+--- The two calls as two computations, down to a size where a
+--- computation would cost more than it saves
+let pfib(n: int): Par.t(int) =
+  if(n < 25) then Par.return(fib(n))
+  else
+    do Par {
+      --- a: Par.future(int)
+      let! a = Par.spawn(pfib(n - 1)) in
+      let! b = pfib(n - 2) in
+      let! x = Par.get(a) in
+      return! x + b
+    }
+
+--- Waits for a string, prints it, and puts its length
+let printer(f: Par.future(string))(p: Par.promise(int)): Par.t(unit) =
+  do Par {
+    let! s = Par.get(f) in
+    let n = Str.length(&s) in
+    let _ = Io.print(s) in
+    Par.put(p)(n)
+  }
+
+let main(): int =
+  Par.run(do Par {
+    --- A cell: its value is put at p and taken from f
+    let! (p, f) = Par.cell() in
+    let! (q, g) = Par.cell() in
+    let! _ = Par.fork(printer(f)(q)) in
+    --- The string moves to the computation that waits for it
+    let! _ = Par.put(p)("computing\n") in
+    let! r = pfib(35) in
+    let! n = Par.get(g) in
+    return! r + n
+  })
+```
+
+The program prints `computing` and `9227475`. `SEQ_THREADS` says how many threads it uses, if not as many as there are processors. `Par.run` returns when the computation and all that it started are done.
 
 ## Building and Running
 

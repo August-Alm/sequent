@@ -109,7 +109,7 @@ let renamed (r: Register.t -> Register.t) (w: Register.t -> Register.t)
   | CSETLT d -> CSETLT (w d)
   | BR n -> BR (r n)
   | ( B _ | BEQ _ | BNE _ | BLT _ | BGE _ | BPL _ | LAB _ | CALL _ | LIVE _
-    | PUT _
+    | PUT _ | MORE
     | FMOVR _ | FADD _ | FSUB _ | FMUL _ | FDIV _ | FCMP _ ) as i -> i
 
 (** The moves that take every value from where it is to where it shall be,

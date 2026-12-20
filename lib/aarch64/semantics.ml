@@ -20,23 +20,21 @@ type runtime =
   ; files: (string, Buffer.t) Hashtbl.t  (* What each file holds, by name *)
   ; mutable streams: (int * stream) list  (* The open files, by address *)
   ; arguments: string array          (* Those of the program, its name first *)
-  (* The blocks of each thread but the first, by its number *)
+  (* The blocks of each job of Par, by its number *)
   ; arenas: (int, int64 array ref) Hashtbl.t
-  (* What stands for each thread that was not joined: the address of seven
-    words. Three for the lists of blocks of what joins it, its result, and
-    its lists as it left them. *)
-  ; mutable threads: int list
-  ; mutable steps: int               (* How many the threads may still take *)
+  ; mutable steps: int               (* How many the jobs may still take *)
+  (* The jobs of Par that wait, the oldest first: block, code, argument *)
+  ; mutable jobs: (int64 * int64 * int) list
   }
 
 let runtime_base = 1 lsl 40
 
-(* The blocks of the threads are between those of the first one and the
-  runtime: each thread has that many addresses *)
+(* The blocks of the jobs are between those of the program and the
+  runtime: each job has that many addresses *)
 let arena_base = 1 lsl 32
 let arena_span = 1 lsl 28
 
-(* Where the function of a thread comes back to: no instruction is there *)
+(* Where the function of a job comes back to: no instruction is there *)
 let thread_end = -4
 
 (** Machine state *)
@@ -142,6 +140,20 @@ let write_byte (rt: runtime) (addr: int) (value: int) : unit =
   allocated rt addr 1;
   Hashtbl.replace rt.contents addr (value land 255)
 
+(** A word of an allocation of the runtime: eight bytes, the lowest first *)
+let runtime_word (rt: runtime) (addr: int) : int64 =
+  allocated rt addr 8;
+  List.fold_left (fun word i ->
+    Int64.logor (Int64.shift_left word 8)
+      (Int64.of_int (read_byte rt (addr + i)))
+  ) 0L [7; 6; 5; 4; 3; 2; 1; 0]
+
+let set_runtime_word (rt: runtime) (addr: int) (value: int64) : unit =
+  allocated rt addr 8;
+  List.iter (fun i ->
+    write_byte rt (addr + i) (Int64.to_int (Int64.shift_right value (8 * i)))
+  ) [0; 1; 2; 3; 4; 5; 6; 7]
+
 (** The memory of the thread that has the address among its blocks, and
     where the address is in it *)
 let arena (rt: runtime) (addr: int) : int64 array ref * int =
@@ -149,29 +161,18 @@ let arena (rt: runtime) (addr: int) : int64 array ref * int =
     Some mem -> (mem, (addr - arena_base) mod arena_span)
   | None -> failwith "access outside of the blocks of the threads"
 
-(** Load from the blocks or from an allocation of the runtime, where a word
-    is eight bytes, the lowest first *)
+(** Load from the blocks or from an allocation of the runtime *)
 let read (st: state) (mem: int64 array) (addr: int) : int64 =
-  if addr >= runtime_base then begin
-    allocated st.runtime addr 8;
-    List.fold_left (fun word i ->
-      Int64.logor (Int64.shift_left word 8)
-        (Int64.of_int (read_byte st.runtime (addr + i)))
-    ) 0L [7; 6; 5; 4; 3; 2; 1; 0]
-  end else if addr >= arena_base then begin
+  if addr >= runtime_base then runtime_word st.runtime addr
+  else if addr >= arena_base then begin
     let (mem, at) = arena st.runtime addr in
     load !mem at
   end else load mem addr
 
 (** Store to the blocks or to an allocation of the runtime *)
 let write (st: state) (mem: int64 array ref) (addr: int) (value: int64) : unit =
-  if addr >= runtime_base then begin
-    allocated st.runtime addr 8;
-    List.iter (fun i ->
-      write_byte st.runtime (addr + i)
-        (Int64.to_int (Int64.shift_right value (8 * i)))
-    ) [0; 1; 2; 3; 4; 5; 6; 7]
-  end else if addr >= arena_base then begin
+  if addr >= runtime_base then set_runtime_word st.runtime addr value
+  else if addr >= arena_base then begin
     let (mem, at) = arena st.runtime addr in
     store mem at value
   end else store mem addr value
@@ -215,26 +216,29 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
       0L
   | [code], [] when name = Runtime.abort ->
       failwith (Printf.sprintf "aborted with code %d" code)
-  (* The thread ran when it was forked: see step. What joins it goes on
-    with the lists that the thread left, and its own are lost: the driver
-    may give it any lists that no thread has. *)
-  | [thread], [] when name = Runtime.join ->
-      if not (List.mem thread rt.threads) then
-        failwith "join of what is no thread to wait for";
-      for i = 0 to 23 do
-        write_byte rt (thread + i) (read_byte rt (thread + 32 + i))
-      done;
-      Int64.of_int thread
-  | [thread], [] when name = Runtime.joined ->
-      if not (List.mem thread rt.threads) then
-        failwith "join of what is no thread to wait for";
-      rt.threads <- List.filter (( <> ) thread) rt.threads;
-      let result = List.fold_left (fun word i ->
-        Int64.logor (Int64.shift_left word 8)
-          (Int64.of_int (read_byte rt (thread + 24 + i)))
-      ) 0L [7; 6; 5; 4; 3; 2; 1; 0] in
-      rt.live <- List.remove_assoc thread rt.live;
-      result
+  (* The copy is for another thread: here all jobs run in one *)
+  | [_; _], [] when name = Runtime.own -> 0L
+  (* The jobs of Par wait in one queue, and run when Par.run is called:
+    see step. A cell has its state in its first word (0 empty, 1 a job
+    waits, 2 full) and what goes on with the value in its third and
+    fourth: see the driver. *)
+  | [p], [] when name = Runtime.par_fork ->
+      rt.jobs <- rt.jobs @ [(runtime_word rt p, runtime_word rt (p + 8), p)];
+      0L
+  | [cell], [] when name = Runtime.par_full ->
+      if runtime_word rt cell = 2L then 1L else 0L
+  | [cell], [] when name = Runtime.par_wait ->
+      if runtime_word rt cell = 0L then begin
+        set_runtime_word rt cell 1L;
+        1L
+      end else 0L
+  | [cell], [] when name = Runtime.par_put ->
+      let waited_for = runtime_word rt cell = 1L in
+      set_runtime_word rt cell 2L;
+      if waited_for then
+        rt.jobs <- rt.jobs @
+          [(runtime_word rt (cell + 16), runtime_word rt (cell + 24), cell)];
+      0L
   | [], [] when name = "seq_argc" ->
       Int64.of_int (Array.length rt.arguments)
   | [i], [] when name = "seq_argv_size" ->
@@ -343,8 +347,10 @@ let call_runtime (rt: runtime) (name: string) (ints: int64 list)
   | [], [x] when List.mem_assoc name math -> bits ((List.assoc name math) x)
   | [], [x; y] when name = "pow" -> bits (x ** y)
   | _ when List.mem name
-      ([Runtime.alloc; Runtime.free; Runtime.abort; Runtime.fork;
-        Runtime.join; Runtime.joined; "write"; "pow";
+      ([Runtime.alloc; Runtime.free; Runtime.abort; Runtime.own;
+        Runtime.par_run;
+        Runtime.par_fork; Runtime.par_full; Runtime.par_wait;
+        Runtime.par_put; "write"; "pow";
         "fopen"; "fwrite"; "fread"; "ftell"; "fseek"; "fclose"; "memmove";
         "memcmp"; "seq_argc"; "seq_argv_size"; "seq_argv_copy"]
        @ List.map fst math) ->
@@ -703,45 +709,30 @@ let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       then { st with counter = get_counter st.code label }
       else { st with counter = st.counter + 4 }
 
-  (* A thread runs here and now, to its end: with registers and blocks of
-    its own, from the label thread, as the driver enters it. Its three
-    lists are one block and the memory after it, which was never used.
-    What stands for the thread is the address of seven words: see the
-    threads of the runtime. *)
-  | CALL (name, X p :: _, res, _) when name = Runtime.fork ->
+  (* The jobs of Par run here, one after the other and the oldest first,
+    until none is left: the function at the address, and those that the
+    jobs make. A job that waits for a value ends; the put makes a job of
+    what goes on. *)
+  | CALL (name, [X p; X result], res, _) when name = Runtime.par_run ->
       let rt = st.runtime in
       let p = address st.registers p in
-      let number = Hashtbl.length rt.arenas in
-      Hashtbl.replace rt.arenas number (ref (Array.make 1024 0L));
-      let blocks = arena_base + number * arena_span in
-      let thread = Int64.to_int (call_runtime rt Runtime.alloc [7L] []) in
-      let lists = thread + 32 in
-      write st mem_ref lists (Int64.of_int blocks);
-      write st mem_ref (lists + 8)
-        (Int64.of_int (blocks + Offset.field1 Offset.fields_per_block));
-      let registers = Array.make 31 0L in
-      registers.(0) <- Int64.of_int lists;
-      registers.(1) <- read st !mem_ref p;
-      registers.(2) <- read st !mem_ref (p + 8);
-      registers.(3) <- Int64.of_int p;
-      let rec run (thread: state) : int64 array =
-        if thread.counter = thread_end then thread.registers
-        else begin
-          if rt.steps <= 0 then failwith "Max steps exceeded in a thread";
-          rt.steps <- rt.steps - 1;
-          run (step thread mem_ref step_count)
-        end in
-      let registers =
-        run { st with counter = get_counter st.code "thread"; registers
-            ; floats = Array.make 32 0L
-            ; o_flag = false; s_flag = false; z_flag = false } in
-      List.iteri (fun i r -> write st mem_ref (lists + 8 * i) (get registers r))
-        [Register.heap; Register.free; Register.closures];
-      write st mem_ref (thread + 24) (get registers (Register.location 1));
-      rt.threads <- thread :: rt.threads;
+      let result = address st.registers result in
+      let lists = Int64.to_int (call_runtime rt Runtime.alloc [3L] []) in
+      rt.jobs <- rt.jobs @ [(read st !mem_ref p, read st !mem_ref (p + 8), p)];
+      let rec work () =
+        match rt.jobs with
+          [] -> ()
+        | (block, code, arg) :: rest ->
+            rt.jobs <- rest;
+            run_function st mem_ref step_count ~lists block code arg;
+            work () in
+      work ();
+      ignore (call_runtime rt Runtime.free [Int64.of_int lists] []);
+      if read st !mem_ref (result + 16) = 0L then
+        failwith "a computation waits for a value that is never put";
       (match res with
-        X r -> set st.registers r (Int64.of_int thread)
-      | D _ -> failwith "a thread in a float register");
+        X r -> set st.registers r 0L
+      | D _ -> failwith "the result of a run in a float register");
       { st with counter = st.counter + 4; memory = !mem_ref }
 
   | CALL (name, args, res, _) ->
@@ -757,6 +748,43 @@ let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
   
   | LAB _ -> failwith "jumped between instructions (label)"
   | LIVE _ -> failwith "a marker of live registers in code that runs"
+
+  (* The driver has no blocks here: the memory is taken *)
+  | MORE ->
+      set st.registers Register.free
+        (Int64.add (get st.registers Register.heap)
+          (Int64.of_int (Offset.field1 Offset.fields_per_block)));
+      set st.registers Register.closures 0L;
+      { st with counter = st.counter + 4 }
+
+(** A function of type int -o int runs to its end on its argument, as the
+    driver enters a job: from the label thread, with registers of its
+    own, and with lists of blocks at the address that are new: one block
+    and the memory after it, which was never used. *)
+and run_function (st: state) (mem_ref: int64 array ref) (step_count: int)
+    ~(lists: int) (block: int64) (code: int64) (arg: int) : unit =
+  let rt = st.runtime in
+  let number = Hashtbl.length rt.arenas in
+  Hashtbl.replace rt.arenas number (ref (Array.make 1024 0L));
+  let blocks = arena_base + number * arena_span in
+  write st mem_ref lists (Int64.of_int blocks);
+  write st mem_ref (lists + 8)
+    (Int64.of_int (blocks + Offset.field1 Offset.fields_per_block));
+  write st mem_ref (lists + 16) 0L;
+  let registers = Array.make 31 0L in
+  registers.(0) <- Int64.of_int lists;
+  registers.(1) <- block;
+  registers.(2) <- code;
+  registers.(3) <- Int64.of_int arg;
+  let rec run (job: state) : unit =
+    if job.counter <> thread_end then begin
+      if rt.steps <= 0 then failwith "Max steps exceeded in a job";
+      rt.steps <- rt.steps - 1;
+      run (step job mem_ref step_count)
+    end in
+  run { st with counter = get_counter st.code "thread"; registers
+      ; floats = Array.make 32 0L
+      ; o_flag = false; s_flag = false; z_flag = false }
 
 (** Create initial state from code. The program is run with the arguments,
     its name first. *)
@@ -780,7 +808,7 @@ let initial ?(arguments=["program"]) (code: code) : state =
       ; output = Buffer.create 16
       ; files = Hashtbl.create 4; streams = []
       ; arguments = Array.of_list arguments
-      ; arenas = Hashtbl.create 4; threads = []; steps = 0 }
+      ; arenas = Hashtbl.create 4; steps = 0; jobs = [] }
   ; o_flag = false; s_flag = false; z_flag = false
   }
 
@@ -838,9 +866,6 @@ let run_and_get_result ?(max_steps=10000) ?arguments (code: code)
     : int * string * (string * string) list =
   let st = initial ?arguments code in
   let final_regs = run ~max_steps st in
-  if st.runtime.threads <> [] then
-    failwith (Printf.sprintf "%d threads were not joined"
-      (List.length st.runtime.threads));
   if st.runtime.live <> [] then
     failwith (Printf.sprintf "%d allocations were not released"
       (List.length st.runtime.live));

@@ -803,6 +803,25 @@ let rec without_lending (trm: ast) : ast * string list =
        List.concat_map lent args)
   | _ -> (trm, [])
 
+(* For let x = f(&y) in u, and for the let! of it: the call f(y), the
+  names x and y of the pair that it gives, and u, in which x has its type
+  if one is written. None if no argument has an &. *)
+let lent_call (form: string) (trm: ast) (x: binder) (ty_opt: ast_typ option)
+    (t: ast) (u: ast) : (ast * string list * ast) option =
+  match without_lending t with
+    (_, []) -> None
+  | (_, [y]) when x.node = y ->
+      fail "E0605" (form ^ " " ^ x.node ^ " = f(&" ^ x.node ^ "): the result \
+        and what comes back need two names")
+  | (call, [y]) ->
+      let u = match ty_opt with
+          None -> u
+        | Some _ ->
+            { trm with node =
+                AST_Let (x, ty_opt, { node = AST_Var x.node; span = x.span }, u) } in
+      Some (call, [x.node; y], u)
+  | (_, _) -> fail "E0606" "Only one argument of a call can have an &"
+
 (* The operators on memory are the names of Unsafe, which is no module that
   a program defines: they come before whatever else a name could be, and
   only as a call with all arguments. This is the one place that knows them.
@@ -835,8 +854,7 @@ let unsafe_operator (term: ast -> Trm.term) (typ: ast_typ -> MT.typ)
   | "Unsafe.to_int" -> unop Common.External.ToInt
   | "Unsafe.float_of_bits" -> unop Common.External.OfBits
   | "Unsafe.bits_of_float" -> unop Common.External.Bits
-  | "Unsafe.fork" -> unop Common.External.Fork
-  | "Unsafe.join" -> unop Common.External.Join
+  | "Unsafe.own" -> unop Common.External.Own
   | "Unsafe.take" ->
       call ~ty_params:1 1 (fun args ->
         Trm.Take (Option.map typ (List.nth_opt ty_args 0), List.hd args))
@@ -1028,23 +1046,15 @@ and node_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   
   (* let x = f(&y) in u is let (x, y) = f(y) in u: the call gives y back *)
   | AST_Let (x, ty_opt, t, u) ->
-      (match without_lending t with
-        (_, []) ->
+      (match lent_call "let" trm x ty_opt t u with
+        None ->
           let t' = term_of_ast ctx t in
           let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
           let x_id = Ident.mk x.node in
           let ctx' = add_term_var ctx x.node x_id in
           Trm.At (x.span, Trm.Let (x_id, ty_opt', t', term_of_ast ctx' u))
-      | (_, [y]) when x.node = y ->
-          fail "E0605" ("let " ^ x.node ^ " = f(&" ^ x.node ^ "): the result \
-            and what comes back need two names")
-      | (call, [y]) ->
-          let u = match ty_opt with
-              None -> u
-            | Some _ ->
-                re (AST_Let (x, ty_opt, { node = AST_Var x.node; span = x.span }, u)) in
-          term_of_ast ctx (re (AST_LetPair ([x.node; y], call, u)))
-      | (_, _) -> fail "E0606" "Only one argument of a call can have an &")
+      | Some (call, vars, u) ->
+          term_of_ast ctx (re (AST_LetPair (vars, call, u))))
 
   (* The constructor of the type of such values, at the types of M and on
     its values. A value with parameters is passed as a function that calls
@@ -1115,8 +1125,8 @@ and node_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
           [(xtor.name, ty_ids, tm_ids, term_of_ast ctx' body)]))
 
   | AST_Lent y ->
-      fail "E0607" ("&" ^ y ^ " is an argument of the call on the right of a let: \
-        let x = f(&" ^ y ^ ") in ..")
+      fail "E0607" ("&" ^ y ^ " is an argument of the call on the right of a let \
+        or a let!: let x = f(&" ^ y ^ ") in ..")
 
   (* The module has to be in scope *)
   | AST_Do (m, t) ->
@@ -1124,40 +1134,39 @@ and node_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
         ignore (module_path ctx m);
       term_of_ast { ctx with monad = Some m } t
 
-  (* M.bind(t)(fun x => u) *)
+  (* M.bind(t)(fun x => u). let! x = f(&y) in u is let! (x, y) = f(y) in u,
+    as for a let. *)
   | AST_LetBang (x, ty_opt, t, u) ->
-      let (bind, declared) = monad_member ctx "let!" "bind" in
-      let t' = term_of_ast ctx t in
-      let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
-      let x_id = Ident.mk x.node in
-      let u' = term_of_ast (add_term_var ctx x.node x_id) u in
-      Trm.App (Trm.App (bind, t'),
-        Trm.At (x.span,
-          Trm.Lam (continuation_use declared, x_id, ty_opt', u')))
+      (match lent_call "let!" trm x ty_opt t u with
+        Some (call, vars, u) ->
+          term_of_ast ctx (re (AST_LetBangPair (x.span, vars, call, u)))
+      | None ->
+          let (bind, declared) = monad_member ctx "let!" "bind" in
+          let t' = term_of_ast ctx t in
+          let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
+          let x_id = Ident.mk x.node in
+          let u' = term_of_ast (add_term_var ctx x.node x_id) u in
+          Trm.App (Trm.App (bind, t'),
+            Trm.At (x.span,
+              Trm.Lam (continuation_use declared, x_id, ty_opt', u'))))
 
   (* M.return(t) *)
   | AST_ReturnBang t ->
       Trm.App (fst (monad_member ctx "return!" "return"), term_of_ast ctx t)
+
+  | AST_LetBangMatch (t, clause) -> bind_match ctx t clause
+
+  | AST_LetBangPair (pattern, vars, t, u) ->
+      bind_match ctx t (pair_clause ctx pattern vars u)
   
   | AST_Match (t, clauses) ->
       let t' = term_of_ast ctx t in
       let clauses' = List.map (branch_of_clause ctx) clauses in
       Trm.Match (t', clauses')
 
-  (* match t with { mk_tuple(x)(y) => u }, for the mk_tuple in scope or
-    else that of the module Tuple *)
   | AST_LetPair (vars, t, u) ->
-      if List.length vars <> 2 then
-        fail "E0610" "let (x, y) = t in u names the two parts of a pair";
-      let known c =
-        Option.is_some (try lookup_xtor_symbol ctx c with D.Error _ -> None) in
-      (match List.find_opt known ["mk_tuple"; "Tuple.mk_tuple"] with
-        Some c ->
-          Trm.Match (term_of_ast ctx t,
-            [branch_of_clause ctx (trm.span, c, [], vars, u)])
-      | None ->
-          fail "E0611" "let (x, y) = t in u needs the constructor mk_tuple \
-            of the module Tuple")
+      let clause = pair_clause ctx trm.span vars u in
+      Trm.Match (term_of_ast ctx t, [branch_of_clause ctx clause])
   
   | AST_New (ty_opt, clauses) ->
       let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
@@ -1244,6 +1253,31 @@ and node_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
       Trm.Finalize (term_of_ast ctx t)
 
   | AST_Extern _ -> failwith "extern: only as the body of a definition"
+
+(* The clause mk_tuple(x)(y) => u of let (x, y) = t in u, for the mk_tuple
+  in scope or else that of the module Tuple *)
+and pair_clause (ctx: conv_ctx) (pattern: span) (vars: string list) (u: ast)
+    : ast_clause =
+  if List.length vars <> 2 then
+    fail "E0610" "let (x, y) = t in u names the two parts of a pair";
+  let known c =
+    Option.is_some (try lookup_xtor_symbol ctx c with D.Error _ -> None) in
+  match List.find_opt known ["mk_tuple"; "Tuple.mk_tuple"] with
+    Some c -> (pattern, c, [], vars, u)
+  | None ->
+      fail "E0611" "let (x, y) = t in u needs the constructor mk_tuple \
+        of the module Tuple"
+
+(* M.bind(t)(fun v => match v with { clause }): v is no name of the source *)
+and bind_match (ctx: conv_ctx) (t: ast) (clause: ast_clause) : Trm.term =
+  let (bind, declared) = monad_member ctx "let!" "bind" in
+  let t' = term_of_ast ctx t in
+  let (pattern, _, _, _, _) = clause in
+  let v = Ident.mk "bound" in
+  Trm.App (Trm.App (bind, t'),
+    Trm.At (pattern,
+      Trm.Lam (continuation_use declared, v, None,
+        Trm.Match (Trm.Var v, [branch_of_clause ctx clause]))))
 
 and branch_of_clause
     (ctx: conv_ctx) (pattern, xtor_name, ty_binders, tm_binders, body) : Trm.branch =

@@ -16,7 +16,7 @@ module Stdlib = struct
   include Set
   include Dict
   include Borrow
-  include Task
+  include Par
 
   module LentStr = Lend(OwnedStr)
   module LentIntArray = Lend(OwnedIntArray)
@@ -38,6 +38,5 @@ module Stdlib = struct
   type file = Io.file
   type lifetime = Life.lifetime
   type bo(l: Life.lifetime)(a: type) = Bo.t(l)(a)
-  type task = Task.t
 
 end

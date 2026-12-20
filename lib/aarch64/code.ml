@@ -177,6 +177,14 @@ type instruction =
     the target has, if nothing else is there: before a label where another
     path comes in that writes the target. *)
   | PUT of Register.t * Register.t
+  (* Where the lists have run out, in a program with threads. Before:
+    heap is the start of the memory that was never used, free and
+    closures are 0. After: heap is the next block to take and free the
+    list of those to erase, as when the memory is taken; but the driver
+    may have blocks that another thread gave back, and they come first,
+    and it may make several blocks of the memory at once. No other
+    register changes. *)
+  | MORE
 
 type code = instruction list
 
@@ -185,9 +193,14 @@ module Runtime = struct
   let alloc = "seq_alloc"
   let free = "seq_free"
   let abort = "seq_abort"
-  let fork = "seq_fork"
-  let join = "seq_join"
-  let joined = "seq_joined"
+  let own = "seq_own"
+  (* The functions that Par calls: for the abstract machine, and the
+    first one tells that a program runs jobs *)
+  let par_run = "seq_par_run"
+  let par_fork = "seq_par_fork"
+  let par_full = "seq_par_full"
+  let par_wait = "seq_par_wait"
+  let par_put = "seq_par_put"
 end
 
 module Code = struct
@@ -318,6 +331,9 @@ module Code = struct
     | LIVE live ->
         "// live: " ^ String.concat ", " (List.map x live)
     | PUT (rd, rm) -> Printf.sprintf "MOV %s, %s" (x rd) (x rm)
+    (* The call leaves its return address where the list of closures is *)
+    | MORE ->
+        Printf.sprintf "BL more_blocks\nMOV %s, XZR" (x Register.closures)
 
   let emit_all code = String.concat "\n" (List.map emit code)
 
@@ -425,23 +441,23 @@ module Code = struct
     "LDR X16, [sp], 16\n" ^
     "RET"
 
-  (** The entry of a thread, which the driver calls as
+  (** The entry of a job of Par, which the driver calls as
         int64_t asm_thread(void* lists, int64_t block, int64_t code, int64_t arg)
-      with the address of three words: the lists of blocks that the thread
+      with the address of three words: the lists of blocks that the job
       has in the registers heap, free and closures. They are on the stack
       while the code at the label thread calls the function that the block
       and the code are, on the argument: see Compile_aarch64.thread_entry.
       The function comes back to thread_end with its result in the
       register of an int that is alone; the lists as they are then go back
-      to the three words. A program that forks nothing has no label thread,
+      to the three words. A program that runs no jobs has no label thread,
       and nothing calls this. *)
-  let thread ~(forks: bool) =
+  let thread ~(jobs: bool) =
     let x = Register.to_string in
     let saved = List.init 15 (fun i -> 16 + i) in
     "  .global asm_thread, _asm_thread\n" ^
     "asm_thread:\n" ^
     "_asm_thread:\n" ^
-    if not forks then "RET"
+    if not jobs then "RET"
     else
       String.concat "" (List.map (fun n ->
         Printf.sprintf "STR X%d, [sp, -16]!\n" n) saved) ^
@@ -457,8 +473,36 @@ module Code = struct
         Printf.sprintf "LDR X%d, [sp], 16\n" n) saved) ^
       "RET"
 
+  (** What MORE calls: asks the driver for blocks, as
+        struct { int64_t heap; int64_t free; }
+          seq_blocks(int64_t unused, int64_t bytes)
+      with the start of the memory that was never used and the size of a
+      block. What comes back is the next block to take, the first of a
+      list, and the blocks to erase, which are that memory or what is
+      left of it. Every register that compiled code has values in, and
+      that C may overwrite, is kept. *)
+  let more_blocks =
+    let pairs name numbers =
+      List.map (fun n -> (name n, name (n + 1))) numbers in
+    let kept =
+      pairs (Printf.sprintf "X%d") [2; 4; 6; 8; 10; 12; 14; 16]
+      @ pairs (Printf.sprintf "D%d")
+          [0; 2; 4; 6; 16; 18; 20; 22; 24; 26; 28; 30] in
+    let bytes = Offset.field1 Offset.fields_per_block in
+    String.concat "\n"
+      ([ "more_blocks:"
+       ; "STP X29, X30, [sp, -16]!" ]
+       @ List.map (fun (a, b) ->
+           Printf.sprintf "STP %s, %s, [sp, -16]!" a b) kept
+       @ [ Printf.sprintf "MOV X1, %d" bytes
+         ; "BL C(seq_blocks)" ]
+       @ List.rev_map (fun (a, b) ->
+           Printf.sprintf "LDP %s, %s, [sp], 16" a b) kept
+       @ [ "LDP X29, X30, [sp], 16"
+         ; "RET" ])
+
   let into_aarch64_routine name prog arg_num =
-    let forks = List.mem (LAB "thread") prog in
+    let jobs = List.mem (LAB "thread") prog in
     header name ^
     "\n\n" ^
     setup arg_num ^ "\n\n" ^
@@ -467,6 +511,7 @@ module Code = struct
     "\n" ^
     cleanup ^
     "\n\n" ^
-    thread ~forks
+    thread ~jobs ^
+    (if List.mem MORE prog then "\n\n" ^ more_blocks else "")
 
 end
