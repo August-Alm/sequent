@@ -2027,4 +2027,281 @@ let main: int =
   })
     |};
 
+  (* Test 84: A function of each element of a list and of an array, each
+    in a computation of its own, and the results in the order of the
+    elements. The function holds a value; lists are elements, and are
+    read after; strings, which are linear, are elements and results;
+    the array comes back; nothing comes of no element. *)
+  run_test ~libs
+    ~name: "Par: fanout_list, fanout_array"
+    ~expected: 21664444454
+    ~output: "Xb\nX\n32112358964321\n"
+    {|
+open Stdlib
+
+let fib(n: int): int = if(n < 2) then n else fib(n - 1) + fib(n - 2)
+
+let upto(n: int)(tail: list(int)): list(int) =
+  if(n == 0) then tail else upto(n - 1)(List.cons(n)(tail))
+
+--- The elements as the digits of a number: their order shows
+let digits(xs: list(int))(acc: int): int =
+  match xs with
+  { List.nil => acc
+  ; List.cons(x)(rest) => digits(rest)(acc * 10 + x)
+  }
+
+--- Lists of n, n - 1, .. 1 elements
+let lists(n: int): list(list(int)) =
+  if(n == 0) then List.nil
+  else List.cons(upto(n)(List.nil))(lists(n - 1))
+
+let lengths(xss: list(list(int)))(acc: int): int =
+  match xss with
+  { List.nil => acc
+  ; List.cons(xs)(rest) => lengths(rest)(acc * 10 + List.length(xs))
+  }
+
+let words(u: unit): list(string) =
+  List.cons("ab\n")(List.cons("c\n")(List.nil))
+
+let size(s: string): int =
+  let n = Str.length(&s) in
+  let _ = Str.free(s) in
+  n
+
+let print_all(xs: list(string)): unit =
+  match xs with
+  { List.nil => ()
+  ; List.cons(s)(rest) =>
+      let _ = Io.print(s) in
+      print_all(rest)
+  }
+
+let of_lists(xss: list(list(int)))(k: int): Par.t(int) =
+  do Par {
+    let! fibs = Par.fanout_list(fib)(upto(6)(List.nil)) in
+    let! sums =
+      Par.fanout_list(fun(xs: list(int)) => List.sum(xs) + k)(xss) in
+    let! none = Par.fanout_list(fib)(List.nil) in
+    let! sizes = Par.fanout_list(size)(words(())) in
+    let! marked =
+      Par.fanout_list(fun(s: string) => Str.set(s)(0)(88))(words(())) in
+    let _ = print_all(marked) in
+    return! digits(fibs)(0) * 1000000 + digits(sums)(0) * 1000
+      + lengths(xss)(0) + List.length(none)
+      + digits(sizes)(0) * 1000000000000
+  }
+
+let of_arrays(n: int): Par.t(int) =
+  do Par {
+    let arr = Array.make_with(n)(fun(i: int) => i + 1) in
+    let! squares = Par.fanout_array(fun(x: int) => x * x)(&arr) in
+    let a = Array.foldl_free
+      (fun(x: int)(acc: int) => acc * 3 + x)(0)(squares) in
+    let b = Array.foldl_free(fun(x: int)(acc: int) => acc * 10 + x)(0)(arr) in
+    let rows = Array.make_with(3)(fun(i: int) => upto(i + 2)(List.nil)) in
+    let! turned =
+      Par.fanout_array(fun(xs: list(int)) => List.reverse(xs))(&rows) in
+    let c = Array.foldl_free
+      (fun(xs: list(int))(acc: int) => digits(xs)(acc))(0)(turned) in
+    let d = Array.foldl_free
+      (fun(xs: list(int))(acc: int) => acc + List.length(xs))(0)(rows) in
+    let empty = Array.make(0)(0) in
+    let! nothing = Par.fanout_array(fib)(&empty) in
+    let e = Array.length(&nothing) in
+    let _ = Array.free(nothing) in
+    let _ = Array.free(empty) in
+    return! a * 1000000 + b + c * 100 + d + e
+  }
+
+let main: int =
+  let xss = lists(3) in
+  let k = List.length(xss) in
+  let _ = Io.print(Int.to_str(Par.run(of_lists(xss)(k)))) in
+  let _ = Io.print("\n") in
+  Par.run(of_arrays(5))
+    |};
+
+  (* Test 85: Streams. One is made step by step from a state, also from
+    a linear one, a string that ends with the stream; map, the two
+    folds in their orders, append, cons, single, length, and lists to
+    and from streams, where no element gives no stream. The
+    accumulator of a fold is linear here: a builder. *)
+  run_test ~libs
+    ~name: "Stream: unfold, map, foldl, foldr, append, lists"
+    ~expected: 781238554567
+    ~output: "STREAM\n2345654321\n"
+    {|
+open Stdlib
+
+--- n, n + 1, .. last
+let count(n: int)(last: int): Stream.t(int) =
+  Stream.unfold(fun(i: int) =>
+    Tuple.mk_tuple(i)(if(i < last) then Option.some(i + 1) else Option.none))
+    (n)
+
+--- The elements as the digits of a number: their order shows
+let digits(s: Stream.t(int)): int =
+  Stream.foldl(fun(x: int)(acc: int) => acc * 10 + x)(0)(s)
+
+--- The bytes of a string, which is freed at the last one
+let bytes(s: string): Stream.t(int) =
+  Stream.unfold(fun(st: tuple(int)(string)) =>
+    let (i, s) = st in
+    let n = Str.length(&s) in
+    let c = Str.get(&s)(i) in
+    if(i + 1 < n) then
+      Tuple.mk_tuple(c)(Option.some(Tuple.mk_tuple(i + 1)(s)))
+    else
+      let _ = Str.free(s) in
+      Tuple.mk_tuple(c)(Option.none))(Tuple.mk_tuple(0)(s))
+
+let main: int =
+  let a = digits(Stream.map(fun(x: int) => x + 1)(count(1)(5))) in
+  let b =
+    Stream.foldr(fun(x: int)(acc: int) => acc * 10 + x)(0)(count(1)(5)) in
+  let c =
+    digits(Stream.append(count(7)(8))(Stream.cons(1)(Stream.single(2)))) in
+  let d = Stream.length(count(3)(40)) in
+  let e = List.sum(Stream.to_list(count(1)(10))) in
+  let f =
+    match Stream.of_list(Stream.to_list(count(4)(6))) with
+    { Option.none => 0
+    ; Option.some(s) => digits(s)
+    } in
+  let g =
+    match Stream.of_list(List.nil{int}) with
+    { Option.none => 7
+    ; Option.some(s) => digits(s)
+    } in
+  let out = Stream.foldl(fun(c: int)(b: Stringbuilder.t) =>
+    Stringbuilder.add(b)(c - 32))(Stringbuilder.make())(bytes("stream")) in
+  let _ = Io.print(Stringbuilder.to_str(Stringbuilder.add(out)(10))) in
+  let _ = Io.print(Int.to_str(a * 100000 + b)) in
+  let _ = Io.print("\n") in
+  ((c * 100 + d) * 100 + e) * 10000 + f * 10 + g
+    |};
+
+  (* Test 86: A stream is read once *)
+  run_reject_test ~libs
+    ~name: "Reject: stream read twice"
+    ~code: "E0401" ~line: 4
+    {|
+open Stdlib
+
+let twice(s: Stream.t(int)): int =
+  Stream.length(s) + Stream.length(s)
+
+let main: int = twice(Stream.single(1))
+    |};
+
+  (* Test 87: A stream has to be read *)
+  run_reject_test ~libs
+    ~name: "Reject: stream that is never read"
+    ~code: "E0402" ~line: 4
+    {|
+open Stdlib
+
+let lost(s: Stream.t(int)): int = 1
+
+let main: int = lost(Stream.single(1))
+    |};
+
+  (* Test 88: The lines of a file as a stream of strings: with and
+    without a line end after the last one, lines of no bytes, and no
+    stream for a file of no bytes and for no file *)
+  run_test ~libs
+    ~name: "Io: lines"
+    ~expected: 23929
+    ~output: "[one][two]\n[one][][two]\n\n[][]\n\n"
+    ~files: [("a.txt", "one\ntwo\n"); ("b.txt", "one\n\ntwo"); ("c.txt", "");
+             ("d.txt", "\n\n")]
+    {|
+open Stdlib
+
+let written(name: string)(text: string): unit =
+  Io.close(Io.write(Io.create(name))(text))
+
+--- The line is printed between brackets
+let shown(line: string): int =
+  let b = Stringbuilder.add(Stringbuilder.make())(91) in
+  let b = Stringbuilder.write_free(b)(line) in
+  let _ = Io.print(Stringbuilder.to_str(Stringbuilder.add(b)(93))) in
+  1
+
+--- The number of lines, or 9 if there is no stream
+let lines(name: string): int =
+  let n =
+    match Io.lines(name) with
+    { Option.none => 9
+    ; Option.some(s) => Stream.sum_by(shown)(s)
+    } in
+  let _ = Io.print("\n") in
+  n
+
+let main: int =
+  let _ = written("a.txt")("one\ntwo\n") in
+  let _ = written("b.txt")("one\n\ntwo") in
+  let _ = written("c.txt")("") in
+  let _ = written("d.txt")("\n\n") in
+  let a = lines("a.txt") in
+  let b = lines("b.txt") in
+  let c = lines("c.txt") in
+  let d = lines("d.txt") in
+  let e = lines("none.txt") in
+  (((a * 10 + b) * 10 + c) * 10 + d) * 10 + e
+    |};
+
+  (* Test 89: A function of each element of a stream, each in a
+    computation of its own, and the results in the order of the
+    elements: ints, one element with a function that holds a value,
+    strings to strings, and the lines of a file *)
+  run_test ~libs
+    ~name: "Par: fanout_stream"
+    ~expected: 1123587535
+    ~output: "Xb\nX\n"
+    ~files: [("w.txt", "one\nthree\n")]
+    {|
+open Stdlib
+
+let fib(n: int): int = if(n < 2) then n else fib(n - 1) + fib(n - 2)
+
+--- n, n + 1, .. last
+let count(n: int)(last: int): Stream.t(int) =
+  Stream.unfold(fun(i: int) =>
+    Tuple.mk_tuple(i)(if(i < last) then Option.some(i + 1) else Option.none))
+    (n)
+
+let digits(s: Stream.t(int)): int =
+  Stream.foldl(fun(x: int)(acc: int) => acc * 10 + x)(0)(s)
+
+let size(s: string): int =
+  let n = Str.length(&s) in
+  let _ = Str.free(s) in
+  n
+
+let printed(s: string): int =
+  let n = Str.length(&s) in
+  let _ = Io.print(s) in
+  n
+
+let main: int =
+  let a = digits(Par.run(Par.fanout_stream(fib)(count(1)(6)))) in
+  let k = Stream.length(count(1)(3)) in
+  let b = Stream.sum(Par.run(
+    Par.fanout_stream(fun(x: int) => x + k)(Stream.single(4)))) in
+  let words = Stream.cons("ab\n")(Stream.single("c\n")) in
+  let marked = Par.run(
+    Par.fanout_stream(fun(s: string) => Str.set(s)(0)(88))(words)) in
+  let c = Stream.sum_by(printed)(marked) in
+  let _ = Io.close(Io.write(Io.create("w.txt"))("one\nthree\n")) in
+  let d =
+    match Io.lines("w.txt") with
+    { Option.none => 0
+    ; Option.some(lines) => digits(Par.run(Par.fanout_stream(size)(lines)))
+    } in
+  ((a * 10 + b) * 10 + c) * 100 + d
+    |};
+
   print_summary ()

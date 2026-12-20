@@ -6,7 +6,7 @@
 --- that is to be written cannot be opened, with code 1 at an argument
 --- that is not there, and with code 5 at one that is no int.
 --- This module is unsafe: it reads a string the way Str lays it out,
---- which nothing here says. Needs Option, Tuple, Str and Int.
+--- which nothing here says. Needs Option, Tuple, Stream, Str and Int.
 module Io: sig
   type lin file
 
@@ -34,6 +34,11 @@ module Io: sig
   --- All that is left to read: let s = Io.read(&f) in
   val read(f: file): Tuple.t(Str.t)(file)
   val close(f: file): unit
+
+  --- The lines of the file of that name, each without the byte 10 that
+  --- ends it; none if there is no such file or nothing in it. The file
+  --- is read at once, and a line is made when it is read.
+  val lines(name: Str.t): Option.t(Stream.t(Str.t))
 end = struct
   --- The address of a FILE of C
   type file = int
@@ -45,6 +50,7 @@ end = struct
   let extern ftell(f: int): int = "ftell"
   let extern fseek(f: int)(offset: int)(from: int): int = "fseek"
   let extern fclose(f: int): int = "fclose"
+  let extern memmove(to: int)(from: int)(bytes: int): int = "memmove"
   let extern arguments(): int = "seq_argc"
   --- The number of bytes of argument i, or -1 if there is none
   let extern argument_size(i: int): int = "seq_argv_size"
@@ -132,4 +138,39 @@ end = struct
 
   let close(f: file): unit =
     if(fclose(f) == 0) then () else Unsafe.abort(3)
+
+  --- The number of bytes from byte i of the text to a byte 10 or the
+  --- end, counted from n on
+  let line_size(text: int)(i: int)(n: int): int =
+    if(i + n == Unsafe.peek(text)) then n
+    else if(Unsafe.peek8(text + 8 + i + n) == 10) then n
+    else line_size(text)(i)(n + 1)
+
+  --- The line that begins at byte i, and where the next one begins, if
+  --- there is one. The text is released with its last line.
+  let line_at(text: int)(i: int): Tuple.t(Str.t)(Option.t(int)) =
+    let n = line_size(text)(i)(0) in
+    let line = Unsafe.cast{int}(Str.make(n)(0)) in
+    let _ = memmove(line + 8)(text + 8 + i)(n) in
+    let next =
+      if(i + n + 1 < Unsafe.peek(text)) then Option.some{int}(i + n + 1)
+      else
+        let _ = Unsafe.release(text) in
+        Option.none{int} in
+    Tuple.mk_tuple{Str.t}{Option.t(int)}(Unsafe.cast{Str.t}(line))(next)
+
+  let lines(name: Str.t): Option.t(Stream.t(Str.t)) =
+    match existing(name) with
+    { Option.none => Option.none{Stream.t(Str.t)}
+    ; Option.some(f) =>
+        let (s, f) = read(f) in
+        let _ = close(f) in
+        let text = Unsafe.cast{int}(s) in
+        if(Unsafe.peek(text) == 0) then
+          let _ = Unsafe.release(text) in
+          Option.none{Stream.t(Str.t)}
+        else
+          Option.some{Stream.t(Str.t)}(Stream.unfold{Str.t}{int}
+            (fun(i: int) => line_at(text)(i))(0))
+    }
 end

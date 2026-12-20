@@ -6,6 +6,7 @@ module Stdlib = struct
   include Tuple
   include Pair
   include List
+  include Stream
   include Vec
   include Array
   include Str

@@ -46,10 +46,10 @@ module List = struct
     }
 
   let sum(xs: t(int)): int =
-    match xs with
-    { nil => 0
-    ; cons(x)(rest) => x + sum(rest)
-    }
+    foldl(fun (x: int)(y: int) => x + y)(0)(xs)
+
+  let sum_by{a}(f: a -> int)(xs: t(a)): int =
+    foldl(fun (x: a)(y: int) => f(x) + y)(0)(xs)
 
   let head{a}(xs: t(a)): Option.t(a) =
     match xs with
