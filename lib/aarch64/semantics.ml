@@ -41,7 +41,7 @@ let thread_end = -4
 type state =
   { code: code               (* The program *)
   ; counter: int             (* Program counter *)
-  ; registers: int64 array   (* 31 registers holding integer values *)
+  ; registers: int64 array   (* The integer registers, and sp as the last *)
   ; floats: int64 array      (* 32 float registers, as the bits they hold *)
   ; memory: int64 array      (* Memory as growable array *)
   ; runtime: runtime         (* The allocations of the runtime *)
@@ -365,6 +365,27 @@ let trace_target = 6625L
 let trace_x6_value = 3L
 let trace_x2_value = 3L
 let trace_x8_value = 3L
+
+(** The address of a place for values that is a word: see Slots *)
+let word (st: state) (r: Register.t) : int =
+  address st.registers Register.sp + Offset.address (Register.slot r)
+
+(** What a call of C finds at a place, a register of these or a word *)
+let at_place (st: state) (mem: int64 array ref) (regs: int64 array)
+    (r: Register.t) : int64 =
+  if Register.is_slot r then read st !mem (word st r) else get regs r
+
+let set_place (st: state) (mem: int64 array ref) (regs: int64 array)
+    (r: Register.t) (value: int64) : unit =
+  if Register.is_slot r then write st mem (word st r) value
+  else set regs r value
+
+(** The words of an entry of the program: an area of its own among those
+    of the jobs, with sp at its start *)
+let new_words (rt: runtime) (registers: int64 array) : unit =
+  let number = Hashtbl.length rt.arenas in
+  Hashtbl.replace rt.arenas number (ref (Array.make 64 0L));
+  set registers Register.sp (Int64.of_int (arena_base + number * arena_span))
 
 (** Execute one instruction, return new state *)
 let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
@@ -715,8 +736,8 @@ let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
     what goes on. *)
   | CALL (name, [X p; X result], res, _) when name = Runtime.par_run ->
       let rt = st.runtime in
-      let p = address st.registers p in
-      let result = address st.registers result in
+      let p = Int64.to_int (at_place st mem_ref st.registers p) in
+      let result = Int64.to_int (at_place st mem_ref st.registers result) in
       let lists = Int64.to_int (call_runtime rt Runtime.alloc [3L] []) in
       rt.jobs <- rt.jobs @ [(read st !mem_ref p, read st !mem_ref (p + 8), p)];
       let rec work () =
@@ -731,20 +752,23 @@ let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
       if read st !mem_ref (result + 16) = 0L then
         failwith "a computation waits for a value that is never put";
       (match res with
-        X r -> set st.registers r 0L
+        X r -> set_place st mem_ref st.registers r 0L
       | D _ -> failwith "the result of a run in a float register");
       { st with counter = st.counter + 4; memory = !mem_ref }
 
   | CALL (name, args, res, _) ->
       let ints = List.filter_map (function
-          X r -> Some (get st.registers r) | D _ -> None) args in
+          X r -> Some (at_place st mem_ref st.registers r)
+        | D _ -> None) args in
       let floats = List.filter_map (function
-          D r -> Some (float_of st.floats r) | X _ -> None) args in
+          D r ->
+            Some (Stdlib.Int64.float_of_bits (at_place st mem_ref st.floats r))
+        | X _ -> None) args in
       let result = call_runtime st.runtime name ints floats in
       (match res with
-        X r -> set st.registers r result
-      | D r -> set st.floats r result);
-      { st with counter = st.counter + 4 }
+        X r -> set_place st mem_ref st.registers r result
+      | D r -> set_place st mem_ref st.floats r result);
+      { st with counter = st.counter + 4; memory = !mem_ref }
   
   | LAB _ -> failwith "jumped between instructions (label)"
   | LIVE _ -> failwith "a marker of live registers in code that runs"
@@ -760,7 +784,8 @@ let rec step (st: state) (mem_ref: int64 array ref) (step_count: int) : state =
 (** A function of type int -o int runs to its end on its argument, as the
     driver enters a job: from the label thread, with registers of its
     own, and with lists of blocks at the address that are new: one block
-    and the memory after it, which was never used. *)
+    and the memory after it, which was never used. It has its own words
+    for values as well. *)
 and run_function (st: state) (mem_ref: int64 array ref) (step_count: int)
     ~(lists: int) (block: int64) (code: int64) (arg: int) : unit =
   let rt = st.runtime in
@@ -771,11 +796,12 @@ and run_function (st: state) (mem_ref: int64 array ref) (step_count: int)
   write st mem_ref (lists + 8)
     (Int64.of_int (blocks + Offset.field1 Offset.fields_per_block));
   write st mem_ref (lists + 16) 0L;
-  let registers = Array.make 31 0L in
+  let registers = Array.make 32 0L in
   registers.(0) <- Int64.of_int lists;
   registers.(1) <- block;
   registers.(2) <- code;
   registers.(3) <- Int64.of_int arg;
+  new_words rt registers;
   let rec run (job: state) : unit =
     if job.counter <> thread_end then begin
       if rt.steps <= 0 then failwith "Max steps exceeded in a job";
@@ -789,7 +815,7 @@ and run_function (st: state) (mem_ref: int64 array ref) (step_count: int)
 (** Create initial state from code. The program is run with the arguments,
     its name first. *)
 let initial ?(arguments=["program"]) (code: code) : state =
-  let regs = Array.make 31 0L in
+  let regs = Array.make 32 0L in
   (* x0 = heap pointer, x1 = free list pointer 
     Each block needs 144 bytes (18 words × 8 bytes each):
     - offset 0: ref_count/next_element
@@ -799,16 +825,18 @@ let initial ?(arguments=["program"]) (code: code) : state =
   let block_size = 144 in
   regs.(0) <- 64L;                   (* heap starts at first block *)
   regs.(1) <- Int64.of_int (64 + block_size);  (* free list starts at second block *)
+  let runtime =
+    { next = runtime_base; live = []; contents = Hashtbl.create 16
+    ; output = Buffer.create 16
+    ; files = Hashtbl.create 4; streams = []
+    ; arguments = Array.of_list arguments
+    ; arenas = Hashtbl.create 4; steps = 0; jobs = [] } in
+  new_words runtime regs;
   { code; counter = 0
   ; registers = regs
   ; floats = Array.make 32 0L
   ; memory = Array.make (64 + 10 * block_size) 0L
-  ; runtime =
-      { next = runtime_base; live = []; contents = Hashtbl.create 16
-      ; output = Buffer.create 16
-      ; files = Hashtbl.create 4; streams = []
-      ; arguments = Array.of_list arguments
-      ; arenas = Hashtbl.create 4; steps = 0; jobs = [] }
+  ; runtime
   ; o_flag = false; s_flag = false; z_flag = false
   }
 

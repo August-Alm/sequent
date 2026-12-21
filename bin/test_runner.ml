@@ -223,9 +223,12 @@ let run_stages ?(trace=false) ?(print_asm=false) ?arguments
       Printf.printf "%s\n\n" (ACode.Code.emit_all asm_code)
     end;
 
-    (* Stage 12: Evaluate using Aarch64 semantics *)
+    (* Stage 12: Evaluate using Aarch64 semantics. With fewer registers
+      for values (SEQ_PLACES) a program takes more steps. *)
+    let max_steps =
+      if Sys.getenv_opt "SEQ_PLACES" = None then 50000 else 500000 in
     let result =
-      Pipe.EmitStage.eval ~trace ~max_steps:50000 ?arguments asm_code in
+      Pipe.EmitStage.eval ~trace ~max_steps ?arguments asm_code in
     if Result.is_ok result then print_endline "12. Aarch64 eval: OK";
 
     Ok result
@@ -513,34 +516,181 @@ let run_continuation_test ~name =
   | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
-(** A block waits in Register.held only where no value has that register,
-    nor one more value that a command makes. No program within the limit
-    of registers shows a slip here, so the places are looked at one by one. *)
-let run_held_register_test ~name =
+(** The places for values have no end: registers first, then words. No
+    two places are one, and none is a register that something else has:
+    a list of blocks, a scratch register, the one of a held block, sp,
+    X18. A float has a register only while the second place of its value
+    is one, and else a word that is no place and no other float's. *)
+let run_places_test ~name =
   incr test_count;
   print_endline "════════════════════════════════════════════════════════════════";
   Printf.printf "Test %d: %s\n" !test_count name;
   let module R = ACode.Register in
-  let free_up_to n =
-    List.for_all (fun m -> not (R.equal (R.location m) R.held))
-      (List.init (n + 1) Fun.id) in
-  let places = List.filter (fun n -> R.below_held n <> free_up_to n)
-    (List.init 26 Fun.id) in
-  let ctx n = List.init n (fun i ->
-    (Ident.mk ("v" ^ string_of_int i),
-     Axil.Types.AxilBase.Prd (Axil.Types.AxilTypes.Ext Common.External.Int))) in
-  let values = List.filter (fun n ->
-    Sequent.Compile_aarch64.leaves_held (ctx n) <> free_up_to (2 * n + 1))
-    (List.init 13 Fun.id) in
-  let most = List.length (List.filter (fun n ->
-    Sequent.Compile_aarch64.leaves_held (ctx n)) (List.init 13 Fun.id)) - 1 in
-  Printf.printf "held: %s, beside up to %d values\n" (R.to_string R.held) most;
-  (match places, values with
-    [], [] ->
+  let many = List.init 200 Fun.id in
+  let places = List.map R.location many in
+  let (s1, s2) = R.scratch in
+  let taken =
+    [R.heap; R.free; R.closures; R.temp; R.held; R.sp; s1; s2; R.mk 18] in
+  let float_right pos =
+    let second = R.location (2 * pos + 1) in
+    let d = R.float_location pos in
+    if R.is_slot second then
+      R.is_slot d && not (List.exists (R.equal d) places)
+      && R.slot d = R.slot second + (if R.slot second mod 3 = 0 then 2 else 1)
+    else R.to_int d = 16 + pos && R.to_int d < R.to_int R.float_temp in
+  let floats = List.init 100 R.float_location in
+  let wrong = List.filter_map (fun (what, holds) ->
+    if holds then None else Some what)
+    [ "two places are one",
+      List.length (List.sort_uniq compare (List.map R.to_int places)) = 200
+    ; "a place is a register that is taken",
+      not (List.exists (fun p -> List.exists (R.equal p) taken) places)
+    ; "the registers come first, then the words in their order",
+      List.for_all (fun n ->
+        let p = R.location n in
+        if n < R.places then not (R.is_slot p) && R.to_int p < R.to_int R.sp
+        else
+          let k = n - R.places in
+          R.is_slot p && R.slot p = k + k / 2) many
+    ; "a value can be in each register for values and in no other",
+      List.length R.for_values = R.places + 1
+      && List.for_all (fun r ->
+           R.equal r R.held
+           || List.exists (R.equal r) (List.filteri (fun n _ ->
+                n < R.places) places)) R.for_values
+    ; "the place of a float", List.for_all float_right (List.init 100 Fun.id)
+    ; "two floats in one place",
+      List.length (List.sort_uniq compare (List.map R.to_int floats)) = 100
+    ] in
+  Printf.printf "%d places are registers, the last one %s; held: %s\n"
+    R.places
+    (if R.places = 0 then "none"
+     else R.to_string (R.location (R.places - 1)))
+    (R.to_string R.held);
+  (match wrong with
+    [] ->
       Printf.printf "PASS ✓\n";
       incr pass_count
-  | n :: _, _ -> Printf.printf "FAIL ✗ (place %d)\n" n
-  | [], n :: _ -> Printf.printf "FAIL ✗ (%d values)\n" n);
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
+  print_newline ()
+
+(** A place that is a word is read into a scratch register before the
+    instruction and written from one after it: each piece of code and
+    what Slots makes of it *)
+let run_slots_test ~name =
+  incr test_count;
+  print_endline "════════════════════════════════════════════════════════════════";
+  Printf.printf "Test %d: %s\n" !test_count name;
+  let open ACode in
+  let x = Register.mk and w = Register.of_slot in
+  let sp = Register.sp in
+  let (s1, s2) = Register.scratch in
+  let (f1, _) = Register.float_scratch in
+  let call = CALL ("f", [X (w 0); D (w 1)], X (w 2), [X (w 3); X (x 4)]) in
+  let cases =
+    [ "registers alone are left as they are",
+      [ADD (x 3, x 4, x 5); FADD (x 16, x 17, x 18)],
+      [ADD (x 3, x 4, x 5); FADD (x 16, x 17, x 18)]
+    ; "a move into a word is a store",
+      [MOVR (w 0, x 3)], [STR (x 3, sp, 0)]
+    ; "a move out of a word is a load",
+      [MOVR (x 3, w 1)], [LDR (x 3, sp, 8)]
+    ; "a move between two words goes through a scratch register",
+      [MOVR (w 2, w 0)], [LDR (s1, sp, 0); STR (s1, sp, 16)]
+    ; "a move of a word to itself is none", [MOVR (w 2, w 2)], []
+    ; "what is read is loaded, what is written is stored",
+      [ADD (w 0, w 1, x 4)],
+      [LDR (s1, sp, 8); ADD (s1, s1, x 4); STR (s1, sp, 0)]
+    ; "two words that are read have a scratch register each",
+      [STR (w 0, w 1, 24)],
+      [LDR (s1, sp, 0); LDR (s2, sp, 8); STR (s1, s2, 24)]
+    ; "a word that is read twice is loaded once",
+      [CMPR (w 3, w 3)], [LDR (s1, sp, 24); CMPR (s1, s1)]
+    ; "a word that is read and written",
+      [ADDI (w 1, w 1, 7)],
+      [LDR (s1, sp, 8); ADDI (s1, s1, 7); STR (s1, sp, 8)]
+    ; "the flags of a comparison reach the branch",
+      [CMPI (w 0, 5); CSETEQ (w 1); BEQ "l"],
+      [LDR (s1, sp, 0); CMPI (s1, 5); CSETEQ s1; STR (s1, sp, 8); BEQ "l"]
+    ; "a jump to the address in a word",
+      [BR (w 0)], [LDR (s1, sp, 0); BR s1]
+    ; "a constant and an address into a word",
+      [MOVI (w 0, 9L); ADR (w 1, "l")],
+      [MOVI (s1, 9L); STR (s1, sp, 0); ADR (s1, "l"); STR (s1, sp, 8)]
+    ; "a remainder of three words is made in two steps",
+      [MSUB (w 0, w 1, w 2, w 3)],
+      [ LDR (s1, sp, 8); LDR (s2, sp, 16); MUL (s1, s1, s2)
+      ; LDR (s2, sp, 24); SUB (s1, s2, s1); STR (s1, sp, 0) ]
+    ; "a remainder of two words is one instruction",
+      [MSUB (x 3, x 2, w 1, w 0)],
+      [LDR (s1, sp, 0); LDR (s2, sp, 8); MSUB (x 3, x 2, s2, s1)]
+    ; "a float in a word",
+      [FADD (w 0, w 1, x 17); FMOVR (x 16, w 2); FMOVR (w 2, w 0)],
+      [ LDRD (f1, sp, 8); FADD (f1, f1, x 17); STRD (f1, sp, 0)
+      ; LDRD (x 16, sp, 16); LDRD (f1, sp, 0); STRD (f1, sp, 16) ]
+    ; "a float from an address that is in a word",
+      [LDRD (w 0, w 1, 24); FCVTZS (w 2, w 0)],
+      [ LDR (s1, sp, 8); LDRD (f1, s1, 24); STRD (f1, sp, 0)
+      ; LDRD (f1, sp, 0); FCVTZS (s1, f1); STR (s1, sp, 16) ]
+    ; "a call of C keeps its places", [call], [call]
+    ] in
+  let show code =
+    String.concat "; " (List.map (fun i ->
+      match i with
+        CALL (f, _, _, _) -> "CALL " ^ f
+      | i -> String.trim (Code.emit i)) code) in
+  let wrong = List.filter_map (fun (what, code, expected) ->
+    let got = Aarch64.Slots.run code in
+    Printf.printf "%s:\n  %s\n  => %s\n" what (show code) (show got);
+    if got = expected then None else Some what) cases in
+  (* The words that the entries of the program make room for *)
+  let words = Code.slot_words (List.concat_map (fun (_, _, code) -> code) cases) in
+  Printf.printf "words: %d\n" words;
+  let wrong = wrong @ (if words = 4 then [] else ["the number of words"]) in
+  (* A word that no instruction reaches from sp is refused *)
+  let refused code =
+    match Aarch64.Slots.run code with
+      exception Aarch64.Slots.Too_many _ -> true
+    | _ -> false in
+  let wrong = wrong @ List.filter_map (fun (what, holds) ->
+    if holds then None else Some what)
+    [ "the last word in reach", not (refused [MOVR (x 3, w 3999)])
+    ; "a word out of reach", refused [MOVR (x 3, w 4000)]
+    ; "a float out of reach", refused [FADD (x 16, x 17, w 4001)]
+    ; "a word out of reach in a call",
+      refused [CALL ("f", [X (x 3)], D (w 4000), [])]
+    ] in
+  (* The machine does not run what follows as text: a call of C, where
+    two pushes are below the words, and the entries of the program,
+    which make room for three words as 32 bytes *)
+  let call =
+    Code.emit (CALL ("f", [X (w 0); D (w 1); X (x 5)], X (w 2),
+      [X (x 5); X (w 3); D (x 16)])) in
+  let call_expected = String.concat "\n"
+    [ "STP X5, X5, [sp, -16]!"; "STP D16, D16, [sp, -16]!"
+    ; "MOV X1, X5"; "LDR X0, [sp, 32]"; "LDR D0, [sp, 40]"
+    ; "BL C(f)"; "STR X0, [sp, 48]"
+    ; "LDP D16, D31, [sp], 16"; "LDP X5, X2, [sp], 16" ] in
+  Printf.printf "a call of C with words:\n%s\n" call;
+  let routine =
+    Code.into_aarch64_routine "t"
+      (Aarch64.Slots.run [MOVR (w 2, x 3)] @ [LAB "thread"]) 0 in
+  let wrong = wrong @ List.filter_map (fun (what, holds) ->
+    if holds then None else Some what)
+    [ "the text of a call of C", call = call_expected
+    ; "the room that the entries make",
+      List.length (String.split_on_char '\n' routine
+        |> List.filter (( = ) "SUB sp, sp, 32")) = 2
+    ; "the room given back",
+      contains routine "\nADD sp, sp, 32\n"
+      && contains routine "\nLDR X2, [sp, 32]\n"
+      && contains routine "\nADD sp, sp, 48\n"
+    ] in
+  (match wrong with
+    [] ->
+      Printf.printf "PASS ✓\n";
+      incr pass_count
+  | what :: _ -> Printf.printf "FAIL ✗ (%s)\n" what);
   print_newline ()
 
 (** Moves made late: each piece of code and what becomes of it. A marker
@@ -656,6 +806,8 @@ let run_late_moves_test ~name =
   Printf.printf "as it was written:\n  => %s\n" (show (Some written));
   let wrong =
     wrong @ (if written = [move 4 9; B "out"] then [] else ["as written"]) in
+  (* The cases name the registers of the layout that programs have *)
+  let wrong = if Register.places < 23 then [] else wrong in
   (match wrong with
     [] ->
       Printf.printf "PASS ✓\n";

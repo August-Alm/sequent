@@ -1024,12 +1024,22 @@ let rec code_weakening_contraction
         return (update @ rest)
   | _ -> failwith "context and usage list length mismatch"
 
+(** How long a graph of moves is for so many values and one more: an
+    entry for each register, and for each word that a place or a float
+    of theirs is *)
+let graph_size (values: int) : int =
+  let last = max
+    (Register.to_int (Register.location (2 * values + 1)))
+    (Register.to_int (Register.float_location values)) in
+  1 + max 31 last
+
 (* The moves between the integer registers, and those between the float
   registers *)
 let connections (src_ctx: ctx) (tgt_ctx: ctx) (usage: (var * var list) list)
     : Register.t list list * Register.t list list =
-  let graph = Array.make 32 [] in
-  let floats = Array.make 32 [] in
+  let size = graph_size (max (List.length src_ctx) (List.length tgt_ctx)) in
+  let graph = Array.make size [] in
+  let floats = Array.make size [] in
   List.iter2 (fun (v, ct) (_, targets) ->
     if is_float_type ct then
       floats.(Register.to_int (symbol_float src_ctx v)) <-
@@ -1180,12 +1190,8 @@ let lent_copy (src_ctx: ctx) (mapping: (var * var) list)
   and the code up to the store is there a second time for it, as it is
   without a held block: see code_entry. *)
 
-(** Whether the values of a context, and one more, leave Register.held *)
-let leaves_held (ctx: ctx) : bool =
-  Register.below_held (2 * List.length ctx + 1)
-
 (** The store of a block of the kind that the code from a command comes to
-    before it branches or leaves, with Register.held free on the way: None
+    before it branches or leaves: None
     if there is none. Else, of the values kept in a block that was released
     just before, those that the store would put back as they are: under
     their names at the store, loaded if something on the way reads them.
@@ -1210,8 +1216,6 @@ let rec stores_next ~(threads: bool) (decs: dec Path.tbl) (kind: kind)
         Ident.equal c.var v && c.field = Offset.fields_per_block - 1 - i
         && (unread || tested || not (is_ext_type ct))) kept
     ) (take Offset.fields_per_block vs)) in
-  if not (leaves_held (get_ctx cmd)) then None
-  else
   match cmd with
     CLet { v; dec; xtor; args; tail_ctx; body; _ }
     when kind = Data && args <> [] && not (is_thunk xtor) ->
@@ -1415,8 +1419,9 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       (* Move args from current positions to target positions.
         args[i] should go to position (num_args - 1 - i) from end.
         We build a graph of register moves and use exchange algorithm. *)
-      let graph = Array.make 32 [] in
-      let floats = Array.make 32 [] in
+      let size = graph_size (max (List.length ctx) num_args) in
+      let graph = Array.make size [] in
+      let floats = Array.make size [] in
       let targets = ref [] in
       List.iteri (fun i (arg, ct) ->
         let src_r2 = symbol_location2 ctx arg in
@@ -1641,7 +1646,9 @@ and command_code (lmap: label_map) (switch_defs: switch_defs_map)
       (* Args are already in place at positions 0..n-1.
         We just need to move block pointer and branch.
         Use exchange graph to safely handle overlapping moves. *)
-      let graph = Array.make 32 [] in
+      let graph =
+        Array.make (graph_size (max (List.length ctx) (List.length args))) []
+      in
       (* tab_reg -> X2 (Register.temp) - save code pointer for branch *)
       if not (Register.equal tab_reg Register.temp) then
         graph.(Register.to_int tab_reg) <- Register.temp :: graph.(Register.to_int tab_reg);
@@ -2427,13 +2434,27 @@ let compile_checked ?(threaded=false) (decs: dec Path.tbl)
     with Aarch64.Late_moves.Stuck _ ->
       incr given_up;
       Aarch64.Late_moves.plain section in
-  let sections = List.map late sections in
+  (* The places beyond the registers get their words last. A definition
+    with more values at once than words can be reached is an error of
+    the program. *)
+  let sections = List.map2 (fun (path, _) section ->
+    try Aarch64.Slots.run (late section)
+    with Aarch64.Slots.Too_many values ->
+      Common.Diagnostic.fail ~code:"E0730" ~definition:(Path.name path)
+        ~notes:
+          [ "a parameter, a variable and a value that waits for its use \
+             each count" ]
+        (Printf.sprintf
+          "`%s` has more than %d values in use at once"
+          (Path.name path) values)
+  ) (Path.to_list defs) sections in
   let main_args = match Path.to_list defs with
       [] -> 0
     | (_, def) :: _ -> List.length def.params
   in
   let code = assemble 0 sections in
-  ((if entered_from_driver then code @ thread_entry else code), main_args)
+  ((if entered_from_driver then code @ Aarch64.Slots.run thread_entry
+    else code), main_args)
 
 (** Main entry point: takes unchecked definitions, checks them, and compiles.
     This is the interface used by the pipeline. The declarations are those

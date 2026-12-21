@@ -12,21 +12,28 @@
 
   The code names registers as before: a name stands for the value that
   the code as written would have there. `places` says where each is.
+
+  A name can be a word of memory as well (Register.is_slot): a place for
+  a value beyond the registers. Its value is in a register while one is
+  free, and goes to the word where the word matters. Where no register
+  is free, a value waits in a word beside: one that the code does not
+  name, since a word that it names may hold a float, and floats are not
+  followed here.
 *)
 
 open Code
 
-(** No register is left to move through, or two paths cannot agree: the
+(** No place is left to move through, or two paths cannot agree: the
     code is then used as it was written *)
 exception Stuck of string
 
-(* For the name of each register: the register that has its value, or -1
-  if it has none that is read *)
+(* For the name of each register and word: the register or word that has
+  its value, or -1 if it has none that is read *)
 type places = int array
 
-let registers = 32
-
 let number = Register.to_int
+
+let is_slot (p: int) : bool = Register.is_slot (Register.mk p)
 
 (* The lists of blocks stay where they are: the code that is not seen
   here knows them by their registers *)
@@ -36,21 +43,34 @@ let pinned (r: int) : bool =
 
 (* The registers that a value may be put into, the scratch one last *)
 let candidates : int list =
-  List.filter (fun r -> not (pinned r) && r <> 18 && r <> number Register.temp)
-    (List.init 30 Fun.id)
-  @ [number Register.temp]
+  List.map number Register.for_values @ [number Register.temp]
 
-let identity () : places = Array.init registers Fun.id
+let identity (names: int) : places = Array.init names Fun.id
 
 let occupied (where: places) (p: int) : bool = Array.exists (( = ) p) where
 
-(** A register that has no value: the one preferred, if it is such *)
+(* The last names are words beside: no instruction of the code names them *)
+let beside = 32
+
+(** A word beside that has no value, and is none of those left out *)
+let free_slot ?(but=fun _ -> false) (where: places) : int =
+  let rec find p =
+    if p >= Array.length where then raise (Stuck "no place is free")
+    else if not (occupied where p) && not (but p) then p
+    else find (p + 1) in
+  find (Array.length where - beside)
+
+(** A place that has no value: the one preferred, if it is a register for
+    values; else such a register; else the one preferred, if it is a
+    word; else a word beside *)
 let free_register (where: places) ~(prefer: int) : int =
   if List.mem prefer candidates && not (occupied where prefer) then prefer
   else
     match List.find_opt (fun p -> not (occupied where p)) candidates with
       Some p -> p
-    | None -> raise (Stuck "no register is free")
+    | None ->
+        if is_slot prefer && not (occupied where prefer) then prefer
+        else free_slot where
 
 (** The integer registers that an instruction reads *)
 let reads : instruction -> Register.t list = function
@@ -71,6 +91,19 @@ let writes : instruction -> Register.t option = function
   | ADDI (d, _, _) | SUBI (d, _, _) | EORI (d, _, _) | MOVR (d, _)
   | ADR (d, _) | MOVI (d, _) | LDR (d, _, _) | LDRB (d, _, _)
   | FMOVXD (d, _) | FCVTZS (d, _) | CSETMI d | CSETEQ d | CSETLT d -> Some d
+  | _ -> None
+
+(** The float registers that an instruction reads *)
+let float_reads : instruction -> Register.t list = function
+    FMOVR (_, n) | FMOVXD (_, n) | FCVTZS (_, n) | STRD (n, _, _) -> [n]
+  | FADD (_, n, m) | FSUB (_, n, m) | FMUL (_, n, m) | FDIV (_, n, m)
+  | FCMP (n, m) -> [n; m]
+  | _ -> []
+
+(** The float register that an instruction writes *)
+let float_writes : instruction -> Register.t option = function
+    FMOVR (d, _) | FADD (d, _, _) | FSUB (d, _, _) | FMUL (d, _, _)
+  | FDIV (d, _, _) | LDRD (d, _, _) | FMOVDX (d, _) | SCVTF (d, _) -> Some d
   | _ -> None
 
 (** The instruction with r applied to the integer registers that it reads
@@ -138,18 +171,18 @@ let moves_between ?(spare=[]) (now: places) (then_: places) : code =
         move d s;
         pending := List.filter (fun m -> m <> (d, s)) !pending
     | None ->
-        (* Only rings are left: one value waits in a register beside *)
+        (* Only rings are left: one value waits in a place beside *)
         let (_, s) = List.hd !pending in
-        let beside =
-          match List.find_opt (fun p ->
-            not (occupied then_ p) && not (List.mem p spare)
-            && not (List.exists (fun (d, s) -> d = p || s = p) !pending)
-          ) candidates with
+        let usable p =
+          not (occupied then_ p) && not (List.mem p spare)
+          && not (List.exists (fun (d, s) -> d = p || s = p) !pending) in
+        let through =
+          match List.find_opt usable candidates with
             Some p -> p
-          | None -> raise (Stuck "no register to move through") in
-        move beside s;
+          | None -> free_slot ~but:(fun p -> not (usable p)) then_ in
+        move through s;
         pending := List.map (fun (d, s') ->
-          (d, if s' = s then beside else s')) !pending
+          (d, if s' = s then through else s')) !pending
   done;
   List.rev !code
 
@@ -161,6 +194,21 @@ let run ~(entered: string -> bool) (code: code) : code =
   let taken = List.filter_map (function ADR (_, l) -> Some l | _ -> None) code in
   let outside (l: string) : bool =
     entered l || List.mem l taken || not (List.mem l defined) in
+  (* The names: every register, the words that the code names, as places
+    of ints or of floats, and the words beside *)
+  let names =
+    let of_places = List.map (function X r | D r -> r) in
+    let named = function
+        CALL (_, args, result, live) -> of_places (result :: args @ live)
+      | LIVE live -> live
+      | PUT (d, s) -> [d; s]
+      | i ->
+          reads i @ Option.to_list (writes i)
+          @ float_reads i @ Option.to_list (float_writes i) in
+    List.fold_left (fun n i ->
+      List.fold_left (fun n r -> max n (number r + 1)) n (named i)) 32 code
+    + beside in
+  let identity () = identity names in
   let out = ref [] in
   let emit (i: instruction) = out := i :: !out in
   (* Where the values are, unless the code here is not reached from above *)
@@ -238,7 +286,14 @@ let run ~(entered: string -> bool) (code: code) : code =
       let shared () =
         Array.exists Fun.id
           (Array.mapi (fun other q -> other <> name && q = p) where) in
-      if p >= 0 && not (shared ()) then Register.mk p
+      if p >= 0 && not (shared ()) && is_slot p then begin
+        (* What is new goes to a register, if one is free *)
+        where.(name) <- -1;
+        let q = free_register where ~prefer:p in
+        where.(name) <- q;
+        Register.mk q
+      end
+      else if p >= 0 && not (shared ()) then Register.mk p
       else if p = name then begin
         (* The other names for the old value go elsewhere *)
         Array.iteri (fun other q ->

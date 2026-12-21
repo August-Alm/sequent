@@ -2366,4 +2366,60 @@ let main: int =
   + fibs(()) + unboxed(make(0))
     |};
 
+  (* Test 91: Twelve strings as the arguments of one call are more
+    values than registers hold. They go around five times, and each is
+    freed. *)
+  run_test ~libs
+    ~name: "More values than registers: twelve strings"
+    ~expected: 330
+    {|
+open Stdlib
+
+let weigh(s: string)(k: int): int =
+  let n = Str.length(&s) in
+  let _ = Str.free(s) in
+  n * k
+
+let turn(n: int)(s1: string)(s2: string)(s3: string)(s4: string)
+    (s5: string)(s6: string)(s7: string)(s8: string)(s9: string)
+    (s10: string)(s11: string)(s12: string): int =
+  if(n == 0) then
+    weigh(s1)(1) + weigh(s2)(2) + weigh(s3)(3) + weigh(s4)(4)
+    + weigh(s5)(5) + weigh(s6)(6) + weigh(s7)(7) + weigh(s8)(8)
+    + weigh(s9)(9) + weigh(s10)(10) + weigh(s11)(11) + weigh(s12)(12)
+  else
+    turn(n - 1)(s2)(s3)(s4)(s5)(s6)(s7)(s8)(s9)(s10)(s11)(s12)(s1)
+
+let main: int =
+  turn(5)("one")("two")("three")("four")("five")("six")("seven")("eight")
+    ("nine")("ten")("eleven")("twelve")
+    |};
+
+  (* Test 92: Jobs with more values than registers hold: each job has
+    words of its own for them *)
+  run_test ~libs
+    ~name: "More values than registers: in the jobs of Par"
+    ~expected: 5468
+    {|
+open Stdlib
+
+let spin(n: int)(a1: int)(a2: int)(a3: int)(a4: int)(a5: int)(a6: int)
+    (a7: int)(a8: int)(a9: int)(a10: int)(a11: int)(a12: int)(a13: int)
+    (a14: int): int =
+  if(n == 0) then
+    a1 + 2 * a2 + 3 * a3 + 4 * a4 + 5 * a5 + 6 * a6 + 7 * a7 + 8 * a8
+    + 9 * a9 + 10 * a10 + 11 * a11 + 12 * a12 + 13 * a13 + 14 * a14
+  else
+    spin(n - 1)(a2)(a3)(a4)(a5)(a6)(a7)(a8)(a9)(a10)(a11)(a12)(a13)(a14)
+      (a1 + n)
+
+let upto(n: int)(acc: list(int)): list(int) =
+  if(n == 0) then acc else upto(n - 1)(List.cons(n)(acc))
+
+let main: int =
+  List.sum(Par.run(Par.fanout_list(
+    fun(x: int) => spin(x)(x)(2)(3)(4)(5)(6)(7)(8)(9)(10)(11)(12)(13)(14))
+    (upto(6)(List.nil))))
+    |};
+
   print_summary ()

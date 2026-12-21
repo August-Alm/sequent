@@ -7083,7 +7083,7 @@ let main: int = work(7)(0) + sum(upto(100)(nil))(0)
     |};
 
   (* Test 267 *)
-  run_held_register_test ~name: "The register of a held block is free";
+  run_places_test ~name: "The places for values: registers, then words";
 
   (* Test 268 *)
   run_late_moves_test ~name: "Moves between registers are made late";
@@ -8419,6 +8419,204 @@ let main: int =
 let main: int =
   let p = (1, 2) in
   3
+    |};
+
+  (* Test 297 *)
+  run_slots_test ~name: "A place beyond the registers is a word";
+
+  (* Test 298: Twenty ints and a counter are more values than registers
+    hold: the last ones are in words. They go around by one at a step,
+    and at every third step they are turned over. *)
+  run_test
+    ~name: "More values than registers: ints that go around"
+    ~expected: 6924
+    {|
+let spin(n: int)(a1: int)(a2: int)(a3: int)(a4: int)(a5: int)(a6: int)
+    (a7: int)(a8: int)(a9: int)(a10: int)(a11: int)(a12: int)(a13: int)
+    (a14: int)(a15: int)(a16: int)(a17: int)(a18: int)(a19: int)
+    (a20: int): int =
+  if(n == 0) then
+    a1 + 2 * a2 + 3 * a3 + 4 * a4 + 5 * a5 + 6 * a6 + 7 * a7 + 8 * a8
+    + 9 * a9 + 10 * a10 + 11 * a11 + 12 * a12 + 13 * a13 + 14 * a14
+    + 15 * a15 + 16 * a16 + 17 * a17 + 18 * a18 + 19 * a19 + 20 * a20
+  else if(n % 3 == 0) then
+    spin(n - 1)(a20)(a19)(a18)(a17)(a16)(a15)(a14)(a13)(a12)(a11)(a10)
+      (a9)(a8)(a7)(a6)(a5)(a4)(a3)(a2)(a1)
+  else
+    spin(n - 1)(a2)(a3)(a4)(a5)(a6)(a7)(a8)(a9)(a10)(a11)(a12)(a13)(a14)
+      (a15)(a16)(a17)(a18)(a19)(a20)(a1 + n)
+
+let main: int =
+  spin(25)(1)(2)(3)(4)(5)(6)(7)(8)(9)(10)(11)(12)(13)(14)(15)(16)(17)(18)
+    (19)(20)
+    |};
+
+  (* Test 299: Thirteen lists, two places each. The first one grows and
+    goes to the end; the sums at the end are taken while the other lists
+    wait in the blocks of continuations. *)
+  run_test
+    ~name: "More values than registers: lists that go around"
+    ~expected: 3984
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let sum(xs: list(int))(acc: int): int =
+  match xs with
+  { nil => acc
+  ; cons(x)(rest) => sum(rest)(acc + x)
+  }
+
+let turn(n: int)(l1: list(int))(l2: list(int))(l3: list(int))
+    (l4: list(int))(l5: list(int))(l6: list(int))(l7: list(int))
+    (l8: list(int))(l9: list(int))(l10: list(int))(l11: list(int))
+    (l12: list(int))(l13: list(int)): int =
+  if(n == 0) then
+    sum(l1)(0) + 2 * sum(l2)(0) + 3 * sum(l3)(0) + 4 * sum(l4)(0)
+    + 5 * sum(l5)(0) + 6 * sum(l6)(0) + 7 * sum(l7)(0) + 8 * sum(l8)(0)
+    + 9 * sum(l9)(0) + 10 * sum(l10)(0) + 11 * sum(l11)(0)
+    + 12 * sum(l12)(0) + 13 * sum(l13)(0)
+  else
+    turn(n - 1)(l2)(l3)(l4)(l5)(l6)(l7)(l8)(l9)(l10)(l11)(l12)(l13)
+      (cons(n)(l1))
+
+let main: int =
+  turn(30)(cons(1)(nil))(cons(2)(nil))(cons(3)(nil))(cons(4)(nil))
+    (cons(5)(nil))(cons(6)(nil))(cons(7)(nil))(cons(8)(nil))(cons(9)(nil))
+    (cons(10)(nil))(cons(11)(nil))(cons(12)(nil))(cons(13)(nil))
+    |};
+
+  (* Test 300: Fourteen floats: the last ones have no float register.
+    The halves stay exact, so the sum times 1024 is a whole number. *)
+  run_test
+    ~name: "More values than registers: floats that go around"
+    ~expected: 892292
+    {|
+let wave(n: int)(x1: float)(x2: float)(x3: float)(x4: float)(x5: float)
+    (x6: float)(x7: float)(x8: float)(x9: float)(x10: float)(x11: float)
+    (x12: float)(x13: float)(x14: float): float =
+  if(n == 0) then
+    x1 + 2.0 * x2 + 3.0 * x3 + 4.0 * x4 + 5.0 * x5 + 6.0 * x6 + 7.0 * x7
+    + 8.0 * x8 + 9.0 * x9 + 10.0 * x10 + 11.0 * x11 + 12.0 * x12
+    + 13.0 * x13 + 14.0 * x14
+  else if(n % 4 == 0) then
+    wave(n - 1)(x14)(x13)(x12)(x11)(x10)(x9)(x8)(x7)(x6)(x5)(x4)(x3)(x2)
+      (x1)
+  else
+    wave(n - 1)(x2)(x3)(x4)(x5)(x6)(x7)(x8)(x9)(x10)(x11)(x12)(x13)(x14)
+      (x1 * 0.5 + Unsafe.to_float(n))
+
+let main: int =
+  Unsafe.to_int(
+    wave(30)(1.0)(2.0)(3.0)(4.0)(5.0)(6.0)(7.0)(8.0)(9.0)(10.0)(11.0)
+      (12.0)(13.0)(14.0) * 1024.0)
+    |};
+
+  (* Test 301: A constructor with seventeen fields, built and matched,
+    and a closure over seventeen values, called twice *)
+  run_test
+    ~name: "More values than registers: fields and captured values"
+    ~expected: 11325
+    {|
+data wide: type where
+  { wide: int -> int -> int -> int -> int -> int -> int -> int -> int
+      -> int -> int -> int -> int -> int -> int -> int -> float -> wide
+  }
+
+let total(w: wide): int =
+  match w with
+  { wide(a1)(a2)(a3)(a4)(a5)(a6)(a7)(a8)(a9)(a10)(a11)(a12)(a13)(a14)
+      (a15)(a16)(x) =>
+      a1 + 2 * a2 + 3 * a3 + 4 * a4 + 5 * a5 + 6 * a6 + 7 * a7 + 8 * a8
+      + 9 * a9 + 10 * a10 + 11 * a11 + 12 * a12 + 13 * a13 + 14 * a14
+      + 15 * a15 + 16 * a16 + Unsafe.to_int(x * 8.0)
+  }
+
+let build(k: int)(a1: int)(a2: int)(a3: int)(a4: int)(a5: int)(a6: int)
+    (a7: int)(a8: int)(a9: int)(a10: int)(a11: int)(a12: int)(a13: int)
+    (a14: int)(a15: int)(a16: int)(x: float): wide =
+  wide(a16 + k)(a15)(a14)(a13)(a12)(a11)(a10)(a9)(a8)(a7)(a6)(a5)(a4)
+    (a3)(a2)(a1)(x + 0.5)
+
+let capture(a1: int)(a2: int)(a3: int)(a4: int)(a5: int)(a6: int)
+    (a7: int)(a8: int)(a9: int)(a10: int)(a11: int)(a12: int)(a13: int)
+    (a14: int)(a15: int)(a16: int)(x: float): int -> int =
+  fun k =>
+    k * (a1 + 2 * a2 + 3 * a3 + 4 * a4 + 5 * a5 + 6 * a6 + 7 * a7
+      + 8 * a8 + 9 * a9 + 10 * a10 + 11 * a11 + 12 * a12 + 13 * a13
+      + 14 * a14 + 15 * a15 + 16 * a16)
+    + Unsafe.to_int(x * 4.0)
+
+let main: int =
+  let f =
+    capture(1)(2)(3)(4)(5)(6)(7)(8)(9)(10)(11)(12)(13)(14)(15)(16)(2.5) in
+  total(build(3)(1)(2)(3)(4)(5)(6)(7)(8)(9)(10)(11)(12)(13)(14)(15)(16)
+    (1.25))
+  + f(2) + f(5)
+    |};
+
+  (* Test 302: Calls of C while sixteen values wait. The newest values
+    are in words: arguments and results of the calls among them, ints
+    and floats. *)
+  run_test
+    ~name: "More values than registers: calls of C"
+    ~expected: 3929
+    {|
+let extern pow(x: float)(y: float): float = "pow"
+let extern sqrt(x: float): float = "sqrt"
+
+let calls(n: int)(a1: int)(a2: int)(a3: int)(a4: int)(a5: int)(a6: int)
+    (a7: int)(a8: int)(a9: int)(a10: int)(a11: int)(a12: int)(a13: int)
+    (x: float)(y: float): int =
+  let p = Unsafe.words(3) in
+  let _ = Unsafe.poke(p)(a13 + n) in
+  let _ = Unsafe.poke(Unsafe.slot(p)(1))(a12) in
+  let r = pow(x)(y) in
+  let s = sqrt(r + x) in
+  let q = Unsafe.peek(p) + Unsafe.peek(Unsafe.slot(p)(1)) in
+  let _ = Unsafe.release(p) in
+  let t =
+    a1 + 2 * a2 + 3 * a3 + 4 * a4 + 5 * a5 + 6 * a6 + 7 * a7 + 8 * a8
+    + 9 * a9 + 10 * a10 + 11 * a11 + 12 * a12 + 13 * a13 + q
+    + Unsafe.to_int(s * 100.0) in
+  if(n == 0) then t
+  else
+    calls(n - 1)(a2)(a3)(a4)(a5)(a6)(a7)(a8)(a9)(a10)(a11)(a12)(a13)
+      (a1 + t % 7)(y)(x + 1.0)
+
+let main: int =
+  calls(4)(1)(2)(3)(4)(5)(6)(7)(8)(9)(10)(11)(12)(13)(2.0)(3.0)
+    |};
+
+  (* Test 303: An if on each of twelve parameters: what goes on after an
+    if has them all, and the counter and the sum *)
+  run_test
+    ~name: "More values than registers: an if on each parameter"
+    ~expected: 360448
+    {|
+let ifs(n: int)(acc: int)(a1: int)(a2: int)(a3: int)(a4: int)(a5: int)
+    (a6: int)(a7: int)(a8: int)(a9: int)(a10: int)(a11: int)(a12: int)
+    : int =
+  let acc = if(a1 < n) then acc + a1 else acc * 2 in
+  let acc = if(a2 < n) then acc + a2 else acc * 2 in
+  let acc = if(a3 < n) then acc + a3 else acc * 2 in
+  let acc = if(a4 < n) then acc + a4 else acc * 2 in
+  let acc = if(a5 < n) then acc + a5 else acc * 2 in
+  let acc = if(a6 < n) then acc + a6 else acc * 2 in
+  let acc = if(a7 < n) then acc + a7 else acc * 2 in
+  let acc = if(a8 < n) then acc + a8 else acc * 2 in
+  let acc = if(a9 < n) then acc + a9 else acc * 2 in
+  let acc = if(a10 < n) then acc + a10 else acc * 2 in
+  let acc = if(a11 < n) then acc + a11 else acc * 2 in
+  let acc = if(a12 < n) then acc + a12 else acc * 2 in
+  if(n == 0) then acc
+  else
+    ifs(n - 1)(acc % 1000)(a2)(a3)(a4)(a5)(a6)(a7)(a8)(a9)(a10)(a11)(a12)
+      (a1 + 1)
+
+let main: int = ifs(9)(1)(1)(2)(3)(4)(5)(6)(7)(8)(9)(10)(11)(12)
     |};
 
   print_summary ()

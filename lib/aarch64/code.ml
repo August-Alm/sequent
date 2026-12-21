@@ -9,33 +9,37 @@ module Register: sig
     val mk: int -> t
     val to_int: t -> int
     val equal: t -> t -> bool
-    val range: t list
     val reserved: int
+    val places: int
     val location: int -> t
     val float_location: int -> t
     val float_temp: t
     val held: t
-    val below_held: int -> bool
+    val for_values: t list
     val temp: t
     val heap: t
     val free: t
     val closures: t
     val return1: t
     val return2: t
+    val sp: t
+    val scratch: t * t
+    val float_scratch: t * t
+    val is_slot: t -> bool
+    val slot: t -> int
+    val of_slot: int -> t
     val to_string: t -> string
     val float_string: t -> string
 end = struct
   type t = int
 
   let mk n =
-    if n > 31 || n < 0 then failwith "register number out of bounds"
+    if n < 0 then failwith "register number out of bounds"
     else n
 
   let to_int r = r
 
   let equal r1 r2 = (r1 = r2)
-
-  let range = List.init 32 mk
 
   (**
     - x2 is used for our purposes
@@ -54,33 +58,72 @@ end = struct
   let return1: t = mk 0
   let return2: t = mk 1
 
-  (** The register of place n for values, after the reserved ones. X18 is
-      none of them: the platform keeps it, and macOS clears it whenever it
-      switches threads. X29 is the last one. *)
-  let location n =
-    let r = reserved + n in
-    let r = if r >= 18 then r + 1 else r in
-    if r > 29 then failwith "more values in use than registers" else mk r
+  (** The base of the words for values that have no register: see Slots.
+      Compiled code moves it only around a call of C. *)
+  let sp: t = mk 31
 
-  (** The float register of the value at place n: D16 and up, which a C
-      function may overwrite. D0 to D7 are for its arguments and for
-      scratch, D31 for exchanges. *)
+  (** For Slots alone: they hold nothing from one instruction to the next *)
+  let scratch: t * t = (mk 28, mk 29)
+
+  (** The same among the float registers, where C has its arguments *)
+  let float_scratch: t * t = (mk 0, mk 1)
+
+  (* A name from here on is a word of memory *)
+  let first_slot = 32
+
+  let is_slot r = r >= first_slot
+
+  (** The number of the word, from 0 *)
+  let slot r =
+    if is_slot r then r - first_slot else failwith "a register is no word"
+
+  let of_slot k = mk (first_slot + k)
+
+  (** How many places for values are registers: X3 to X26 without X18,
+      which the platform keeps and macOS clears whenever it switches
+      threads. SEQ_PLACES makes them fewer, for tests. *)
+  let places =
+    match Option.bind (Sys.getenv_opt "SEQ_PLACES") int_of_string_opt with
+      Some n when n >= 0 && n < 23 -> n
+    | _ -> 23
+
+  (** Place n for values: there is no last one. The places after the
+      registers are words: of every three words two are for places, the
+      third one for a float. *)
+  let location n =
+    if n < places then
+      let r = reserved + n in
+      mk (if r >= 18 then r + 1 else r)
+    else
+      let k = n - places in
+      of_slot (3 * (k / 2) + k mod 2)
+
+  (** Where the float of the value at position n is: in D16 and up, which
+      a C function may overwrite, while the second place of the value is a
+      register, and else in a word that no place has. The ints and the
+      floats are moved apart, so they share no word. D31 is for
+      exchanges. *)
   let float_location n =
-    if n > 13 then failwith "more values in use than registers"
-    else mk (16 + n)
+    if 2 * n + 1 < places then mk (16 + n)
+    else of_slot (3 * ((2 * n + 1 - places) / 2) + 2)
 
   let float_temp: t = mk 31
 
   (** A block waits here between its release and the store that takes it
-      again, in code whose values leave the last place free *)
-  let held: t = location 25
+      again: the place of no value *)
+  let held: t = mk 27
 
-  (** Whether the places up to n are other registers than held *)
-  let below_held n = n < 25
+  (** The registers that can hold a value *)
+  let for_values: t list = List.init places location @ [held]
 
-  let to_string r = "X" ^ string_of_int r
+  let to_string r =
+    if r = sp then "sp"
+    else if is_slot r then "slot" ^ string_of_int (slot r)
+    else "X" ^ string_of_int r
 
-  let float_string r = "D" ^ string_of_int r
+  let float_string r =
+    if is_slot r then "slot" ^ string_of_int (slot r)
+    else "D" ^ string_of_int r
 end
 
 (* Where a value of an external type is: an int in an integer register, a
@@ -205,6 +248,20 @@ end
 
 module Code = struct
 
+  (** How many words above sp the code reads and writes: see Slots *)
+  let slot_words (code: code) : int =
+    let of_place = function
+        X r | D r -> if Register.is_slot r then Register.slot r + 1 else 0 in
+    List.fold_left (fun words i ->
+      max words (match i with
+        (LDR (_, base, offset) | STR (_, base, offset)
+        | LDRD (_, base, offset) | STRD (_, base, offset))
+          when Register.equal base Register.sp ->
+          offset / 8 + 1
+      | CALL (_, args, res, _) ->
+          List.fold_left max (of_place res) (List.map of_place args)
+      | _ -> 0)) 0 code
+
   (** A constant in 16-bit chunks: the first one that is not 0 clears the
       rest of the register, the others are set one by one.
       Treats values as unsigned bit patterns for encoding. *)
@@ -230,7 +287,9 @@ module Code = struct
       use and not a scratch register.
       The ints go to X0, X1, ..: by plain moves, or over the stack if a
       move would overwrite an argument that is still to be moved. The
-      floats go to D0, D1, .., which hold no values. *)
+      floats go to D0, D1, .., which hold no values. A value that is in a
+      word (see Slots) is read from there as an argument, is written
+      there as the result, and needs no push. *)
   let emit_call name args res live =
     let x = Register.to_string in
     let d = Register.float_string in
@@ -242,28 +301,46 @@ module Code = struct
       | [a] -> [(a, a)]
       | [] -> []
     in
-    let saved = pairs (List.filter overwritten (ints live)) in
-    let saved_floats = pairs (floats live) in
+    (* A value in a word stays there over the call *)
+    let in_register r = not (Register.is_slot r) in
+    let saved =
+      pairs (List.filter overwritten (List.filter in_register (ints live))) in
+    let saved_floats = pairs (List.filter in_register (floats live)) in
+    (* The word of a value, from where sp is between the pushes and the
+      pops *)
+    let word r =
+      Offset.address (Register.slot r)
+      + 16 * (List.length saved + List.length saved_floats) in
     let push name (a, b) =
       Printf.sprintf "STP %s, %s, [sp, -16]!" (name a) (name b) in
     let pop name temp (a, b) =
       Printf.sprintf "LDP %s, %s, [sp], 16" (name a)
         (name (if Register.equal a b then temp else b)) in
-    let targets = List.mapi (fun i _ -> Register.mk i) (ints args) in
+    let targets = List.mapi (fun i arg -> (Register.mk i, arg)) (ints args) in
+    let (from_words, from_registers) =
+      List.partition (fun (_, arg) -> Register.is_slot arg) targets in
     let clash =
-      List.exists Fun.id
-        (List.mapi (fun i arg -> Register.to_int arg < i) (ints args)) in
+      List.exists (fun (t, arg) -> Register.to_int arg < Register.to_int t)
+        from_registers in
+    (* The words are read last: no register that is still to be moved is
+      their target then *)
     let moves =
-      if clash then
-        List.map (fun arg ->
-          Printf.sprintf "STR %s, [sp, -16]!" (x arg)) (ints args) @
-        List.rev_map (fun t -> Printf.sprintf "LDR %s, [sp], 16" (x t)) targets
+      (if clash then
+        List.map (fun (_, arg) ->
+          Printf.sprintf "STR %s, [sp, -16]!" (x arg)) from_registers @
+        List.rev_map (fun (t, _) ->
+          Printf.sprintf "LDR %s, [sp], 16" (x t)) from_registers
       else
-        List.map2 (fun t arg -> Printf.sprintf "MOV %s, %s" (x t) (x arg))
-          targets (ints args)
+        List.map (fun (t, arg) ->
+          Printf.sprintf "MOV %s, %s" (x t) (x arg)) from_registers) @
+      List.map (fun (t, arg) ->
+        Printf.sprintf "LDR %s, [sp, %d]" (x t) (word arg)) from_words
     in
     let float_moves = List.mapi (fun i arg ->
-      Printf.sprintf "FMOV %s, %s" (d (Register.mk i)) (d arg)) (floats args) in
+      if Register.is_slot arg then
+        Printf.sprintf "LDR %s, [sp, %d]" (d (Register.mk i)) (word arg)
+      else Printf.sprintf "FMOV %s, %s" (d (Register.mk i)) (d arg)
+    ) (floats args) in
     String.concat "\n"
       (List.map (push x) saved @
        List.map (push d) saved_floats @
@@ -271,7 +348,11 @@ module Code = struct
        float_moves @
        [ "BL C(" ^ name ^ ")"
        ; (match res with
-           X r -> Printf.sprintf "MOV %s, %s" (x r) (x Register.return1)
+           X r when Register.is_slot r ->
+             Printf.sprintf "STR %s, [sp, %d]" (x Register.return1) (word r)
+         | X r -> Printf.sprintf "MOV %s, %s" (x r) (x Register.return1)
+         | D r when Register.is_slot r ->
+             Printf.sprintf "STR %s, [sp, %d]" (d (Register.mk 0)) (word r)
          | D r -> Printf.sprintf "FMOV %s, %s" (d r) (d (Register.mk 0)))
        ] @
        List.rev_map (pop d Register.float_temp) saved_floats @
@@ -348,20 +429,33 @@ module Code = struct
     "#define C(name) name\n" ^
     "#endif"
 
-  let rec move_params n =
-    let x i = Register.to_string (Register.mk i) in
-    match n with
-      0 -> ""
-    | 1 -> "MOV " ^ x 4 ^ "," ^ x 1
-    | 2 -> "MOV " ^ x 6 ^ "," ^ x 2 ^ "\n" ^ move_params 1
-    | 3 -> "MOV " ^ x 8 ^ "," ^ x 3 ^ "\n" ^ move_params 2
-    | 4 -> "MOV " ^ x 10 ^ "," ^ x 4 ^ "\n" ^ move_params 3
-    | 5 -> "MOV " ^ x 12 ^ "," ^ x 5 ^ "\n" ^ move_params 4
-    | 6 -> "MOV " ^ x 14 ^ "," ^ x 6 ^ "\n" ^ move_params 5
-    | 7 -> "MOV " ^ x 16 ^ "," ^ x 7 ^ "\n" ^ move_params 6
-    | _ -> failwith "too many arguments for main"
+  (** sp down or up by so many bytes: in the two steps that an
+      instruction takes them in *)
+  let move_sp (op: string) (bytes: int) : string =
+    let low = bytes land 0xFFF in
+    (if bytes - low > 0 then Printf.sprintf "%s sp, sp, %d\n" op (bytes - low)
+     else "") ^
+    (if low > 0 then Printf.sprintf "%s sp, sp, %d\n" op low else "")
 
-  let setup arg_num =
+  (** A register, by its name, to a place for values *)
+  let to_place (place: Register.t) (source: string) : string =
+    if Register.is_slot place then
+      Printf.sprintf "STR %s, [sp, %d]" source
+        (Offset.address (Register.slot place))
+    else "MOV " ^ Register.to_string place ^ "," ^ source
+
+  (** The parameters of main come in X1, X2, ..: each goes to the second
+      place of its value, the last one first, which overwrites none that
+      is still to go *)
+  let move_params n =
+    if n > 7 then failwith "too many arguments for main";
+    String.concat "\n" (List.init n (fun i ->
+      let k = n - i in
+      to_place (Register.location (2 * k - 1)) ("X" ^ string_of_int k)))
+
+  (** area: the bytes for the words of values, which are above sp while
+      the program runs *)
+  let setup arg_num area =
     ".text\n" ^
     "  .global asm_main0, _asm_main0\n" ^
     "  .global asm_main1, _asm_main1\n" ^
@@ -404,13 +498,14 @@ module Code = struct
     "STR X28, [sp, -16]!\n" ^
     "STR X29, [sp, -16]!\n" ^
     "STR X30, [sp, -16]!\n" ^
+    move_sp "SUB" area ^
     "\n" ^
     "// move parameters into place\n" ^
     move_params arg_num ^
     "\n" ^
     "// a parameter has no block: main() has one of type unit, and drops it\n" ^
     String.concat "" (List.init arg_num (fun i ->
-      "MOV " ^ Register.to_string (Register.location (2 * i)) ^ ",XZR\n")) ^
+      to_place (Register.location (2 * i)) "XZR" ^ "\n")) ^
     "// initialize free pointer\n" ^
     "MOV " ^ Register.to_string Register.free ^ "," ^ Register.to_string Register.heap ^
     "\n" ^
@@ -419,10 +514,11 @@ module Code = struct
     "// no closure has given a block back\n" ^
     "MOV " ^ Register.to_string Register.closures ^ ",XZR"
 
-  let cleanup =
+  let cleanup area =
     "// cleanup\n" ^
     "cleanup:" ^
     "\n" ^
+    move_sp "ADD" area ^
     "// restore registers\n" ^
     "LDR X30, [sp], 16\n" ^
     "LDR X29, [sp], 16\n" ^
@@ -450,10 +546,12 @@ module Code = struct
       The function comes back to thread_end with its result in the
       register of an int that is alone; the lists as they are then go back
       to the three words. A program that runs no jobs has no label thread,
-      and nothing calls this. *)
-  let thread ~(jobs: bool) =
+      and nothing calls this. area: as for setup; a job has its own words,
+      below what the code that runs it has on the stack. *)
+  let thread ~(jobs: bool) ~(area: int) =
     let x = Register.to_string in
     let saved = List.init 15 (fun i -> 16 + i) in
+    let result = Register.location 1 in
     "  .global asm_thread, _asm_thread\n" ^
     "asm_thread:\n" ^
     "_asm_thread:\n" ^
@@ -462,13 +560,18 @@ module Code = struct
       String.concat "" (List.map (fun n ->
         Printf.sprintf "STR X%d, [sp, -16]!\n" n) saved) ^
       "STR " ^ x Register.heap ^ ", [sp, -16]!\n" ^
+      move_sp "SUB" area ^
       "B thread\n" ^
       "thread_end:\n" ^
-      "LDR " ^ x Register.temp ^ ", [sp], 16\n" ^
+      Printf.sprintf "LDR %s, [sp, %d]\n" (x Register.temp) area ^
       "STR " ^ x Register.heap ^ ", [" ^ x Register.temp ^ ", 0]\n" ^
       "STR " ^ x Register.free ^ ", [" ^ x Register.temp ^ ", 8]\n" ^
       "STR " ^ x Register.closures ^ ", [" ^ x Register.temp ^ ", 16]\n" ^
-      "MOV X0, " ^ x (Register.location 1) ^ "\n" ^
+      (if Register.is_slot result then
+        Printf.sprintf "LDR X0, [sp, %d]\n"
+          (Offset.address (Register.slot result))
+       else "MOV X0, " ^ x result ^ "\n") ^
+      move_sp "ADD" (area + 16) ^
       String.concat "" (List.rev_map (fun n ->
         Printf.sprintf "LDR X%d, [sp], 16\n" n) saved) ^
       "RET"
@@ -503,15 +606,16 @@ module Code = struct
 
   let into_aarch64_routine name prog arg_num =
     let jobs = List.mem (LAB "thread") prog in
+    let area = 16 * ((slot_words prog + 1) / 2) in
     header name ^
     "\n\n" ^
-    setup arg_num ^ "\n\n" ^
+    setup arg_num area ^ "\n\n" ^
     " // actual code" ^
     emit_all prog ^
     "\n" ^
-    cleanup ^
+    cleanup area ^
     "\n\n" ^
-    thread ~jobs ^
+    thread ~jobs ~area ^
     (if List.mem MORE prog then "\n\n" ^ more_blocks else "")
 
 end
