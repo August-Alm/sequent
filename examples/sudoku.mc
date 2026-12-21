@@ -205,11 +205,6 @@ let main(): int =
       |> Par.fanout_stream(Sodoku.solve_from_str)
       |> Par.run
       |> Stream.sum_by(solved)
-    (*
-      let results =
-        Par.run(Par.fanout_stream(Sodoku.solve_from_str)(puzzles)) in
-      Stream.sum_by(solved)(results)
-    *)
   ; Option.none =>
       let _ = Io.print("No puzzles in examples/inputs.txt\n") in
       0
