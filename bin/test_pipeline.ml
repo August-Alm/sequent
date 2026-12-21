@@ -8619,4 +8619,59 @@ let ifs(n: int)(acc: int)(a1: int)(a2: int)(a3: int)(a4: int)(a5: int)
 let main: int = ifs(9)(1)(1)(2)(3)(4)(5)(6)(7)(8)(9)(10)(11)(12)
     |};
 
+  (* Test 304: t |> f is f(t). It takes its operands from the left and
+    is below every other operator; a call on the right takes t as its
+    last argument. *)
+  run_test
+    ~name: "t |> f: a call written the other way round"
+    ~expected: 1461
+    {|
+data list: type -> type where
+  { nil: {a} list(a)
+  ; cons: {a} a -> list(a) -> list(a)
+  }
+
+let inc(n: int): int = n + 1
+
+let double(n: int): int = n * 2
+
+let sub(a: int)(b: int): int = a - b
+
+let id{a}(x: a): a = x
+
+let flag(b: bool): int = if(b) then 1 else 0
+
+let upto(n: int)(acc: list(int)): list(int) =
+  if(n == 0) then acc else upto(n - 1)(cons(n)(acc))
+
+let map(f: int -> int)(xs: list(int)): list(int) =
+  match xs with
+  { nil => nil
+  ; cons(x)(rest) => cons(f(x))(map(f)(rest))
+  }
+
+let sum(acc: int)(xs: list(int)): int =
+  match xs with
+  { nil => acc
+  ; cons(x)(rest) => sum(acc + x)(rest)
+  }
+
+let main: int =
+  let a = 3 |> inc |> double in
+  let b = 10 |> sub(3) in
+  let c = 1 + 2 |> double in
+  let d = 5 |> fun(x: int) => x * x in
+  let e = 4 |> id{int} in
+  let f = nil |> cons(7) |> cons(8) |> sum(0) in
+  let g = upto(4)(nil) |> map(double) |> map(fun(x: int) => x + 1) |> sum(0) in
+  let h = (2 |> inc) * (3 |> double) in
+  let i = if(a < 9) then 1 |> inc else 0 in
+  let j = 6 |> (if(b < 0) then inc else double) in
+  let k = 1 < 2 && true |> flag in
+  let p = 3 |> Unsafe.words in
+  let _ = p |> Unsafe.release in
+  a + 3 * b + 5 * c + 7 * d + 11 * e + 13 * f + 17 * g + 19 * h + 23 * i
+  + 29 * j + 31 * k |> id{int}
+    |};
+
   print_summary ()

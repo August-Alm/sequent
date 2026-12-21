@@ -97,6 +97,7 @@ let rec token (opened: Lexing.position option ref) lexbuf =
   | "&&" -> AMPAMP
   | "&" -> AMP
   | "||" -> BARBAR
+  | "|>" -> PIPEGT
   | "+" -> PLUS
   | "*" -> STAR
   | "/" -> SLASH

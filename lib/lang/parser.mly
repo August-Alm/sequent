@@ -17,7 +17,7 @@
 %token KW_EXTERN
 %token LPAREN RPAREN LBRACE RBRACE LBRACK RBRACK
 %token ARROW LOLLI DBLARROW DBLLOLLI COLON SEMICOLON EQUAL STAR SLASH PERCENT PIPE PLUS MINUS AT COMMA
-%token EQEQ LESS AMPAMP BARBAR AMP
+%token EQEQ LESS AMPAMP BARBAR AMP PIPEGT
 %token KW_DO LETBANG RETURNBANG
 %token <string> IDENT
 %token <string> QIDENT
@@ -32,6 +32,7 @@
 %nonassoc KW_IN          (* let ... in ... *)
 %nonassoc KW_THEN KW_ELSE (* if ... then ... else ... *)
 %nonassoc KW_WITH KW_END (* match ... with ... *)
+%left PIPEGT             (* t |> f |> g: below every other operator *)
 %left BARBAR             (* disjunction *)
 %left AMPAMP             (* conjunction *)
 %left EQEQ               (* equality *)
@@ -153,6 +154,9 @@ expr:
     { at $loc (AST_ReturnBang t) }
   | t1 = expr op = binop t2 = expr
     { at $loc (AST_Binop (op, t1, t2)) }
+  (* t |> f is f(t) *)
+  | t = expr PIPEGT f = expr
+    { at $loc (AST_App (f, t)) }
   | KW_MATCH t = expr KW_WITH LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE
     { at $loc (AST_Match (t, clauses)) }
   | KW_NEW LBRACE clauses = separated_list(SEMICOLON, clause) RBRACE

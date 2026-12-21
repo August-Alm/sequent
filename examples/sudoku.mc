@@ -192,8 +192,7 @@ end
 --- 1 for a solution, which is freed, and 0 for none
 let solved(result: option(Board.t)): int =
   match result with
-  { Option.some(board) =>
-      let _ = Board.free(board) in 1
+  { Option.some(board) => let _ = Board.free(board) in 1
   ; Option.none => 0
   }
 
@@ -202,9 +201,15 @@ let solved(result: option(Board.t)): int =
 let main(): int =
   match Io.lines("inputs.txt") with
   { Option.some(puzzles) =>
+      puzzles
+      |> Par.fanout_stream(Sodoku.solve_from_str)
+      |> Par.run
+      |> Stream.sum_by(solved)
+    (*
       let results =
         Par.run(Par.fanout_stream(Sodoku.solve_from_str)(puzzles)) in
       Stream.sum_by(solved)(results)
+    *)
   ; Option.none =>
       let _ = Io.print("No puzzles in examples/inputs.txt\n") in
       0

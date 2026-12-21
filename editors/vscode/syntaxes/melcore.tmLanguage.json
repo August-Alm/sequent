@@ -47,7 +47,7 @@
     },
     "expression-start": {
       "comment": "After a token that an expression follows, over space and comments: a let there is a local one. Any other let defines.",
-      "begin": "(=>|=o(?![\\w']))|(=(?![=>]))|((?<![.\\w'])in(?![\\w']))|((?<![.\\w'])(?:then|else|match)(?![\\w']))|((?<![.\\w'])return!)|(==|<)|(&&|\\|\\|)|([+*/%]|-(?!-|>|o(?![\\w'])))|[({]",
+      "begin": "(=>|=o(?![\\w']))|(=(?![=>]))|((?<![.\\w'])in(?![\\w']))|((?<![.\\w'])(?:then|else|match)(?![\\w']))|((?<![.\\w'])return!)|(==|<)|(&&|\\|\\|)|([+*/%]|-(?!-|>|o(?![\\w'])))|(\\|>)|[({]",
       "beginCaptures": {
         "1": { "name": "keyword.operator.arrow.melcore" },
         "2": { "name": "keyword.operator.assignment.melcore" },
@@ -56,7 +56,8 @@
         "5": { "name": "keyword.control.monad.melcore" },
         "6": { "name": "keyword.operator.comparison.melcore" },
         "7": { "name": "keyword.operator.logical.melcore" },
-        "8": { "name": "keyword.operator.arithmetic.melcore" }
+        "8": { "name": "keyword.operator.arithmetic.melcore" },
+        "9": { "name": "keyword.operator.pipe.melcore" }
       },
       "end": "((?<![.\\w'])let(?![\\w'!]))|(?=\\S)(?!---)(?!\\(\\*)",
       "endCaptures": {
@@ -182,6 +183,10 @@
         {
           "name": "keyword.operator.logical.melcore",
           "match": "&&|\\|\\|"
+        },
+        {
+          "name": "keyword.operator.pipe.melcore",
+          "match": "\\|>"
         },
         {
           "name": "keyword.operator.lend.melcore",

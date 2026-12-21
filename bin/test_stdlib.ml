@@ -2422,4 +2422,23 @@ let main: int =
     (upto(6)(List.nil))))
     |};
 
+  (* Test 93: A pipe into functions of the library; &s |> f lends s as
+    f(&s) does *)
+  run_test ~libs
+    ~name: "t |> f: with the library, and a lent argument"
+    ~expected: 514
+    {|
+open Stdlib
+
+let main: int =
+  let s = "hello" in
+  let n = &s |> Str.length in
+  let _ = s |> Str.free in
+  let total =
+    List.cons(1)(List.cons(2)(List.cons(3)(List.nil)))
+    |> List.map(fun(x: int) => x * x)
+    |> List.sum in
+  n * 100 + total
+    |};
+
   print_summary ()
