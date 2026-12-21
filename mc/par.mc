@@ -24,8 +24,8 @@ module Par: sig
   val fork(m: t(unit)): t(unit)
 
   --- A cell without a value:
-  --- let! (p, f) = Par.cell() in ..
-  val cell{lin a}(): t(Tuple.t(promise(a))(future(a)))
+  --- let! (p, f) = Par.var() in ..
+  val var{lin a}(): t(Tuple.t(promise(a))(future(a)))
   val put{lin a}(p: promise(a))(x: a): t(unit)
   --- Waits until the value is put
   val get{lin a}(f: future(a)): t(a)
@@ -99,7 +99,7 @@ end = struct
       let _ = queue(p) in
       k()
 
-  let cell{lin a}(): t(Tuple.t(promise(a))(future(a))) =
+  let var{lin a}(): t(Tuple.t(promise(a))(future(a))) =
     fun(k: Tuple.t(promise(a))(future(a)) -o unit) =o
       let c = Unsafe.words(9) in
       k(Tuple.make{promise(a)}{future(a)}(c)(c))

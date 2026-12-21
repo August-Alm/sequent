@@ -206,6 +206,6 @@ let main(): int =
       |> Par.run
       |> Stream.sum_by(solved)
   ; Option.none =>
-      let _ = Io.print("No puzzles in examples/inputs.txt\n") in
+      let _ = Io.print("No puzzles in inputs.txt\n") in
       0
   }

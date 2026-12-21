@@ -305,7 +305,7 @@ Hello, world!
 14
 ```
 
-Computations run in parallel, on as many threads as the machine has processors; they are library code too, in the module `Par`, after Haskell's Par monad. A `do Par { .. }` block is a computation, of the type `Par.t(a)`, and `Par.run` runs one and gives its value. `Par.fork` starts a computation and goes on. Computations pass values through cells: `Par.cell` gives the two ends of a new one, `Par.put` puts a value at the `Par.promise`, and `Par.get` takes it from the `Par.future`. A computation that gets a value which is not there yet waits without holding a thread. `Par.spawn` starts a computation and gives a future for its value. The ends of a cell are linear: a value is put once and taken once. A computation owns what it holds: a linear value moves to it, anything else that is used elsewhere too is copied for it. So no data is shared between threads.
+Computations run in parallel, on as many threads as the machine has processors; they are library code too, in the module `Par`, after Haskell's Par monad. A `do Par { .. }` block is a computation, of the type `Par.t(a)`, and `Par.run` runs one and gives its value. `Par.fork` starts a computation and goes on. Computations pass values through cells: `Par.var` gives the two ends of a new one, `Par.put` puts a value at the `Par.promise`, and `Par.get` takes it from the `Par.future`. A computation that gets a value which is not there yet waits without holding a thread. `Par.spawn` starts a computation and gives a future for its value. The ends of a cell are linear: a value is put once and taken once. A computation owns what it holds: a linear value moves to it, anything else that is used elsewhere too is copied for it. So no data is shared between threads.
 
 ```melcore
 open Stdlib
@@ -316,15 +316,17 @@ let fib(n: int): int =
 --- The two calls as two computations, down to a size where a
 --- computation would cost more than it saves
 let pfib(n: int): Par.t(int) =
-  if(n < 25) then Par.return(fib(n))
-  else
-    do Par {
+  do Par {
+    --- No need for big cannons for small inputs.
+    if(n < 25) then
+      return! fib(n)
+    else
       --- a: Par.future(int)
       let! a = Par.spawn(pfib(n - 1)) in
       let! b = pfib(n - 2) in
       let! x = Par.get(a) in
       return! x + b
-    }
+  }
 
 --- Waits for a string, prints it, and puts its length
 let printer(f: Par.future(string))(p: Par.promise(int)): Par.t(unit) =
@@ -336,20 +338,21 @@ let printer(f: Par.future(string))(p: Par.promise(int)): Par.t(unit) =
   }
 
 let main(): int =
-  Par.run(do Par {
+  do Par {
     --- A cell: its value is put at p and taken from f
-    let! (p, f) = Par.cell() in
-    let! (q, g) = Par.cell() in
+    let! (p, f) = Par.var() in
+    let! (q, g) = Par.var() in
     let! _ = Par.fork(printer(f)(q)) in
     --- The string moves to the computation that waits for it
     let! _ = Par.put(p)("computing\n") in
     let! r = pfib(35) in
     let! n = Par.get(g) in
     return! r + n
-  })
+  }
+  |> Par.run
 ```
 
-The program prints `computing` and `9227475`. `SEQ_THREADS` says how many threads it uses, if not as many as there are processors. `Par.run` returns when the computation and all that it started are done.
+The program prints `computing` and `9227475`. `SEQ_THREADS` says how many threads it uses, if not as many as there are processors. `Par.run` returns when the computation and all that it started are done. (This sample code also utilises that pipe operator |> syntax sugar, common to many ML-languages.)
 
 ## Building and Running
 

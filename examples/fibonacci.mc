@@ -1,5 +1,4 @@
 open Stdlib
-open Tuple
 
 let fib(n: int): tuple(int)(int) =
   if(n == 0) then
@@ -16,4 +15,4 @@ let fib(n: int): tuple(int)(int) =
 --- The n:th Fibonacci, for the n that the program is run with. Needs the
 --- library: compile mc/stdlib.mc with this file.
 let main(): int =
-  first{int}{int}(fib(Stdlib.Io.argv_int(1)))
+  Tuple.first(fib(Stdlib.Io.argv_int(1)))

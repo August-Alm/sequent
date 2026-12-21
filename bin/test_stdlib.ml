@@ -1900,7 +1900,7 @@ let sum(xs: list(int))(acc: int): int =
 --- The list is put by another computation, once this one waits for it
 let late(xs: list(int)): Par.t(int) =
   do Par {
-    let! (p, f) = Par.cell() in
+    let! (p, f) = Par.var() in
     let! u = Par.fork(Par.put(p)(xs)) in
     let! ys = Par.get(f) in
     return! sum(ys)(0) + sum(xs)(0)
@@ -1918,8 +1918,8 @@ let reader(f: Par.future(string))(q: Par.promise(int)): Par.t(unit) =
 --- The string is there before another computation takes it
 let early(s: string): Par.t(int) =
   do Par {
-    let! (p, f) = Par.cell() in
-    let! Tuple.make(q)(g) = Par.cell() in
+    let! (p, f) = Par.var() in
+    let! Tuple.make(q)(g) = Par.var() in
     let! u = Par.put(p)(s) in
     let! v = Par.fork(reader(f)(q)) in
     Par.get(g)
@@ -1942,7 +1942,7 @@ open Stdlib
 
 let stuck(n: int): Par.t(int) =
   do Par {
-    let! c = Par.cell() in
+    let! c = Par.var() in
     let (p, f) = c in
     let! x = Par.get(f) in
     let! u = Par.put(p)(x + n) in
@@ -1981,7 +1981,7 @@ open Stdlib
 
 let lost(n: int): Par.t(int) =
   do Par {
-    let! (p, f) = Par.cell() in
+    let! (p, f) = Par.var() in
     Par.get(f)
   }
 
