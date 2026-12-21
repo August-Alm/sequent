@@ -494,6 +494,7 @@ This compiler is based on:
 - [x] Sweeter syntax and inference
 - [x] Nicer error messages
 - [x] Language server (LSP)
+- [x] Parallelism primitives
 
 ## License
 
