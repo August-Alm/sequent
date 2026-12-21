@@ -43,13 +43,13 @@ end = functor (Key: ORDERED) => struct
   let make{a}(): t(a) = Rows.make()
 
   let size{a}(d: t(a)): Tuple.t(int)(t(a)) =
-    Tuple.mk_tuple{int}{t(a)}(Rows.count(d))(d)
+    Tuple.make{int}{t(a)}(Rows.count(d))(d)
 
   let find{a}(d: t(a))(k: Key.t): Tuple.t(Option.t(a))(t(a)) =
     let i = place(d)(k)(0)(Rows.count(d)) in
     if(here(d)(k)(i)) then
-      Tuple.mk_tuple{Option.t(a)}{t(a)}(Option.some{a}(value{a}(d)(i)))(d)
-    else Tuple.mk_tuple{Option.t(a)}{t(a)}(Option.none{a})(d)
+      Tuple.make{Option.t(a)}{t(a)}(Option.some{a}(value{a}(d)(i)))(d)
+    else Tuple.make{Option.t(a)}{t(a)}(Option.none{a})(d)
 
   let add{a}(d: t(a))(k: Key.t)(v: a): t(a) =
     let i = place(d)(k)(0)(Rows.count(d)) in
@@ -77,12 +77,12 @@ end = functor (Key: ORDERED) => struct
       fold_from{a}{b}(f)(d)(i - 1)(f(key(d)(i - 1))(value{a}(d)(i - 1))(acc))
 
   let fold{a}{b}(f: Key.t -> a -> b -> b)(z: b)(d: t(a)): Tuple.t(b)(t(a)) =
-    Tuple.mk_tuple{b}{t(a)}(fold_from{a}{b}(f)(d)(Rows.count(d))(z))(d)
+    Tuple.make{b}{t(a)}(fold_from{a}{b}(f)(d)(Rows.count(d))(z))(d)
 
   let to_list{a}(d: t(a)): Tuple.t(List.t(Tuple.t(Key.t)(a)))(t(a)) =
     fold{a}{List.t(Tuple.t(Key.t)(a))}
       (fun(k: Key.t)(v: a)(acc: List.t(Tuple.t(Key.t)(a))) =>
-        List.cons{Tuple.t(Key.t)(a)}(Tuple.mk_tuple{Key.t}{a}(k)(v))(acc))
+        List.cons{Tuple.t(Key.t)(a)}(Tuple.make{Key.t}{a}(k)(v))(acc))
       (List.nil{Tuple.t(Key.t)(a)})(d)
 
   let drop_from{a}(d: int)(i: int): int =

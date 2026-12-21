@@ -44,7 +44,7 @@ end = struct
     b
 
   let length(b: t): Tuple.t(int)(t) =
-    Tuple.mk_tuple{int}{t}(Unsafe.peek(b) - Unsafe.peek(b + 16) - 8)(b)
+    Tuple.make{int}{t}(Unsafe.peek(b) - Unsafe.peek(b + 16) - 8)(b)
 
   --- With room for n bytes more, and for more than twice what there was:
   --- the bytes move to a new string
@@ -88,7 +88,7 @@ end = struct
     let p = Unsafe.peek(b) in
     let _ = move(p)(from + 8)(n) in
     let _ = Unsafe.poke(b)(p + n) in
-    Tuple.mk_tuple{t}{Str.t}(b)(Unsafe.cast{Str.t}(from))
+    Tuple.make{t}{Str.t}(b)(Unsafe.cast{Str.t}(from))
 
   let write_free(b: t)(s: Str.t): t =
     let (b, s) = write(b)(s) in

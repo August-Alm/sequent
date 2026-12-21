@@ -47,7 +47,7 @@ let main: int =
     ~name: "Tuple: projections and swap"
     ~expected: 42
     {|
-let t: Stdlib.Tuple.t(int)(int) = Stdlib.Tuple.mk_tuple{int}{int}(50)(8)
+let t: Stdlib.Tuple.t(int)(int) = Stdlib.Tuple.make{int}{int}(50)(8)
 
 let main: int =
   Stdlib.Tuple.first{int}{int}(t) - Stdlib.Tuple.second{int}{int}(t)
@@ -76,7 +76,7 @@ let main: int =
 open Stdlib
 
 let main: int =
-  let t = Tuple.mk_tuple{int}{int}(40)(2) in
+  let t = Tuple.make{int}{int}(40)(2) in
   let u = Pair.to_tuple{int}{int}(Pair.swap{int}{int}(Pair.of_tuple{int}{int}(t))) in
   Tuple.second{int}{int}(u) - Tuple.first{int}{int}(u) + 4
     |};
@@ -178,7 +178,7 @@ let sum(a: array(int))(i: int)(n: int)(acc: int): int =
   if(i == n) then (let _ = Array.free(a) in acc)
   else
     match Array.get(a)(i) with
-    { mk_tuple(v)(a) => sum(a)(i + 1)(n)(acc + v)
+    { make(v)(a) => sum(a)(i + 1)(n)(acc + v)
     }
 
 let main: int = sum(squares(Array.make(10)(0))(0)(10))(0)(10)(0)
@@ -203,7 +203,7 @@ let total(a: array(list(int)))(i: int)(n: int)(acc: int): int =
   if(i == n) then (let _ = Array.free(a) in acc)
   else
     match Array.get(a)(i) with
-    { mk_tuple(xs)(a) => total(a)(i + 1)(n)(acc + sum(xs))
+    { make(xs)(a) => total(a)(i + 1)(n)(acc + sum(xs))
     }
 
 let main: int = total(lists(Array.make(5)(nil))(0)(5))(0)(5)(0)
@@ -221,9 +221,9 @@ let main: int =
   let a = Array.make(2)(fun (x: int) => x + 1) in
   let a = Array.set(a)(1)(fun (x: int) => x * 2) in
   match Array.get(a)(0) with
-  { mk_tuple(f)(a) =>
+  { make(f)(a) =>
       match Array.get(a)(1) with
-      { mk_tuple(g)(a) => let _ = Array.free(a) in f(1) + g(20)
+      { make(g)(a) => let _ = Array.free(a) in f(1) + g(20)
       }
   }
     |};
@@ -238,7 +238,7 @@ open Tuple
 
 let main: int =
   match Array.get(Array.make(3)(7))(3) with
-  { mk_tuple(v)(a) => let _ = Array.free(a) in v
+  { make(v)(a) => let _ = Array.free(a) in v
   }
     |};
 
@@ -254,7 +254,7 @@ let main: int =
   let a = Array.make(3)(7) in
   let _ = Array.free(a) in
   match Array.get(a)(0) with
-  { mk_tuple(v)(b) => let _ = Array.free(b) in v
+  { make(v)(b) => let _ = Array.free(b) in v
   }
     |};
 
@@ -268,7 +268,7 @@ open Tuple
 
 let main: int =
   match Array.get(Array.make(3)(7))(0) with
-  { mk_tuple(v)(b) => v
+  { make(v)(b) => v
   }
     |};
 
@@ -282,7 +282,7 @@ open Tuple
 
 let main: int =
   match Array.get(Array.make(3)(7))(0 - 1) with
-  { mk_tuple(v)(a) => let _ = Array.free(a) in v
+  { make(v)(a) => let _ = Array.free(a) in v
   }
     |};
 
@@ -311,11 +311,11 @@ let squares(a: int_array)(i: int)(n: int): int_array =
 
 let sum(a: int_array)(i: int)(acc: int): int =
   match IntArray.length(a) with
-  { mk_tuple(n)(a) =>
+  { make(n)(a) =>
       if(i == n) then (let _ = IntArray.free(a) in acc)
       else
         match IntArray.get(a)(i) with
-        { mk_tuple(v)(a) => sum(a)(i + 1)(acc + v)
+        { make(v)(a) => sum(a)(i + 1)(acc + v)
         }
   }
 
@@ -332,7 +332,7 @@ open Tuple
 
 let main: int =
   match IntArray.get(IntArray.make(4)(9))(4) with
-  { mk_tuple(v)(a) => let _ = IntArray.free(a) in v
+  { make(v)(a) => let _ = IntArray.free(a) in v
   }
     |};
 
@@ -348,11 +348,11 @@ let main: int =
   let s: string = Str.make(9)(255) in
   let s = Str.set(s)(8)(456) in
   match Str.get(s)(8) with
-  { mk_tuple(x)(s) =>
+  { make(x)(s) =>
       match Str.get(s)(7) with
-      { mk_tuple(y)(s) =>
+      { make(y)(s) =>
           match Str.length(s) with
-          { mk_tuple(n)(s) =>
+          { make(n)(s) =>
               let _ = Str.free(s) in
               x + y * 1000 + n * 1000000
           }
@@ -370,7 +370,7 @@ open Tuple
 
 let main: int =
   match Str.get(Str.make(3)(65))(3) with
-  { mk_tuple(x)(s) => let _ = Str.free(s) in x
+  { make(x)(s) => let _ = Str.free(s) in x
   }
     |};
 
@@ -384,7 +384,7 @@ let main: int =
 open Stdlib
 
 let total(s: string)(i: int)(n: int)(acc: int): tuple(int)(string) =
-  if(i == n) then Tuple.mk_tuple{int}{string}(acc)(s)
+  if(i == n) then Tuple.make{int}{string}(acc)(s)
   else
     let c = Str.get(&s)(i) in
     total(s)(i + 1)(n)(acc * 2 + c)
@@ -525,7 +525,7 @@ let sum(xs: list(float)): float =
     }
 
 let split(x: float): tuple(float)(float) =
-  Tuple.mk_tuple{float}{float}(x / 2.0)(x * 2.0)
+  Tuple.make{float}{float}(x / 2.0)(x * 2.0)
 
 let main: int =
   let xs = List.cons{float}(7.0)(List.cons{float}(1.5)(List.cons{float}(0.25)(List.nil{float}))) in
@@ -553,13 +553,13 @@ let main: int =
 open Stdlib
 
 let total(s: string)(i: int)(n: int)(acc: int): tuple(int)(string) =
-  if(i == n) then Tuple.mk_tuple{int}{string}(acc)(s)
+  if(i == n) then Tuple.make{int}{string}(acc)(s)
   else
     let c = Str.get(&s)(i) in
     total(s)(i + 1)(n)(acc + c)
 
 let lines(f: file)(line: string)(i: int): tuple(file)(string) =
-  if(i == 0) then Tuple.mk_tuple{file}{string}(f)(line)
+  if(i == 0) then Tuple.make{file}{string}(f)(line)
   else
     let f = Io.send(f)(&line) in
     lines(f)(line)(i - 1)
@@ -639,7 +639,7 @@ let main: int =
 open Stdlib
 
 let total(s: string)(i: int)(n: int)(acc: int): tuple(int)(string) =
-  if(i == n) then Tuple.mk_tuple{int}{string}(acc)(s)
+  if(i == n) then Tuple.make{int}{string}(acc)(s)
   else
     let c = Str.get(&s)(i) in
     total(s)(i + 1)(n)(acc + c)
@@ -1047,7 +1047,7 @@ open Stdlib
 
 let sum{l: lifetime}(n: Life.now(l))(v: LentStr.share(l))(i: int)(k: int)
     (acc: int): tuple(int)(Life.now(l)) =
-  if(i == k) then Tuple.mk_tuple{int}{Life.now(l)}(acc)(n)
+  if(i == k) then Tuple.make{int}{Life.now(l)}(acc)(n)
   else
     let c = Bytes.at(&n)(v)(i) in
     sum(n)(v)(i + 1)(k)(acc + c)
@@ -1919,7 +1919,7 @@ let reader(f: Par.future(string))(q: Par.promise(int)): Par.t(unit) =
 let early(s: string): Par.t(int) =
   do Par {
     let! (p, f) = Par.cell() in
-    let! Tuple.mk_tuple(q)(g) = Par.cell() in
+    let! Tuple.make(q)(g) = Par.cell() in
     let! u = Par.put(p)(s) in
     let! v = Par.fork(reader(f)(q)) in
     Par.get(g)
@@ -2138,7 +2138,7 @@ open Stdlib
 --- n, n + 1, .. last
 let count(n: int)(last: int): Stream.t(int) =
   Stream.unfold(fun(i: int) =>
-    Tuple.mk_tuple(i)(if(i < last) then Option.some(i + 1) else Option.none))
+    Tuple.make(i)(if(i < last) then Option.some(i + 1) else Option.none))
     (n)
 
 --- The elements as the digits of a number: their order shows
@@ -2152,10 +2152,10 @@ let bytes(s: string): Stream.t(int) =
     let n = Str.length(&s) in
     let c = Str.get(&s)(i) in
     if(i + 1 < n) then
-      Tuple.mk_tuple(c)(Option.some(Tuple.mk_tuple(i + 1)(s)))
+      Tuple.make(c)(Option.some(Tuple.make(i + 1)(s)))
     else
       let _ = Str.free(s) in
-      Tuple.mk_tuple(c)(Option.none))(Tuple.mk_tuple(0)(s))
+      Tuple.make(c)(Option.none))(Tuple.make(0)(s))
 
 let main: int =
   let a = digits(Stream.map(fun(x: int) => x + 1)(count(1)(5))) in
@@ -2270,7 +2270,7 @@ let fib(n: int): int = if(n < 2) then n else fib(n - 1) + fib(n - 2)
 --- n, n + 1, .. last
 let count(n: int)(last: int): Stream.t(int) =
   Stream.unfold(fun(i: int) =>
-    Tuple.mk_tuple(i)(if(i < last) then Option.some(i + 1) else Option.none))
+    Tuple.make(i)(if(i < last) then Option.some(i + 1) else Option.none))
     (n)
 
 let digits(s: Stream.t(int)): int =
@@ -2302,6 +2302,68 @@ let main: int =
     ; Option.some(lines) => digits(Par.run(Par.fanout_stream(size)(lines)))
     } in
   ((a * 10 + b) * 10 + c) * 100 + d
+    |};
+
+  (* Test 90: (t, u) is Tuple.make(t)(u): from a function with type
+    parameters, from either branch, in a pair, with a linear part, and
+    in a constructor. A constructor make of the program's own is not
+    taken for it. *)
+  run_test ~libs
+    ~name: "(t, u): a pair of the library"
+    ~expected: 215615556
+    {|
+open Stdlib
+
+data box: type where
+  { make: int -> box
+  }
+
+let unboxed(b: box): int =
+  match b with
+  { make(n) => n
+  }
+
+let swap{a}{b}(xy: tuple(a)(b)): tuple(b)(a) =
+  let (x, y) = xy in (y, x)
+
+let fib(n: int): tuple(int)(int) =
+  if(n == 0) then (0, 1)
+  else
+    let (a, b) = fib(n / 2) in
+    let c = a * (b * 2 - a) in
+    let d = a * a + b * b in
+    if(n % 2 == 0) then (c, d) else (d, c + d)
+
+let nested(n: int): tuple(tuple(int)(int))(int) = ((n, n + 1), n * (2 + 1))
+
+let swapped(u: unit): int =
+  let (a, b) = swap((1, 2)) in
+  a * 10 + b
+
+let fibs(u: unit): int =
+  let (f, g) = fib(30) in
+  (f - 832040) + (g - 1346269)
+
+let parts(u: unit): int =
+  let (xy, z) = (nested(5), 0) in
+  let (pq, y) = xy in
+  let (p, q) = pq in
+  (p * 10 + q) * 100 + y + z
+
+let linear(s: string): int =
+  let n = Str.length(&s) in
+  let (m, s) = (n + 1, s) in
+  let _ = Str.free(s) in
+  m
+
+let main: int =
+  let o = Option.some((7, 8)) in
+  let k = match o with
+    { Option.none => 0
+    ; Option.some(pair) => let (u, v) = pair in u * v
+    } in
+  ((swapped(()) * 10000 + parts(())) * 10 + linear("four")) * 100 + k
+  + fibs(()) + unboxed(make(0))
     |};
 
   print_summary ()

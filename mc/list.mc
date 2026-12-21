@@ -65,7 +65,7 @@ module List = struct
         match ys with
         { nil => nil
         ; cons(y)(ys') =>
-            cons(Tuple.mk_tuple(x)(y))(zip(xs')(ys'))
+            cons(Tuple.make(x)(y))(zip(xs')(ys'))
         }
     }
 end

@@ -3284,7 +3284,7 @@ let main: int = "abc"
     ~expected: 15
     {|
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
 data lin ticket: type where
@@ -3303,7 +3303,7 @@ let sum(xs: list(int)): int =
   }
 
 let both(n: int): tuple(int)(tuple(int)(int)) =
-  mk_tuple(n)(mk_tuple(n + 1)(n + 2))
+  make(n)(make(n + 1)(n + 2))
 
 let main: int =
   let (a, rest) = both(1) in
@@ -3328,13 +3328,13 @@ let main: int =
     ~expected: 2483
     {|
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
-let step(n: int): tuple(int)(int) = mk_tuple(n * 2)(n + 1)
+let step(n: int): tuple(int)(int) = make(n * 2)(n + 1)
 
 let scaled(k: int)(n: int)(d: int): tuple(int)(int) =
-  mk_tuple(k * n / d)(n + 10)
+  make(k * n / d)(n + 10)
 
 let main: int =
   let counter = 1 in
@@ -3350,10 +3350,10 @@ let main: int =
     ~code: "E0606" ~line: 11
     {|
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
-let both(m: int)(n: int): tuple(int)(int) = mk_tuple(m)(n)
+let both(m: int)(n: int): tuple(int)(int) = make(m)(n)
 
 let main: int =
   let m = 1 in
@@ -3369,10 +3369,10 @@ let main: int =
     ~code: "E0607" ~line: 14
     {|
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
-let step(n: int): tuple(int)(int) = mk_tuple(n * 2)(n + 1)
+let step(n: int): tuple(int)(int) = make(n * 2)(n + 1)
 
 let first(p: tuple(int)(int)): int =
   let (a, b) = p in
@@ -8134,7 +8134,7 @@ data option: type -> type where
   }
 
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
 data triple: type where
@@ -8153,7 +8153,7 @@ end
 
 --- Half of an even number, and two more
 let halves(n: int): option(tuple(int)(int)) =
-  if(n % 2 == 0) then some(mk_tuple(n / 2)(n / 2 + 2)) else none
+  if(n % 2 == 0) then some(make(n / 2)(n / 2 + 2)) else none
 
 let spread(n: int): option(triple) = some(mk3(n)(n * 2)(n * 3))
 
@@ -8161,7 +8161,7 @@ let run(n: int): option(int) =
   do Option {
     let! (x, y) = halves(n) in
     let! mk3(a)(b)(c) = spread(x + y) in
-    let! mk_tuple(u)(v) = halves(c) in
+    let! make(u)(v) = halves(c) in
     return! (((x * 10 + y) * 100 + a) * 100 + b) * 10 + (v - u)
   }
 
@@ -8185,7 +8185,7 @@ data option: type -> type where
   }
 
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
 module Option = struct
@@ -8200,7 +8200,7 @@ end
 
 let main: int =
   let r = do Option {
-    let! (x, y, z) = some(mk_tuple(1)(2)) in
+    let! (x, y, z) = some(make(1)(2)) in
     return! x + y
   } in
   match r with
@@ -8220,11 +8220,11 @@ data option: type -> type where
   }
 
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
 let main: int =
-  match (let! (x, y) = some(mk_tuple(1)(2)) in some(x + y)) with
+  match (let! (x, y) = some(make(1)(2)) in some(x + y)) with
   { none => 0
   ; some(v) => v
   }
@@ -8243,7 +8243,7 @@ data option: type -> type where
   }
 
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
 module Option = struct
@@ -8258,10 +8258,10 @@ end
 
 --- Twice a small number, and the number after it
 let step(n: int): option(tuple(int)(int)) =
-  if(n < 5) then some(mk_tuple(n * 2)(n + 1)) else none
+  if(n < 5) then some(make(n * 2)(n + 1)) else none
 
 let scaled(k: int)(n: int): option(tuple(int)(int)) =
-  some(mk_tuple(k * n)(n + 10))
+  some(make(k * n)(n + 10))
 
 let run(start: int): option(int) =
   do Option {
@@ -8292,7 +8292,7 @@ data option: type -> type where
   }
 
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
 module Option = struct
@@ -8305,7 +8305,7 @@ module Option = struct
     }
 end
 
-let step(n: int): option(tuple(int)(int)) = some(mk_tuple(n * 2)(n + 1))
+let step(n: int): option(tuple(int)(int)) = some(make(n * 2)(n + 1))
 
 let run(n: int): option(int) =
   do Option {
@@ -8331,7 +8331,7 @@ data option: type -> type where
   }
 
 data tuple: type -> type -> type where
-  { mk_tuple: {a}{b} a -> b -> tuple(a)(b)
+  { make: {a}{b} a -> b -> tuple(a)(b)
   }
 
 module Option = struct
@@ -8344,7 +8344,7 @@ module Option = struct
     }
 end
 
-let step(n: int): option(tuple(int)(int)) = some(mk_tuple(n * 2)(n + 1))
+let step(n: int): option(tuple(int)(int)) = some(make(n * 2)(n + 1))
 
 let run(n: int): option(int) =
   do Option {
@@ -8357,6 +8357,68 @@ let main: int =
   { none => 0
   ; some(v) => v
   }
+    |};
+
+  (* Test 294: (t, u) is a pair, by the constructor that let (x, y) takes
+    apart: here the program's own. A pair as an argument, from either
+    branch, in a pair, and in a constructor; (t) stays t. *)
+  run_test
+    ~name: "(t, u): a pair"
+    ~expected: 2149561556
+    {|
+data tuple: type -> type -> type where
+  { make: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+data option: type -> type where
+  { none: {a} option(a)
+  ; some: {a} a -> option(a)
+  }
+
+let swap{a}{b}(xy: tuple(a)(b)): tuple(b)(a) =
+  let (x, y) = xy in (y, x)
+
+let ordered(m: int)(n: int): tuple(int)(int) =
+  if(m < n) then (m, n) else (n, m)
+
+let nested(n: int): tuple(tuple(int)(int))(int) = ((n, n + 1), n * (2 + 1))
+
+let main: int =
+  let (a, b) = swap((1, 2)) in
+  let r = a * 10 + b in
+  let (c, d) = ordered(9)(4) in
+  let r = r * 100 + c * 10 + d in
+  let (pq, y) = nested(5) in
+  let (p, q) = pq in
+  let r = (r * 100 + p * 10 + q) * 100 + y in
+  match some((7, 8)) with
+  { none => 0
+  ; some(pair) => let (u, v) = pair in r * 100 + u * v
+  }
+    |};
+
+  (* Test 295: A pair has two parts *)
+  run_reject_test
+    ~name: "Reject: (t, u, v)"
+    ~code: "E0610" ~line: 7
+    {|
+data tuple: type -> type -> type where
+  { make: {a}{b} a -> b -> tuple(a)(b)
+  }
+
+let main: int =
+  let (a, b) = (1, 2, 3) in
+  a + b
+    |};
+
+  (* Test 296: (t, u) needs the constructor of pairs *)
+  run_reject_test
+    ~name: "Reject: (t, u) without a constructor of pairs"
+    ~code: "E0611" ~line: 3
+    {|
+let main: int =
+  let p = (1, 2) in
+  3
     |};
 
   print_summary ()

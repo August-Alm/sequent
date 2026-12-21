@@ -80,7 +80,8 @@ end = struct
     if(n == 0) then ()
     else
       let k = write_to(1)(p)(n) in
-      if(0 < k) then write_all(p + k)(n - k) else Unsafe.abort(3)
+      if(0 < k) then write_all(p + k)(n - k)
+      else Unsafe.abort(3)
 
   --- A string is the address of a word with the number of bytes, which
   --- follow it and end with a 0 byte
@@ -108,13 +109,13 @@ end = struct
 
   let existing(name: Str.t): Option.t(file) =
     let f = open_as(name)(114) in
-    if(f == 0) then Option.none{file} else Option.some{file}(f)
+    if(f == 0) then Option.none else Option.some(f)
 
   let send(f: file)(s: Str.t): Tuple.t(file)(Str.t) =
     let a = Unsafe.cast{int}(s) in
     let n = Unsafe.peek(a) in
     if(fwrite(a + 8)(1)(n)(f) == n) then
-      Tuple.mk_tuple{file}{Str.t}(f)(Unsafe.cast{Str.t}(a))
+      Tuple.make(f)(Unsafe.cast{Str.t}(a))
     else Unsafe.abort(3)
 
   let write(f: file)(s: Str.t): file =
@@ -133,7 +134,7 @@ end = struct
       let _ = fseek(f)(here)(0) in
       let a = Unsafe.cast{int}(Str.make(n)(0)) in
       if(fread(a + 8)(1)(n)(f) == n) then
-        Tuple.mk_tuple{Str.t}{file}(Unsafe.cast{Str.t}(a))(f)
+        Tuple.make(Unsafe.cast{Str.t}(a))(f)
       else Unsafe.abort(3)
 
   let close(f: file): unit =
@@ -153,11 +154,13 @@ end = struct
     let line = Unsafe.cast{int}(Str.make(n)(0)) in
     let _ = memmove(line + 8)(text + 8 + i)(n) in
     let next =
-      if(i + n + 1 < Unsafe.peek(text)) then Option.some{int}(i + n + 1)
+      if(i + n + 1 < Unsafe.peek(text)) then
+        Option.some(i + n + 1)
       else
         let _ = Unsafe.release(text) in
-        Option.none{int} in
-    Tuple.mk_tuple{Str.t}{Option.t(int)}(Unsafe.cast{Str.t}(line))(next)
+        Option.none
+    in
+    Tuple.make(Unsafe.cast{Str.t}(line))(next)
 
   let lines(name: Str.t): Option.t(Stream.t(Str.t)) =
     match existing(name) with
@@ -168,9 +171,9 @@ end = struct
         let text = Unsafe.cast{int}(s) in
         if(Unsafe.peek(text) == 0) then
           let _ = Unsafe.release(text) in
-          Option.none{Stream.t(Str.t)}
+          Option.none
         else
-          Option.some{Stream.t(Str.t)}(Stream.unfold{Str.t}{int}
-            (fun(i: int) => line_at(text)(i))(0))
+          Option.some(Stream.unfold(
+              fun(i: int) => line_at(text)(i))(0))
     }
 end

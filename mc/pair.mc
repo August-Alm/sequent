@@ -12,7 +12,7 @@ module Pair = struct
     new t(b)(a) { fst => snd(p); snd => fst(p) }
 
   let to_tuple{a}{b}(p: t(a)(b)): Tuple.t(a)(b) =
-    Tuple.mk_tuple(fst(p))(snd(p))
+    Tuple.make(fst(p))(snd(p))
 
   let of_tuple{a}{b}(t: Tuple.t(a)(b)): t(a)(b) =
     let (x, y) = t in

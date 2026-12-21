@@ -5,7 +5,7 @@ module Int = struct
   let less(x: int)(y: int): bool = x < y
 
   let unread(s: Str.t): Tuple.t(Option.t(int))(Str.t) =
-    Tuple.mk_tuple{Option.t(int)}{Str.t}(Option.none{int})(s)
+    Tuple.make{Option.t(int)}{Str.t}(Option.none{int})(s)
 
   --- The bytes from i up to n. The digits so far make the number 0 - m:
   --- below zero an int has room for one number more.
@@ -14,7 +14,7 @@ module Int = struct
     if(i == n) then
       let x = if(negative) then m else 0 - m in
       if(not(negative) && x < 0) then unread(s)
-      else Tuple.mk_tuple{Option.t(int)}{Str.t}(Option.some{int}(x))(s)
+      else Tuple.make{Option.t(int)}{Str.t}(Option.some{int}(x))(s)
     else
       let c = Str.get(&s)(i) in
       let lowest = 0 - 922337203685477580 in

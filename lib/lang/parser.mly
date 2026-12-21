@@ -206,6 +206,9 @@ expr_atom:
   | AMP x = IDENT { at $loc (AST_Lent x) }
   | LPAREN RPAREN { at $loc AST_Unit }
   | LPAREN e = expr RPAREN { e }
+  (* (t, u): a pair. More parts are taken here and refused later. *)
+  | LPAREN t = expr COMMA ts = separated_nonempty_list(COMMA, expr) RPAREN
+    { at $loc (AST_Tuple (t :: ts)) }
   (* The module M as a value: (module M: S) *)
   | LPAREN KW_MODULE m = name COLON p = package RPAREN { at $loc (AST_Pack (m, p)) }
   (* Unfold: let (di) = d @ ctor{ai} in t *)

@@ -30,7 +30,7 @@ end = struct
   let get(board: t)(row: int)(col: int): tuple(int)(t) =
     if (is_index(col) && is_index(row)) then
       let x = IntArray.get(&board)(9 * row + col) in
-      Tuple.mk_tuple(x)(board)
+      (x, board)
     else
       let _ = free(board) in
       Unsafe.abort(1)
@@ -68,10 +68,10 @@ end = struct
       (board: Board.t)(row: int)(col: int)(num: int)
       (c: int): tuple(bool)(Board.t) =
     if(c == 9) then
-      Tuple.mk_tuple(true)(board)
+      (true, board)
     else
       let v = Board.get(&board)(row)(c) in
-      if(v == num) then Tuple.mk_tuple(false)(board)
+      if(v == num) then (false, board)
       else check_row(board)(row)(col)(num)(c + 1) 
 
   let row_ok
@@ -83,10 +83,10 @@ end = struct
       (board: Board.t)(row: int)(col: int)(num: int)
       (r: int): tuple(bool)(Board.t) =
     if(r == 9) then
-      Tuple.mk_tuple(true)(board)
+      (true, board)
     else
       let v = Board.get(&board)(r)(col) in
-      if(v == num) then Tuple.mk_tuple(false)(board)
+      if(v == num) then (false, board)
       else check_col(board)(row)(col)(num)(r + 1) 
 
   let col_ok
@@ -98,13 +98,13 @@ end = struct
       (board: Board.t)(row: int)(col: int)(num: int)
       (box_r: int)(box_c: int)(r: int)(c: int): tuple(bool)(Board.t) =
     if (r == box_r + 3) then
-      Tuple.mk_tuple(true)(board)
+      (true, board)
     else if (c == box_c + 3) then
       check_box(board)(row)(col)(num)(box_r)(box_c)(r + 1)(box_c)
     else
       let v = Board.get(&board)(r)(c) in
       if(v == num) then
-        Tuple.mk_tuple(false)(board)
+        (false, board)
       else
         check_box(board)(row)(col)(num)(box_r)(box_c)(r)(c + 1)
 
@@ -126,21 +126,21 @@ end = struct
       if(c_ok) then
         box_ok(board)(row)(col)(num)
       else
-        Tuple.mk_tuple(false)(board)
+        (false, board)
     else
-      Tuple.mk_tuple(false)(board)
+      (false, board)
 
   let scan
       (board: Board.t)(r: int)(c: int)
       : tuple(option(tuple(int)(int)))(Board.t) =
     if(r == 9) then
-      Tuple.mk_tuple(Option.none)(board)
+      (Option.none, board)
     else if(c == 9) then
       scan(board)(r + 1)(0)
     else
       let v = Board.get(&board)(r)(c) in
       if(v == 0) then
-        Tuple.mk_tuple(Option.some(Tuple.mk_tuple(r)(c)))(board)
+        (Option.some((r, c)), board)
       else
         scan(board)(r)(c + 1)
 
@@ -155,14 +155,14 @@ end = struct
       (board: Board.t)(row: int)(col: int)(n: int)
       : tuple(bool)(Board.t) =
     if(9 < n) then
-      Tuple.mk_tuple(false)(board)
+      (false, board)
     else
       let valid = is_valid(&board)(row)(col)(n) in
       if(valid) then
         let board = Board.set(board)(row)(col)(n) in
         let solved = solve'(&board) in
         if(solved) then
-          Tuple.mk_tuple(true)(board)
+          (true, board)
         else
           try_num(Board.set(board)(row)(col)(0))(row)(col)(n + 1)
       else
@@ -173,7 +173,7 @@ end = struct
   let solve'(board: Board.t): tuple(bool)(Board.t) =
     let empty = find_empty(&board) in
     match empty with
-    { Option.none => Tuple.mk_tuple(true)(board)
+    { Option.none => (true, board)
     ; Option.some(cell) =>
         let (row, col) = cell in
         try_num(board)(row)(col)(1)

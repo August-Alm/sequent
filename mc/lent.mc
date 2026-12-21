@@ -31,12 +31,12 @@ end = struct
 
   let size{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
       : Tuple.t(int)(Life.now(l)) =
-    Tuple.mk_tuple{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
+    Tuple.make{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
 
   let at{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))(i: int)
       : Tuple.t(int)(Life.now(l)) =
     let c = Unsafe.peek8(byte(Unsafe.cast{int}(v))(i)) in
-    Tuple.mk_tuple{int}{Life.now(l)}(c)(n)
+    Tuple.make{int}{Life.now(l)}(c)(n)
 
   --- -1, 0 or 1 for an int of C: what is above its 32 bits is not read
   let sign(r: int): int =
@@ -56,7 +56,7 @@ end = struct
       if(c == 0 && a < b) then 0 - 1
       else if(c == 0 && b < a) then 1
       else c in
-    Tuple.mk_tuple{int}{Life.now(l)}(c)(n)
+    Tuple.make{int}{Life.now(l)}(c)(n)
 
   let copy{l: Life.lifetime}(n: Life.now(l))(v: LentStr.share(l))
       : Tuple.t(Str.t)(Life.now(l)) =
@@ -64,13 +64,13 @@ end = struct
     let k = Unsafe.peek(p) in
     let s = Unsafe.cast{int}(Str.make(k)(0)) in
     let _ = memmove(s + 8)(p + 8)(k) in
-    Tuple.mk_tuple{Str.t}{Life.now(l)}(Unsafe.cast{Str.t}(s))(n)
+    Tuple.make{Str.t}{Life.now(l)}(Unsafe.cast{Str.t}(s))(n)
 
   let set{l: Life.lifetime}(n: Life.now(l))(m: LentStr.mut(l))(i: int)
       (c: int): Tuple.t(LentStr.mut(l))(Life.now(l)) =
     let p = Unsafe.cast{int}(m) in
     let _ = Unsafe.poke8(byte(p)(i))(c) in
-    Tuple.mk_tuple{LentStr.mut(l)}{Life.now(l)}(
+    Tuple.make{LentStr.mut(l)}{Life.now(l)}(
       Unsafe.cast{LentStr.mut(l)}(p))(n)
 end
 
@@ -92,18 +92,18 @@ end = struct
 
   let length{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
       : Tuple.t(int)(Life.now(l)) =
-    Tuple.mk_tuple{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
+    Tuple.make{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
 
   let get{l: Life.lifetime}(n: Life.now(l))(v: LentIntArray.share(l))
       (i: int): Tuple.t(int)(Life.now(l)) =
     let x = Unsafe.peek(element(Unsafe.cast{int}(v))(i)) in
-    Tuple.mk_tuple{int}{Life.now(l)}(x)(n)
+    Tuple.make{int}{Life.now(l)}(x)(n)
 
   let set{l: Life.lifetime}(n: Life.now(l))(m: LentIntArray.mut(l))(i: int)
       (x: int): Tuple.t(LentIntArray.mut(l))(Life.now(l)) =
     let p = Unsafe.cast{int}(m) in
     let _ = Unsafe.poke(element(p)(i))(x) in
-    Tuple.mk_tuple{LentIntArray.mut(l)}{Life.now(l)}(
+    Tuple.make{LentIntArray.mut(l)}{Life.now(l)}(
       Unsafe.cast{LentIntArray.mut(l)}(p))(n)
 end
 
@@ -125,18 +125,18 @@ end = struct
 
   let length{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
       : Tuple.t(int)(Life.now(l)) =
-    Tuple.mk_tuple{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
+    Tuple.make{int}{Life.now(l)}(Unsafe.peek(Unsafe.cast{int}(v)))(n)
 
   let get{l: Life.lifetime}(n: Life.now(l))(v: LentFloatArray.share(l))
       (i: int): Tuple.t(float)(Life.now(l)) =
     let x = Unsafe.float_of_bits(
       Unsafe.peek(element(Unsafe.cast{int}(v))(i))) in
-    Tuple.mk_tuple{float}{Life.now(l)}(x)(n)
+    Tuple.make{float}{Life.now(l)}(x)(n)
 
   let set{l: Life.lifetime}(n: Life.now(l))(m: LentFloatArray.mut(l))
       (i: int)(x: float): Tuple.t(LentFloatArray.mut(l))(Life.now(l)) =
     let p = Unsafe.cast{int}(m) in
     let _ = Unsafe.poke(element(p)(i))(Unsafe.bits_of_float(x)) in
-    Tuple.mk_tuple{LentFloatArray.mut(l)}{Life.now(l)}(
+    Tuple.make{LentFloatArray.mut(l)}{Life.now(l)}(
       Unsafe.cast{LentFloatArray.mut(l)}(p))(n)
 end

@@ -101,10 +101,10 @@ end = functor (Elt: ORDERED) => struct
   let make(): t = Rows.make()
 
   let size(s: t): Tuple.t(int)(t) =
-    Tuple.mk_tuple{int}{t}(Rows.count(s))(s)
+    Tuple.make{int}{t}(Rows.count(s))(s)
 
   let mem(s: t)(x: Elt.t): Tuple.t(bool)(t) =
-    Tuple.mk_tuple{bool}{t}(here(s)(x)(place(s)(x)(0)(Rows.count(s))))(s)
+    Tuple.make{bool}{t}(here(s)(x)(place(s)(x)(0)(Rows.count(s))))(s)
 
   let add(s: t)(x: Elt.t): t =
     let i = place(s)(x)(0)(Rows.count(s)) in
@@ -127,7 +127,7 @@ end = functor (Elt: ORDERED) => struct
     else fold_from{b}(f)(s)(i - 1)(f(at(s)(i - 1))(acc))
 
   let fold{b}(f: Elt.t -> b -> b)(z: b)(s: t): Tuple.t(b)(t) =
-    Tuple.mk_tuple{b}{t}(fold_from{b}(f)(s)(Rows.count(s))(z))(s)
+    Tuple.make{b}{t}(fold_from{b}(f)(s)(Rows.count(s))(z))(s)
 
   let to_list(s: t): Tuple.t(List.t(Elt.t))(t) =
     fold{List.t(Elt.t)}

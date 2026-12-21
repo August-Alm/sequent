@@ -88,6 +88,8 @@ and ast_node =
   | AST_Match of ast * (ast_clause list)
   (* let (x, y) = t in u: the two parts of a pair *)
   | AST_LetPair of (string list) * ast * ast
+  (* (t, u): a pair *)
+  | AST_Tuple of ast list
   (* new { clauses } *)
   | AST_New of (ast_typ option) * (ast_clause list)
   (* xtor{ai's}(ti's); type and term arguments *)
@@ -384,6 +386,8 @@ let rec ast_to_string (lvl: int) (trm: ast) =
   | AST_LetPair (vars, t, u) ->
     "let (" ^ String.concat ", " vars ^ ") = " ^ ast_to_string lvl t ^ " in" ^
     ident lvl ^ ast_to_string lvl u
+  | AST_Tuple ts ->
+    "(" ^ String.concat ", " (List.map (ast_to_string lvl) ts) ^ ")"
   | AST_New (ty_opt, clauses) ->
     let ty_str =
       match ty_opt with None -> "" | Some ty -> " " ^ typ_atom_to_string ty

@@ -20,7 +20,7 @@ module Float = struct
   let extern cos(x: float): float = "cos"
 
   let unread(s: Str.t): Tuple.t(Option.t(float))(Str.t) =
-    Tuple.mk_tuple{Option.t(float)}{Str.t}(Option.none{float})(s)
+    Tuple.make{Option.t(float)}{Str.t}(Option.none{float})(s)
 
   --- The bytes from i up to n. So far count digits make the number m, and
   --- scale is 0.0 before the marker, then 1.0 times 10.0 for each digit.
@@ -30,7 +30,7 @@ module Float = struct
       if(count == 0) then unread(s)
       else
         let x = sign * m / (if(scale == 0.0) then 1.0 else scale) in
-        Tuple.mk_tuple{Option.t(float)}{Str.t}(Option.some{float}(x))(s)
+        Tuple.make{Option.t(float)}{Str.t}(Option.some{float}(x))(s)
     else
       let c = Str.get(&s)(i) in
       if(47 < c && c < 58) then

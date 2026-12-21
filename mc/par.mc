@@ -102,7 +102,7 @@ end = struct
   let cell{lin a}(): t(Tuple.t(promise(a))(future(a))) =
     fun(k: Tuple.t(promise(a))(future(a)) -o unit) =o
       let c = Unsafe.words(9) in
-      k(Tuple.mk_tuple{promise(a)}{future(a)}(c)(c))
+      k(Tuple.make{promise(a)}{future(a)}(c)(c))
 
   let put{lin a}(p: promise(a))(x: a): t(unit) =
     fun(k: unit -o unit) =o
@@ -194,5 +194,5 @@ end = struct
         Array.map{a}{int}(fun(x: a) => start{b}(apply{a}{b}(f)(x)))(arr) in
       all_ready(cells)(0)(fun(cells: Array.t(int)) =o
         let bs = Array.map_free{int}{b}(fun(c: int) => taken{b}(c))(cells) in
-        k(Tuple.mk_tuple{Array.t(b)}{Array.t(a)}(bs)(arr)))
+        k(Tuple.make{Array.t(b)}{Array.t(a)}(bs)(arr)))
 end

@@ -39,7 +39,7 @@ end = struct
   let make(n: int)(v: int): t = poke_from(room(n))(0)(v)
 
   let length(s: t): Tuple.t(int)(t) =
-    Tuple.mk_tuple{int}{t}(Unsafe.peek(s))(s)
+    Tuple.make{int}{t}(Unsafe.peek(s))(s)
 
   --- The address of byte i
   let byte(s: int)(i: int): int =
@@ -48,7 +48,7 @@ end = struct
     else Unsafe.abort(1)
 
   let get(s: t)(i: int): Tuple.t(int)(t) =
-    Tuple.mk_tuple{int}{t}(Unsafe.peek8(byte(s)(i)))(s)
+    Tuple.make{int}{t}(Unsafe.peek8(byte(s)(i)))(s)
 
   let set(s: t)(i: int)(v: int): t =
     let _ = Unsafe.poke8(byte(s)(i))(v) in
@@ -75,5 +75,5 @@ end = struct
       if(c == 0 && n1 < n2) then 0 - 1
       else if(c == 0 && n2 < n1) then 1
       else c in
-    Tuple.mk_tuple{int}{Tuple.t(t)(t)}(c)(Tuple.mk_tuple{t}{t}(s1)(s2))
+    Tuple.make{int}{Tuple.t(t)(t)}(c)(Tuple.make{t}{t}(s1)(s2))
 end

@@ -42,7 +42,7 @@ end = struct
   let finish{l: lifetime}(n: now(l)): ended(l) = n
   let both{a: lifetime}{b: lifetime}(x: now(a))(y: now(b)): now(meet(a)(b)) = ()
   let apart{a: lifetime}{b: lifetime}(n: now(meet(a)(b))): Tuple.t(now(a))(now(b)) =
-    Tuple.mk_tuple{now(a)}{now(b)}()()
+    Tuple.make{now(a)}{now(b)}()()
   let scope{lin a}(f: {l: lifetime} now(l) -o a): a = f{always}()
 end
 
@@ -92,18 +92,18 @@ end = functor (R: OWNED) => struct
 
   let lend{l: Life.lifetime}(x: R.t): Tuple.t(share(l))(Borrow.lend(l)(R.t)) =
     let (p, x) = R.alias(x) in
-    Tuple.mk_tuple{share(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
+    Tuple.make{share(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
 
   let lend_mut{l: Life.lifetime}(x: R.t): Tuple.t(mut(l))(Borrow.lend(l)(R.t)) =
     let (p, x) = R.alias(x) in
-    Tuple.mk_tuple{mut(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
+    Tuple.make{mut(l)}{Borrow.lend(l)(R.t)}(p)(Borrow.hold{l}{R.t}(x))
 
   let share{l: Life.lifetime}(m: mut(l)): share(l) = m
   let drop{l: Life.lifetime}(m: mut(l)): unit = ()
 
   let relend{a: Life.lifetime}{b: Life.lifetime}(m: mut(a))
       : Tuple.t(share(Life.meet(b)(a)))(Borrow.lend(b)(mut(a))) =
-    Tuple.mk_tuple{share(Life.meet(b)(a))}{Borrow.lend(b)(mut(a))}(m)(
+    Tuple.make{share(Life.meet(b)(a))}{Borrow.lend(b)(mut(a))}(m)(
       Borrow.hold{b}{mut(a)}(m)
     )
 end
@@ -127,7 +127,7 @@ end = struct
     Life.now(l) -o Tuple.t(a)(Life.now(l))
 
   let return{l: Life.lifetime}{lin a}(x: a): t(l)(a) =
-    fun(n: Life.now(l)) =o Tuple.mk_tuple{a}{Life.now(l)}(x)(n)
+    fun(n: Life.now(l)) =o Tuple.make{a}{Life.now(l)}(x)(n)
 
   let bind{l: Life.lifetime}{lin a}{lin b}
       (m: t(l)(a))(f: a -o t(l)(b)): t(l)(b) =
@@ -151,7 +151,7 @@ end = struct
 
   let alias(s: Str.t): Tuple.t(int)(Str.t) =
     let p = Unsafe.cast{int}(s) in
-    Tuple.mk_tuple{int}{Str.t}(p)(Unsafe.cast{Str.t}(p))
+    Tuple.make{int}{Str.t}(p)(Unsafe.cast{Str.t}(p))
 end
 
 --- Arrays of ints as what can be lent out. Unsafe, as OwnedStr is.
@@ -165,7 +165,7 @@ end = struct
 
   let alias(arr: IntArray.t): Tuple.t(int)(IntArray.t) =
     let p = Unsafe.cast{int}(arr) in
-    Tuple.mk_tuple{int}{IntArray.t}(p)(Unsafe.cast{IntArray.t}(p))
+    Tuple.make{int}{IntArray.t}(p)(Unsafe.cast{IntArray.t}(p))
 end
 
 --- Arrays of floats as what can be lent out. Unsafe, as OwnedStr is.
@@ -179,5 +179,5 @@ end = struct
 
   let alias(arr: FloatArray.t): Tuple.t(int)(FloatArray.t) =
     let p = Unsafe.cast{int}(arr) in
-    Tuple.mk_tuple{int}{FloatArray.t}(p)(Unsafe.cast{FloatArray.t}(p))
+    Tuple.make{int}{FloatArray.t}(p)(Unsafe.cast{FloatArray.t}(p))
 end

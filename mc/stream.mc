@@ -7,10 +7,10 @@ module Stream = struct
     }
 
   let single{lin a}(x: a): t(a) =
-    new t(a) { read => Tuple.mk_tuple(x)(Option.none) }
+    new t(a) { read => Tuple.make(x)(Option.none) }
 
   let cons{lin a}(x: a)(s: t(a)): t(a) =
-    new t(a) { read => Tuple.mk_tuple(x)(Option.some(s)) }
+    new t(a) { read => Tuple.make(x)(Option.some(s)) }
 
   --- The elements that step gives, state by state, until it gives no
   --- next state. A step is made when its element is read.
@@ -20,9 +20,9 @@ module Stream = struct
       { read =>
           let (x, next) = step(state) in
           match next with
-          { Option.none => Tuple.mk_tuple(x)(Option.none)
+          { Option.none => Tuple.make(x)(Option.none)
           ; Option.some(state') =>
-              Tuple.mk_tuple(x)(Option.some(unfold(step)(state')))
+              Tuple.make(x)(Option.some(unfold(step)(state')))
           }
       }
 
@@ -32,8 +32,8 @@ module Stream = struct
       { read =>
           let (x, rest) = read(s) in
           match rest with
-          { Option.none => Tuple.mk_tuple(x)(Option.some(r))
-          ; Option.some(s') => Tuple.mk_tuple(x)(Option.some(append(s')(r)))
+          { Option.none => Tuple.make(x)(Option.some(r))
+          ; Option.some(s') => Tuple.make(x)(Option.some(append(s')(r)))
           }
       }
 
@@ -43,8 +43,8 @@ module Stream = struct
       { read =>
           let (x, rest) = read(s) in
           match rest with
-          { Option.none => Tuple.mk_tuple(f(x))(Option.none)
-          ; Option.some(s') => Tuple.mk_tuple(f(x))(Option.some(map(f)(s')))
+          { Option.none => Tuple.make(f(x))(Option.none)
+          ; Option.some(s') => Tuple.make(f(x))(Option.some(map(f)(s')))
           }
       }
 
@@ -92,7 +92,7 @@ module Stream = struct
     match xs with
     { List.nil => Option.none
     ; List.cons(x)(rest) =>
-        Option.some(new t(a) { read => Tuple.mk_tuple(x)(of_list(rest)) })
+        Option.some(new t(a) { read => Tuple.make(x)(of_list(rest)) })
     }
 
 end

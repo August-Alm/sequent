@@ -59,7 +59,7 @@ end = struct
       put_with{a}(f)(arr)(0)
 
   let length{a}(arr: t(a)): Tuple.t(int)(t(a)) =
-    Tuple.mk_tuple{int}{t(a)}(Unsafe.peek(arr))(arr)
+    Tuple.make{int}{t(a)}(Unsafe.peek(arr))(arr)
 
   --- The address of element i
   let element(arr: int)(i: int): int =
@@ -72,7 +72,7 @@ end = struct
     let p = element(arr)(i) in
     let v = Unsafe.take{a}(p) in
     let _ = Unsafe.put(p)(v) in
-    Tuple.mk_tuple{a}{t(a)}(v)(arr)
+    Tuple.make{a}{t(a)}(v)(arr)
 
   --- The element that was there is taken, and with that dropped
   let set{a}(arr: t(a))(i: int)(v: a): t(a) =
@@ -108,7 +108,7 @@ end = struct
     let n = Unsafe.peek(arr) in
     let res = Unsafe.words(2 * n + 1) in
     let _ = Unsafe.poke(res)(n) in
-    Tuple.mk_tuple{t(b)}{t(a)}(map_from{a}{b}(f)(arr)(res)(0))(arr)
+    Tuple.make{t(b)}{t(a)}(map_from{a}{b}(f)(arr)(res)(0))(arr)
 
   --- From element i up to the last one
   let foldl_from{a}{b}(f: a -> b -> b)(arr: int)(i: int)(acc: b): b =
@@ -118,7 +118,7 @@ end = struct
       foldl_from{a}{b}(f)(arr)(i + 1)(f(v)(acc))
 
   let foldl{a}{b}(f: a -> b -> b)(z: b)(arr: t(a)): Tuple.t(b)(t(a)) =
-    Tuple.mk_tuple{b}{t(a)}(foldl_from{a}{b}(f)(arr)(0)(z))(arr)
+    Tuple.make{b}{t(a)}(foldl_from{a}{b}(f)(arr)(0)(z))(arr)
 
   --- From element i - 1 down to the first one
   let foldr_from{a}{b}(f: a -> b -> b)(arr: int)(i: int)(acc: b): b =
@@ -128,7 +128,7 @@ end = struct
       foldr_from{a}{b}(f)(arr)(i - 1)(f(v)(acc))
 
   let foldr{a}{b}(f: a -> b -> b)(z: b)(arr: t(a)): Tuple.t(b)(t(a)) =
-    Tuple.mk_tuple{b}{t(a)}(foldr_from{a}{b}(f)(arr)(Unsafe.peek(arr))(z))(arr)
+    Tuple.make{b}{t(a)}(foldr_from{a}{b}(f)(arr)(Unsafe.peek(arr))(z))(arr)
 
   let to_list{a}(arr: t(a)): Tuple.t(List.t(a))(t(a)) =
     foldr{a}{List.t(a)}(fun(x: a)(acc: List.t(a)) => List.cons{a}(x)(acc))
@@ -232,7 +232,7 @@ end = struct
       poke_with(f)(arr)(0)
 
   let length(arr: t): Tuple.t(int)(t) =
-    Tuple.mk_tuple{int}{t}(Unsafe.peek(arr))(arr)
+    Tuple.make{int}{t}(Unsafe.peek(arr))(arr)
 
   --- The address of element i
   let element(arr: int)(i: int): int =
@@ -241,7 +241,7 @@ end = struct
     else Unsafe.abort(1)
 
   let get(arr: t)(i: int): Tuple.t(int)(t) =
-    Tuple.mk_tuple{int}{t}(Unsafe.peek(element(arr)(i)))(arr)
+    Tuple.make{int}{t}(Unsafe.peek(element(arr)(i)))(arr)
 
   let set(arr: t)(i: int)(v: int): t =
     let _ = Unsafe.poke(element(arr)(i))(v) in
@@ -262,7 +262,7 @@ end = struct
     let n = Unsafe.peek(arr) in
     let res = Unsafe.words(n + 1) in
     let _ = Unsafe.poke(res)(n) in
-    Tuple.mk_tuple{t}{t}(map_from(f)(arr)(res)(0))(arr)
+    Tuple.make{t}{t}(map_from(f)(arr)(res)(0))(arr)
 
   --- From element i up to the last one
   let foldl_from{b}(f: int -> b -> b)(arr: int)(i: int)(acc: b): b =
@@ -272,7 +272,7 @@ end = struct
       foldl_from{b}(f)(arr)(i + 1)(f(v)(acc))
 
   let foldl{b}(f: int -> b -> b)(z: b)(arr: t): Tuple.t(b)(t) =
-    Tuple.mk_tuple{b}{t}(foldl_from{b}(f)(arr)(0)(z))(arr)
+    Tuple.make{b}{t}(foldl_from{b}(f)(arr)(0)(z))(arr)
 
   --- From element i - 1 down to the first one
   let foldr_from{b}(f: int -> b -> b)(arr: int)(i: int)(acc: b): b =
@@ -282,7 +282,7 @@ end = struct
       foldr_from{b}(f)(arr)(i - 1)(f(v)(acc))
 
   let foldr{b}(f: int -> b -> b)(z: b)(arr: t): Tuple.t(b)(t) =
-    Tuple.mk_tuple{b}{t}(foldr_from{b}(f)(arr)(Unsafe.peek(arr))(z))(arr)
+    Tuple.make{b}{t}(foldr_from{b}(f)(arr)(Unsafe.peek(arr))(z))(arr)
 
   let to_list(arr: t): Tuple.t(List.t(int))(t) =
     foldr{List.t(int)}
@@ -348,7 +348,7 @@ end = struct
 
   let get(arr: t)(i: int): Tuple.t(float)(t) =
     let (bits, arr) = IntArray.get(arr)(i) in
-    Tuple.mk_tuple{float}{t}(Unsafe.float_of_bits(bits))(arr)
+    Tuple.make{float}{t}(Unsafe.float_of_bits(bits))(arr)
 
   let set(arr: t)(i: int)(v: float): t =
     IntArray.set(arr)(i)(Unsafe.bits_of_float(v))

@@ -198,11 +198,10 @@ let add{m: type -> type}(d: monad(m))(mx: m(int))(my: m(int)): m(int) =
 ```
 
 The language also has a syntax sugar similar to F# computation expressions or Haskell do-notation. (Not based on the codata interpretation above, but instead on `bind` and `return` implemented in a module.)
-Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas. A `let!` can take apart what it binds, as a `let` can: `let! (x, y) = t in u` for a pair, and `let! c(x)(y) = t in u` for a value of a type with the one constructor `c`.
+Here is an example with a linear state monad. Note the syntax for one-shot (linear) lambdas. A `let!` can take apart what it binds, as a `let` can: `let! (x, y) = t in u` for a pair, and `let! c(x)(y) = t in u` for a value of a type with the one constructor `c`. A pair is written `(t, u)`, which stands for `Tuple.make(t)(u)`.
 
 ```melcore
 open Stdlib
-open Tuple
 
 data lin state: type -> type -> type where
   { st: {s}{a} (s -o tuple(a)(s)) -> state(s)(a)
@@ -212,14 +211,14 @@ module LinState = struct
   let run{s}{a}(m: state(s)(a))(x: s): tuple(a)(s) =
     let st(f) = m in f(x)
 
-  let return{s}{a}(x: a): state(s)(a) = st(fun z =o mk_tuple(x)(z))
+  let return{s}{a}(x: a): state(s)(a) = st(fun z =o (x, z))
 
   let bind{s}{a}{b}(m: state(s)(a))(f: a -o state(s)(b)): state(s)(b) =
     st(fun z =o let (v, z2) = run(m)(z) in run(f(v))(z2)) 
 
-  let tick(): state(int)(unit) = st(fun z =o mk_tuple(())(z + 1))
+  let tick(): state(int)(unit) = st(fun z =o ((), z + 1))
 
-  let get(): state(int)(int) = st(fun z =o mk_tuple(z)(z))
+  let get(): state(int)(int) = st(fun z =o (z, z))
 end
 
 let put_into(d: dest(int)): state(int)(unit) =

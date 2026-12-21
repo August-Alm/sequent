@@ -1167,6 +1167,15 @@ and node_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
   | AST_LetPair (vars, t, u) ->
       let clause = pair_clause ctx trm.span vars u in
       Trm.Match (term_of_ast ctx t, [branch_of_clause ctx clause])
+
+  (* (t, u) is make(t)(u), for the constructor that let (x, y) takes apart *)
+  | AST_Tuple [t; u] ->
+      let (dec_path, xtor, _) =
+        Option.get (lookup_xtor_symbol ctx (pair_xtor ctx "(t, u)")) in
+      Trm.Ctor (dec_path, xtor.name, [],
+        [term_of_ast ctx t; term_of_ast ctx u])
+
+  | AST_Tuple _ -> fail "E0610" "(t, u) is a pair: it has two parts"
   
   | AST_New (ty_opt, clauses) ->
       let ty_opt' = Option.map (typ_of_ast ctx) ty_opt in
@@ -1254,19 +1263,23 @@ and node_of_ast (ctx: conv_ctx) (trm: ast) : Trm.term =
 
   | AST_Extern _ -> failwith "extern: only as the body of a definition"
 
-(* The clause mk_tuple(x)(y) => u of let (x, y) = t in u, for the mk_tuple
-  in scope or else that of the module Tuple *)
+(* The clause make(x)(y) => u of let (x, y) = t in u *)
 and pair_clause (ctx: conv_ctx) (pattern: span) (vars: string list) (u: ast)
     : ast_clause =
   if List.length vars <> 2 then
     fail "E0610" "let (x, y) = t in u names the two parts of a pair";
+  (pattern, pair_xtor ctx "let (x, y) = t in u", [], vars, u)
+
+(* The constructor of pairs: the make of the module Tuple, or else a
+  constructor make in scope: inside that module, and in a program that
+  has its own *)
+and pair_xtor (ctx: conv_ctx) (form: string) : string =
   let known c =
     Option.is_some (try lookup_xtor_symbol ctx c with D.Error _ -> None) in
-  match List.find_opt known ["mk_tuple"; "Tuple.mk_tuple"] with
-    Some c -> (pattern, c, [], vars, u)
+  match List.find_opt known ["Tuple.make"; "make"] with
+    Some c -> c
   | None ->
-      fail "E0611" "let (x, y) = t in u needs the constructor mk_tuple \
-        of the module Tuple"
+      fail "E0611" (form ^ " needs the constructor make of the module Tuple")
 
 (* M.bind(t)(fun v => match v with { clause }): v is no name of the source *)
 and bind_match (ctx: conv_ctx) (t: ast) (clause: ast_clause) : Trm.term =

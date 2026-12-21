@@ -34,7 +34,7 @@ let numbers
     (text: string)(n: int)(i: int)(x: int)(any: bool)
     (cs: counts): tuple(string)(counts) =
   if(i == n) then
-    mk_tuple(text)(if(any) then counted(cs)(x) else cs)
+    (text, if(any) then counted(cs)(x) else cs)
   else
     let c = Str.get(&text)(i) in
     if(47 < c && c < 58) then
@@ -47,10 +47,10 @@ let numbers
 let most_common(cs: counts): tuple(int)(counts) =
   let best = Counts.fold(
     fun(x: int)(times: int)(best: tuple(int)(int)) =>
-      if(second(best) < times) then mk_tuple(x)(times) else best
-    )(mk_tuple(1)(0))(&cs) in
+      if(second(best) < times) then (x, times) else best
+    )((1, 0))(&cs) in
   let x = first(best) in
-  mk_tuple(x)(Counts.remove(cs)(x))
+  (x, Counts.remove(cs)(x))
 
 let main(): int =
   let text = contents(Io.argv_str(1)) in
